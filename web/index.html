@@ -355,7 +355,7 @@ function missionCard(kind, title) {
     const sideCol = kind === "perps" && side === "short" ? "var(--red)" : "var(--green)";
     return `<div class="sep"></div><details class="pos" data-d="pos-${kind}-${esc(p.key)}"><summary><div class="prow">
       <div class="sd" style="color:${sideCol}">${sideTxt}</div>
-      <div class="nmx">${esc(p.symbol)}<small>${p.interval === "15m" ? "15 min" : "1 h"}${p.partialDone || p.halfDone ? " · moitié vendue" : ""}</small>${prog == null ? "" : `<div class="mb"><i style="width:${Math.round(prog * 100)}%;background:${(usd ?? pct ?? 0) >= 0 ? "var(--green)" : "var(--red)"}"></i></div>`}</div>
+      <div class="nmx">${esc(p.symbol)}<small>${p.interval === "15m" ? "15 min" : "1 h"}${p.halfDone || (kind === "spot" && p.partialDone) ? " · moitié vendue" : ""}</small>${prog == null ? "" : `<div class="mb"><i style="width:${Math.round(prog * 100)}%;background:${(usd ?? pct ?? 0) >= 0 ? "var(--green)" : "var(--red)"}"></i></div>`}</div>
       <div class="rs ${cl(usd ?? pct)}">${usd != null ? sg(usd) + " $" : sg(pct) + " %"}<small>${usd != null ? sg(pct) + " %" : ""}</small></div><div class="chev">▾</div></div></summary>
       <div class="grid g3" style="margin-top:4px">
         <div><div class="k">Position</div><div class="v">${kind === "perps" ? (side === "short" ? "SHORT ▼ " : "LONG ▲ ") : ""}${esc(p.symbol)}${p.interval === "15m" ? ' <span class="mut" style="font-weight:400">15m</span>' : ""}${(() => { // 28/11 : levier de la position (taille / marge)
