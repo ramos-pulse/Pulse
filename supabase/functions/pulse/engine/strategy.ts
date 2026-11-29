@@ -86,7 +86,7 @@ export const riskFactor = (c: Confidence | undefined) => (c === "confirmée" ? 1
 const asConfidence = (v: unknown): Confidence => (v === "confirmée" ? "confirmée" : "nouvelle");
 
 /** Réglages de tendance. entry = "repli" : entrée sur repli vers la moyenne 20 au lieu d'une cassure. */
-export interface Params { breakout: number; trailAtr: number; minTrend: number; entry?: "repli"; hours?: "actives"; half?: 1 } // half (29/11, perps) : moitié vendue à 2 R
+export interface Params { breakout: number; trailAtr: number; minTrend: number; entry?: "repli"; hours?: "actives"; half?: 1; tight?: 1 } // tight (29/11) : stop suiveur resserré après 2 R puis 3 R // half (29/11, perps) : moitié vendue à 2 R
 /** Jeux de paramètres testés chaque jour par le cerveau du bot (peu nombreux pour éviter la sur-optimisation). */
 export const PRESETS: Record<string, Params> = {
   rapide: { breakout: 24, trailAtr: 2.5, minTrend: 1.0 },
@@ -363,8 +363,16 @@ export function backtestRange(candles: Candle[], P: RangeParams, o: { allowShort
 }
 
 /** Stop suiveur : ne recule jamais. `best` = meilleure clôture depuis l'entrée (la plus haute en long, la plus basse en short). */
-export function trailStop(side: Side, current: number, best: number, atrNow: number, P: Params = DEFAULT_PARAMS): number {
-  const chandelier = side === "long" ? best - P.trailAtr * atrNow : best + P.trailAtr * atrNow;
+/** 29/11 « stop qui se resserre » : distance normale jusqu'à 2 R, puis 2/3 au-delà de 2 R et la moitié au-delà de 3 R. */
+export const TIGHT = [{ atR: 3, mult: 0.5 }, { atR: 2, mult: 2 / 3 }] as const;
+export function tightMult(side: Side, best: number, ctx?: { entry: number; risk: number }): number {
+  if (!ctx || !(ctx.risk > 0)) return 1;
+  const r = (side === "long" ? best - ctx.entry : ctx.entry - best) / ctx.risk;
+  return TIGHT.find((x) => r >= x.atR)?.mult ?? 1;
+}
+export function trailStop(side: Side, current: number, best: number, atrNow: number, P: Params = DEFAULT_PARAMS, ctx?: { entry: number; risk: number }): number {
+  const k = P.tight ? tightMult(side, best, ctx) : 1;
+  const chandelier = side === "long" ? best - P.trailAtr * k * atrNow : best + P.trailAtr * k * atrNow;
   return side === "long" ? Math.max(current, chandelier) : Math.min(current, chandelier);
 }
 
@@ -785,16 +793,16 @@ export function backtest(candles: Candle[], o: SimOpts & { params?: Params }): B
         if (o.partial && !pos.partial && (pos.side === "long" ? c.h >= target : c.l <= target)) {
           pos.partial = true;
           if (o.partial === "half") { close(target, "prise_partielle", c.t, PARTIAL.fraction); pos.size *= 1 - PARTIAL.fraction; }
-          pos.stop = pos.side === "long" ? Math.max(pos.stop, pos.entry) : Math.min(pos.stop, pos.entry);
+          pos.stop = beStop(pos.side, pos.stop, pos.entry, o.feePct);
         }
         // 29/11 : la moitié vendue à halfAtR × le risque (bot 2, stratégies « half »), stop au moins à l'entrée
         const halfPx = o.halfAtR ? (pos.side === "long" ? pos.entry + o.halfAtR * pos.risk : pos.entry - o.halfAtR * pos.risk) : null;
         if (halfPx != null && !pos.half && (pos.side === "long" ? c.h >= halfPx : c.l <= halfPx)) {
           pos.half = true; close(halfPx, "prise_partielle", c.t, HALF.fraction); pos.size *= 1 - HALF.fraction;
-          pos.stop = pos.side === "long" ? Math.max(pos.stop, pos.entry) : Math.min(pos.stop, pos.entry);
+          pos.stop = beStop(pos.side, pos.stop, pos.entry, o.feePct);
         }
         pos.best = pos.side === "long" ? Math.max(pos.best, c.c) : Math.min(pos.best, c.c);
-        pos.stop = trailStop(pos.side, pos.stop, pos.best, atrs[i]!, P);
+        pos.stop = trailStop(pos.side, pos.stop, pos.best, atrs[i]!, P, { entry: pos.entry, risk: pos.risk });
       }
     }
     if (!pos && c.t >= cooldownUntil && !o.blockedAt?.(c.t)) {
@@ -855,7 +863,7 @@ export function sanitizeTrend(t: unknown): Params | null {
   const x = t as Partial<Params>;
   const b = Number(x.breakout), a = Number(x.trailAtr), m = Number(x.minTrend);
   if (![b, a, m].every(Number.isFinite)) return null;
-  return { breakout: Math.round(Math.min(168, Math.max(6, b))), trailAtr: Math.min(6, Math.max(1, a)), minTrend: Math.min(4, Math.max(0, m)), ...(x.entry === "repli" ? { entry: "repli" as const } : {}), ...(x.hours === "actives" ? { hours: "actives" as const } : {}), ...(Number(x.half) === 1 ? { half: 1 as const } : {}) };
+  return { breakout: Math.round(Math.min(168, Math.max(6, b))), trailAtr: Math.min(6, Math.max(1, a)), minTrend: Math.min(4, Math.max(0, m)), ...(x.entry === "repli" ? { entry: "repli" as const } : {}), ...(x.hours === "actives" ? { hours: "actives" as const } : {}), ...(Number(x.half) === 1 ? { half: 1 as const } : {}), ...(Number(x.tight) === 1 ? { tight: 1 as const } : {}) };
 }
 
 const clamp = (v: unknown, lo: number, hi: number, def: number) => {
@@ -903,6 +911,11 @@ export const HALF = { atR: 2, fraction: 0.5 };
 export const TOTAL_RISK = { spot: 0.03, perpsMult: 1.5 };
 /** 29/11 bot 2 : au plus 2 positions dans le même sens (3 shorts ensemble perdent ensemble si le marché se retourne). */
 export const SAME_SIDE = { max: 2 };
+/** 29/11 « stop à entrée + frais » : quand le stop remonte « au prix d'entrée », il couvre aussi l'aller-retour de frais. */
+export const beStop = (side: Side, stop: number, entry: number, feePct: number) => side === "long" ? Math.max(stop, entry * (1 + 2 * feePct)) : Math.min(stop, entry * (1 - 2 * feePct));
+/** 29/11 « cliquet de journée » : au-delà de +3 % sur la journée, les nouveaux trades prennent la moitié du risque jusqu'au lendemain. */
+export const DAY_LOCK = { gain: 0.03, riskMult: 0.5 };
+export const dayLock = (dayStart: number | undefined, value: number) => (dayStart && value >= dayStart * (1 + DAY_LOCK.gain) ? DAY_LOCK.riskMult : 1);
 /** 29/11 bot 2 : après 3 pertes d'affilée, « Agressif » (ou plus) redescend à « Normal » jusqu'au prochain gain. */
 export const COOL_DOWN = { losses: 3 };
 /** Niveau d'agressivité réellement appliqué : réglage (et plafond du pilote), ramené à « Normal » après une série de pertes. */

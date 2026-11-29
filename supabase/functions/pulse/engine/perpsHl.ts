@@ -16,7 +16,7 @@ import {
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, expectedMove, runnerStop, RUNNER, type FundingParams } from "./setups.ts";
-import { addToVault, applyTransfer, coolAggr, SAME_SIDE, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects } from "./strategy.ts";
+import { addToVault, applyTransfer, beStop, coolAggr, dayLock, SAME_SIDE, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects } from "./strategy.ts";
 
 type Admin = Store;
 type PerpsRow = BotState;
@@ -289,13 +289,13 @@ export async function runHlTick(admin: Admin): Promise<string> {
         if (c.length > 20) {
           const last = c.at(-1)!.c;
           p.best = p.side === "long" ? Math.max(p.best ?? entry, last) : Math.min(p.best ?? entry, last);
-          p.stop = trailStop(p.side, p.stop ?? entry, p.best, atr(c, 14).at(-1)!, params);
+          p.stop = trailStop(p.side, p.stop ?? entry, p.best, atr(c, 14).at(-1)!, params, p.initialRisk ? { entry, risk: p.initialRisk } : undefined); // 29/11 : « tight » resserre après 2 R
           p.stopCandle = closed;
         }
       }
       const r = p.initialRisk ? (p.side === "long" ? price - entry : entry - price) / p.initialRisk : 0;
       if (cfg.partialTp && !isRangePos && !p.partialDone && r >= PARTIAL.atR) {
-        p.stop = p.side === "long" ? Math.max(p.stop ?? entry, entry) : Math.min(p.stop ?? entry, entry);
+        p.stop = beStop(p.side, p.stop ?? entry, entry, marketOf(p.key)?.feePct ?? HL_RESEARCH_FEE); // 29/11 : entrée + frais
         p.partialDone = true;
         message = `${p.key} : gain de +${String(PARTIAL.atR).replace(".", ",")} fois le risque atteint, stop remonté au prix d'entrée.`;
       }
@@ -308,7 +308,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
           const gross = (p.side === "long" ? f.avgPx - entry : entry - f.avgPx) * f.size, fee = f.size * f.avgPx * HL_RULES.takerFee;
           const pnl = Math.round((gross - fee) * 1e6) / 1e6;
           p.halfPnl = (p.halfPnl ?? 0) + pnl;
-          p.stop = p.side === "long" ? Math.max(p.stop ?? entry, entry) : Math.min(p.stop ?? entry, entry);
+          p.stop = beStop(p.side, p.stop ?? entry, entry, marketOf(p.key)?.feePct ?? HL_RESEARCH_FEE); // 29/11 : entrée + frais
           mem.vault = addToVault(mem.vault, pnl, cfg.vaultPct);
           admin.addTrade("perps", { action: "partial", asset: p.key, side: p.side, collateral_usd: 0, price: f.avgPx, pnl_usd: pnl, reason: "prise de bénéfices partielle", source: p.source,
             detail: { pourquoi: `gain de +${HALF.atR} fois le risque de départ : la moitié de la position est vendue, le reste continue avec le stop suiveur (au moins au prix d'entrée)`, entree: entry, strategie: p.source, plateforme: "Hyperliquid" } });
@@ -399,7 +399,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const conv = conviction(plan.score);
       const confidence = riskFactor(plan.confidence) * (plan.form ?? 1) * (cfg.extraSoft ? EXTRA_SOFT.riskMult : 1); // 29/11 : × la forme en réel (carrousel de risque)
       const vol = volScale(c);
-      const wanted = Math.min(L.maxRisk, Math.min(L.maxRisk, riskPerTrade(brain) * L.riskMult * conv) * mult * confidence * vol); // 29/11 : la forme ne dépasse jamais le plafond par trade
+      const wanted = Math.min(L.maxRisk, Math.min(L.maxRisk, riskPerTrade(brain) * L.riskMult * conv) * mult * confidence * vol) * dayLock(mem.dayStartValue, value); // 29/11 : × cliquet de journée // 29/11 : la forme ne dépasse jamais le plafond par trade
       const room = L.maxRisk * TOTAL_RISK.perpsMult - openRisk(held, value);
       const risk = Math.min(wanted, room);
       if (risk < 0.002) { notes.push(`${plan.asset} : risque total des positions déjà au plafond`); continue; }

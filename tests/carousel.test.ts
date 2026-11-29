@@ -144,3 +144,25 @@ test("29/11 bot 2 : « Agressif » redescend à « Normal » après 3 pertes d'a
   assert.deepEqual(coolAggr(0, -5), { level: 0, cooled: false }, "Calme reste Calme");
   assert.equal(SAME_SIDE.max, 2);
 });
+
+import { beStop, dayLock, tightMult, trailStop } from "../supabase/functions/pulse/engine/strategy.ts";
+test("29/11 stop qui se resserre : distance normale avant 2 R, 2/3 après 2 R, moitié après 3 R", () => {
+  const ctx = { entry: 100, risk: 2 };
+  assert.equal(tightMult("long", 103, ctx), 1);
+  assert.equal(tightMult("long", 104, ctx), 2 / 3);
+  assert.equal(tightMult("long", 107, ctx), 0.5);
+  assert.equal(tightMult("short", 94, ctx), 0.5);
+  const P = { breakout: 24, trailAtr: 3, minTrend: 1 };
+  assert.equal(trailStop("long", 90, 107, 1, P, ctx), 104, "sans « tight » : 3 ATR");
+  assert.equal(trailStop("long", 90, 107, 1, { ...P, tight: 1 }, ctx), 105.5, "avec « tight » au-delà de 3 R : 1,5 ATR");
+  assert.equal(trailStop("long", 106, 107, 1, { ...P, tight: 1 }, ctx), 106, "le stop ne recule jamais");
+  assert.equal(trailStop("long", 90, 107, 1, { ...P, tight: 1 }), 104, "sans contexte : distance normale");
+});
+test("29/11 stop « entrée + frais » et cliquet de journée", () => {
+  assert.equal(beStop("long", 95, 100, 0.001), 100.2);
+  assert.equal(beStop("short", 105, 100, 0.001), 99.8);
+  assert.equal(beStop("long", 101, 100, 0.001), 101, "un stop déjà plus haut ne bouge pas");
+  assert.equal(dayLock(100, 102.9), 1);
+  assert.equal(dayLock(100, 103), 0.5);
+  assert.equal(dayLock(undefined, 200), 1);
+});

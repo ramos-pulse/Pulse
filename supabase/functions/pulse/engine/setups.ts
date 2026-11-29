@@ -10,7 +10,7 @@
 // Deux types de gestion :
 //  - « à objectif » (range, orb, vwap, funding) : stop fixe, sortie à l'objectif ou après un délai ;
 //  - « suiveuses » (squeeze, volume) : gérées comme la tendance (stop suiveur chandelier, prise partielle, sortie si ça stagne).
-import { activeHour, atr, barMsOf, bollinger, ema, HALF, PARTIAL, perpsChange, rangeExit, rangeSignal, RISK, sanitizeRange, STRATEGY, summarize, tfOf, trailStop, volScale, type BacktestResult, type Candle, type Params, type RangeParams, type Side, type Signal, type SimOpts, lossPause, stopProtects } from "./strategy.ts";
+import { activeHour, atr, beStop, barMsOf, bollinger, ema, HALF, PARTIAL, perpsChange, rangeExit, rangeSignal, RISK, sanitizeRange, STRATEGY, summarize, tfOf, trailStop, volScale, type BacktestResult, type Candle, type Params, type RangeParams, type Side, type Signal, type SimOpts, lossPause, stopProtects } from "./strategy.ts";
 
 export type SetupFamily = "range" | "orb" | "vwap" | "squeeze" | "volume" | "funding" | "rebond";
 export const SETUP_FAMILIES: readonly SetupFamily[] = ["range", "orb", "vwap", "squeeze", "volume", "funding", "rebond"];
@@ -23,8 +23,8 @@ export const PERPS_ONLY: readonly SetupFamily[] = ["range", "funding"];
 export type Session = "utc" | "eu" | "us";
 export interface OrbParams { session: Session; zoneMin: number; target: number; window: number; hours?: "actives" }
 export interface VwapParams { dev: number; stopAtr: number; maxTrend: number; hours?: "actives" }
-export interface SqueezeParams { half?: 1; bbPeriod: number; bbK: number; lookback: number; pct: number; trailAtr: number; hours?: "actives" }
-export interface VolumeParams { volMult: number; body: number; trailAtr: number; hours?: "actives"; half?: 1 }
+export interface SqueezeParams { half?: 1; tight?: 1; bbPeriod: number; bbK: number; lookback: number; pct: number; trailAtr: number; hours?: "actives" }
+export interface VolumeParams { volMult: number; body: number; trailAtr: number; hours?: "actives"; half?: 1; tight?: 1 }
 export interface FundingParams { level: number; stopAtr: number; hold: number; run?: 1 } // run (29/11) : en gain à la fin de la durée, stop suiveur au lieu de fermer
 /** 29/11 : « laisser courir » un trade funding gagnant : stop au moins à l'entrée, puis suiveur de stopAtr ATR ; sortie forcée après RUNNER.maxHolds × la durée. */
 export const RUNNER = { maxHolds: 4 };
@@ -104,11 +104,11 @@ export function sanitizeSetup(family: SetupFamily, raw: unknown): SetupParams | 
     }
     case "squeeze": {
       const n = num(x.bbPeriod, 8, 60), k = num(x.bbK, 1, 3.5), l = num(x.lookback, 30, 300), p = num(x.pct, 0.02, 0.5), a = num(x.trailAtr, 1, 6);
-      return n && k && l && p && a ? { bbPeriod: Math.round(n), bbK: k, lookback: Math.round(l), pct: p, trailAtr: a, ...hrs(x), ...(Number(x.half) === 1 ? { half: 1 as const } : {}) } : null;
+      return n && k && l && p && a ? { bbPeriod: Math.round(n), bbK: k, lookback: Math.round(l), pct: p, trailAtr: a, ...hrs(x), ...(Number(x.half) === 1 ? { half: 1 as const } : {}), ...(Number(x.tight) === 1 ? { tight: 1 as const } : {}) } : null;
     }
     case "volume": {
       const v = num(x.volMult, 1.2, 10), b = num(x.body, 0.2, 3), a = num(x.trailAtr, 1, 6);
-      return v && b && a ? { volMult: v, body: b, trailAtr: a, ...hrs(x), ...(Number(x.half) === 1 ? { half: 1 as const } : {}) } : null;
+      return v && b && a ? { volMult: v, body: b, trailAtr: a, ...hrs(x), ...(Number(x.half) === 1 ? { half: 1 as const } : {}), ...(Number(x.tight) === 1 ? { tight: 1 as const } : {}) } : null;
     }
     case "funding": {
       const l = num(x.level, 0.000001, 0.001), s = num(x.stopAtr, 0.5, 5), h = num(x.hold, 2, 200);
@@ -336,7 +336,7 @@ export function extendOnTime(reason: string | null, family: SetupFamily, c: Cand
 }
 
 /** Réglages de stop suiveur (pour trailStop) d'une famille suiveuse. */
-export const trailParams = (P: SetupParams): Params => ({ breakout: 0, trailAtr: (P as SqueezeParams).trailAtr ?? 3, minTrend: 0 });
+export const trailParams = (P: SetupParams): Params => ({ breakout: 0, trailAtr: (P as SqueezeParams).trailAtr ?? 3, minTrend: 0, ...((P as SqueezeParams).tight ? { tight: 1 as const } : {}) });
 
 // ---------------------------------------------------------------------------------------------------
 // Backtest générique : mêmes signaux et mêmes sorties que les bots réels, frais, portage, prise partielle,
@@ -396,15 +396,15 @@ export function backtestSetup(family: SetupFamily, candles: Candle[], P: SetupPa
         if (o.partial && !pos.partial && (long ? c.h >= tgt : c.l <= tgt)) {
           pos.partial = true;
           if (o.partial === "half") { close(tgt, "prise_partielle", c.t, PARTIAL.fraction); pos.size *= 1 - PARTIAL.fraction; }
-          pos.stop = long ? Math.max(pos.stop, pos.entry) : Math.min(pos.stop, pos.entry);
+          pos.stop = beStop(pos.side, pos.stop, pos.entry, o.feePct);
         }
         const halfPx = o.halfAtR ? (long ? pos.entry + o.halfAtR * pos.risk : pos.entry - o.halfAtR * pos.risk) : null; // 29/11 : la moitié à 2 R (bot 2, « half »)
         if (halfPx != null && !pos.half && (long ? c.h >= halfPx : c.l <= halfPx)) {
           pos.half = true; close(halfPx, "prise_partielle", c.t, HALF.fraction); pos.size *= 1 - HALF.fraction;
-          pos.stop = long ? Math.max(pos.stop, pos.entry) : Math.min(pos.stop, pos.entry);
+          pos.stop = beStop(pos.side, pos.stop, pos.entry, o.feePct);
         }
         pos.best = long ? Math.max(pos.best, c.c) : Math.min(pos.best, c.c);
-        pos.stop = trailStop(pos.side, pos.stop, pos.best, atrs[i]!, trailParams(P));
+        pos.stop = trailStop(pos.side, pos.stop, pos.best, atrs[i]!, trailParams(P), { entry: pos.entry, risk: pos.risk });
       }
     }
     if (!pos && c.t >= cooldownUntil && !o.blockedAt?.(c.t)) {
@@ -432,8 +432,8 @@ export function describeSetup(family: SetupFamily, P: SetupParams, kind: "spot" 
     case "range": { const p = P as RangeParams; return `range : sortie des bandes de Bollinger (${p.bbPeriod}, ${p.bbK}), retour à la moyenne, stop ${p.stopAtr} ATR, seulement si force < ${p.maxTrend} ATR${both}${h}`; }
     case "orb": { const p = P as OrbParams; return `ORB ${SESSION_NAMES[p.session]} : zone des ${p.zoneMin} premières minutes, cassure dans les ${p.window} h, objectif ${p.target} × la zone, stop de l'autre côté${both}${h}`; }
     case "vwap": { const p = P as VwapParams; return `retour au VWAP : écart ≥ ${p.dev} ATR du prix moyen du jour, objectif le VWAP, stop ${p.stopAtr} ATR, seulement si force < ${p.maxTrend} ATR${both}${h}`; }
-    case "squeeze": { const p = P as SqueezeParams; return `cassure de compression : bandes (${p.bbPeriod}, ${p.bbK}) parmi les ${Math.round(p.pct * 100)} % les plus serrées des ${p.lookback} dernières bougies, stop suiveur ${p.trailAtr} ATR${both}${h}`; }
-    case "volume": { const p = P as VolumeParams; return `momentum de volume : volume ≥ ×${p.volMult} la moyenne et bougie ≥ ${p.body} ATR, stop suiveur ${p.trailAtr} ATR${both}${h}`; }
+    case "squeeze": { const p = P as SqueezeParams; return `cassure de compression : bandes (${p.bbPeriod}, ${p.bbK}) parmi les ${Math.round(p.pct * 100)} % les plus serrées des ${p.lookback} dernières bougies, stop suiveur ${p.trailAtr} ATR${p.tight ? " (resserré après 2 R)" : ""}${both}${h}`; }
+    case "volume": { const p = P as VolumeParams; return `momentum de volume : volume ≥ ×${p.volMult} la moyenne et bougie ≥ ${p.body} ATR, stop suiveur ${p.trailAtr} ATR${p.tight ? " (resserré après 2 R)" : ""}${both}${h}`; }
     case "rebond": { const p = P as RebondParams;
       const extra = [p.dropShort ? `envolées ≥ ${p.dropShort} ATR` : "", p.wick ? "mèche de capitulation" : "", p.volMult ? `volume ≥ ×${p.volMult}` : "", p.knife ? `pas contre une tendance > ${p.knife} ATR` : "", p.fund ? `funding ≥ ${(p.fund * 24 * 365 * 100).toFixed(0)} %/an côté foule piégée` : ""].filter(Boolean).join(", ");
       return `rebond après excès : bougie ≥ ${p.drop} fois la bougie habituelle (ATR)${extra ? ` (${extra})` : ""}, objectif ${p.tmode === "vwap" ? "prix moyen du jour" : `${Math.round(p.target * 100)} % de retour`}, stop ${p.smode === "meche" ? "sous la mèche" : `${p.stopAtr} ATR`}, ${p.hold} bougies maximum${both}${h}`; }

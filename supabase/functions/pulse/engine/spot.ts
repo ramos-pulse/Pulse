@@ -12,7 +12,7 @@ import { liveRegimeOf, regimeFitLabel } from "./math.ts";
 import { FRESH, freshAffordable, freshStake } from "./agents.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type SetupParams, extendOnTime, EDGE, expectedMove, FAMILY_NAMES } from "./setups.ts";
 import { COSTS, spotFee } from "./costs.ts";
-import { addToVault, applyTransfer, conviction, pruneSignal, atr, detectTransfer, DEFAULT_PARAMS, dayKey, exitCheck, loadConfig, loadMemory, marketFilter, migratePositions, missionEnd, PARTIAL, PRESETS, RISK, riskFactor, riskGate, EXTRA_SOFT, cooldownMs, exitSlippageBps, floorOf, solReserveAlert, volScale, groupOf, LIQUIDITY, type SpotFamily, rsiExitSignal, rsiSignal, RULES, sampleCurve, SOL_MINT, TOKENS, allTokens, type TokenInfo, TOTAL_RISK, tradable, trailStop, trendSignal, USDC_MINT, type Interval, type Memory, type Params, type Position, type RsiParams, type Signal, type SpotConfig, type SpotStrategy, lossPause, stopProtects, spotOrderSize } from "./strategy.ts";
+import { addToVault, applyTransfer, beStop, dayLock, conviction, pruneSignal, atr, detectTransfer, DEFAULT_PARAMS, dayKey, exitCheck, loadConfig, loadMemory, marketFilter, migratePositions, missionEnd, PARTIAL, PRESETS, RISK, riskFactor, riskGate, EXTRA_SOFT, cooldownMs, exitSlippageBps, floorOf, solReserveAlert, volScale, groupOf, LIQUIDITY, type SpotFamily, rsiExitSignal, rsiSignal, RULES, sampleCurve, SOL_MINT, TOKENS, allTokens, type TokenInfo, TOTAL_RISK, tradable, trailStop, trendSignal, USDC_MINT, type Interval, type Memory, type Params, type Position, type RsiParams, type Signal, type SpotConfig, type SpotStrategy, lossPause, stopProtects, spotOrderSize } from "./strategy.ts";
 
 type Admin = Store;
 type BotRow = BotState;
@@ -260,7 +260,7 @@ export async function runTick(admin: Admin): Promise<string> {
           const c = await getCandles(token.candles, iv, 40, now).catch(() => []);
           if (c.length > 20) {
             p.best = Math.max(p.best ?? entry, c.at(-1)!.c);
-            p.stop = trailStop("long", p.stop ?? entry * 0.95, p.best, atr(c, 14).at(-1)!, params);
+            p.stop = trailStop("long", p.stop ?? entry * 0.95, p.best, atr(c, 14).at(-1)!, params, p.initialRisk ? { entry, risk: p.initialRisk } : undefined); // 29/11 : « tight » resserre après 2 R
             p.stopCandle = closed;
           }
         }
@@ -390,7 +390,7 @@ export async function runTick(admin: Admin): Promise<string> {
         // stratégie non confirmée en réel : 75 % ; marché agité : taille réduite
         const raw = (rsi ? rp.riskPct / 100 : riskPerTrade(brain)) * riskFactor(plan.confidence) * volScale(c) * (cfg.extraSoft ? EXTRA_SOFT.riskMult : 1) * conviction(plan.score); // mise selon la confiance
         // 29/11 carrousel de risque : × la forme en réel ; à la hausse, jamais au-delà du plafond absolu par trade (2 %)
-        const form = plan.form ?? 1, risk = form > 1 ? Math.min(raw * form, Math.max(raw, rsi ? rp.riskPct / 100 : RISK.perTrade * BRAIN.maxMult)) : raw * form;
+        const form = plan.form ?? 1, risk = (form > 1 ? Math.min(raw * form, Math.max(raw, rsi ? rp.riskPct / 100 : RISK.perTrade * BRAIN.maxMult)) : raw * form) * dayLock(mem.dayStartValue, value); // 29/11 : × cliquet de journée
         // 28/11 « ça vaut les frais » : même règle que le chercheur — le mouvement visé doit valoir 4 fois l'aller-retour du token
         const edgeMin = EDGE.mult * 2 * spotFee(token!.symbol, token!.extra === "selection" ? COSTS.defaultSelected : 0.003); // même coût que le chercheur
         if (sig.side === "long" && setup && expectedMove(sig) < edgeMin) { notes.push(`${token!.symbol} : signal ${FAMILY_NAMES[setup] ?? setup} ignoré, objectif à ${(expectedMove(sig) * 100).toFixed(2)} % < ${(edgeMin * 100).toFixed(2)} % (4 × les frais aller-retour)`); done(); continue; }
@@ -564,7 +564,7 @@ async function settle(admin: Admin, bot: BotRow, mem: Memory, cfg: SpotConfig, a
     const cost = (pos?.costUsd ?? proceeds) * soldFrac;
     const pnl = proceeds - cost;
     mem.vault = addToVault(mem.vault, pnl, cfg.vaultPct);
-    if (pos) { pos.costUsd = (pos.costUsd ?? cost) - cost; pos.partialDone = true; pos.partialPnl = (pos.partialPnl ?? 0) + pnl; pos.partialCost = (pos.partialCost ?? 0) + cost; if (pos.entry) pos.stop = Math.max(pos.stop ?? 0, pos.entry); }
+    if (pos) { pos.costUsd = (pos.costUsd ?? cost) - cost; pos.partialDone = true; pos.partialPnl = (pos.partialPnl ?? 0) + pnl; pos.partialCost = (pos.partialCost ?? 0) + cost; if (pos.entry) pos.stop = beStop("long", pos.stop ?? 0, pos.entry, spotFee(sym, 0.003)); } // 29/11 : entrée + frais
     admin.addTrade("spot", { side: "sell", symbol: sym, mint, amount_usd: proceeds, price: pos?.live?.price ?? 0, pnl_usd: pnl, reason: "prise de bénéfices partielle", signature: p.sig, source: pos?.source,
       detail: { pourquoi: pos?.strategy === "nouveau" ? `nouveau token : objectif +${FRESH.targetPct * 100} % atteint, la moitié est vendue, le reste suit un stop à −${FRESH.runnerTrail * 100} % du plus haut (au moins +${FRESH.runnerLockPct * 100} %)` : `le prix a atteint +${String(PARTIAL.atR).replace(".", ",")} fois le risque initial : la moitié est vendue, le stop du reste remonte au prix d'entrée`, entree: pos?.entry, duree_h: pos?.openedAt ? Math.round((Date.now() - pos.openedAt) / 360_000) / 10 : null, coffre: mem.vault } });
     return `Prise de bénéfices partielle ${sym} : ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} $ sécurisés, le reste ne peut plus perdre (stop au prix d'entrée).`;
