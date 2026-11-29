@@ -37,7 +37,7 @@ export const SPACE = {
   vwap: { dev: [1.5, 2, 2.5, 3], stopAtr: [1, 1.5, 2], maxTrend: [0.5, 1, 1.5, 3] },
   squeeze: { bbPeriod: [20], bbK: [2], lookback: [50, 100, 200], pct: [0.05, 0.1, 0.2], trailAtr: [1.5, 2, 2.5, 3] },
   volume: { volMult: [2, 2.5, 3, 4], body: [0.6, 0.8, 1.2], trailAtr: [1.5, 2, 2.5, 3] },
-  funding: { level: [0.00002, 0.00004, 0.00008], stopAtr: [1.5, 2, 3], hold: [8, 16, 32, 48] },
+  funding: { level: [0.00002, 0.00004, 0.00008], stopAtr: [1.5, 2, 3], hold: [8, 16, 32, 48], run: [0, 1] }, // 29/11 : run = laisser courir les gagnants
   // 29/11 : variantes rebond (0 / "bougie" / "atr" = sans la variante)
   rebond: { drop: [2, 2.5, 3, 4, 5], target: [0.3, 0.5, 0.7, 1], stopAtr: [1, 1.5, 2, 3], hold: [2, 4, 8, 12],
     dropShort: [0, 3, 4, 5, 6], wick: [0, 1], volMult: [0, 2, 3], tmode: ["bougie", "vwap"], smode: ["atr", "meche"], knife: [0, 2, 3],

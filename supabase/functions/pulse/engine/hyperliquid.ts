@@ -16,7 +16,9 @@ export const HL_RULES = {
   maxExposure: 10,
   fundingBuffer: 0.005,
   makerTp: true,          // 29/11 : objectif posé à l'avance chez Hyperliquid en ordre « faiseur » (0,015 % au lieu de 0,045 %, sans glissement)
-  makerWaitMs: 15_000,    // 28/11 : entrée « faiseur » (3 fois moins de frais) : 15 s pour être exécutée, sinon au marché
+  makerWaitMs: 15_000,    // 28/11 : entrée « faiseur » (3 fois moins de frais) : 15 s par essai
+  makerRounds: 3,         // 29/11 : jusqu'à 3 essais (45 s), l'ordre est reposé au nouveau meilleur prix entre deux essais
+  makerChase: 0.003,      // 29/11 : on ne court pas après le prix au-delà de 0,3 % du prix du signal (sinon : au marché)
   makerPollMs: 3_000,   // réserve de 0,5 % : en marge isolée, le funding payé ronge la marge et rapproche la liquidation        // taille d'une position plafonnée à 10 × le capital, même avec un stop très serré
 };
 
@@ -218,51 +220,55 @@ export async function hlBook(coin: string): Promise<{ bid: number; ask: number }
 }
 /**
  * ENTRÉE « FAISEUR » (28/11) : ordre posé au meilleur prix de son côté du carnet (« ajout de liquidité seulement » :
- * jamais exécuté comme preneur), frais ~3 fois plus bas. Après HL_RULES.makerWaitMs, ce qui reste est annulé puis complété
- * au marché. Si l'annulation échoue, on n'envoie RIEN de plus (pas de risque de position doublée) : la reprise des positions
+ * jamais exécuté comme preneur), frais ~3 fois plus bas. 29/11 : jusqu'à HL_RULES.makerRounds essais de makerWaitMs, reposé au
+ * nouveau meilleur prix entre deux essais ; ce qui reste à la fin est complété au marché. Si l'annulation échoue, on n'envoie RIEN de plus (pas de risque de position doublée) : la reprise des positions
  * trouvées sur Hyperliquid prend le relais avec un stop de secours.
  */
 export async function hlMakerEntry(key: string, account: string, asset: HlAsset, isBuy: boolean, size: number, refPx: number,
-  wait = HL_RULES.makerWaitMs, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))): Promise<HlFillResult & { makerSize: number }> {
+  wait = HL_RULES.makerWaitMs, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms)), rounds = HL_RULES.makerRounds): Promise<HlFillResult & { makerSize: number }> {
   const sz = roundSize(size, asset.szDecimals);
   if (!(sz > 0)) throw new Error(`taille trop petite pour ${asset.name}`);
-  const book = await hlBook(asset.name).catch(() => null);
-  let oid: number | null = null;
-  if (book) {
-    const px = roundPrice(isBuy ? book.bid : book.ask, asset.szDecimals);
-    const { statuses } = await exchange(key, { type: "order", orders: [{ a: asset.index, b: isBuy, p: floatToWire(px), s: floatToWire(sz), r: false, t: { limit: { tif: "Alo" } } }], grouping: "na" }).catch(() => ({ statuses: [] as Status[] }));
-    const st = statuses[0];
-    if (typeof st === "object" && st.filled) return { size: Number(st.filled.totalSz), avgPx: Number(st.filled.avgPx), oid: st.filled.oid, makerSize: Number(st.filled.totalSz) };
-    oid = typeof st === "object" ? st.resting?.oid ?? null : null; // refusé (le prix a bougé) : directement au marché
-  }
   // 28/11 (bug XRP) : la liste des exécutions arrive avec quelques secondes de retard. La quantité exécutée est lue dans
   // l'ÉTAT DE L'ORDRE (taille d'origine − reste), qui est à jour tout de suite ; illisible → exception, rien de plus envoyé.
-  let px0 = 0;
-  const filledOf = async (): Promise<number> => {
+  const filledOf = async (oid: number): Promise<{ filled: number; px: number }> => {
     const r = await info<{ status?: string; order?: { status?: string; order?: { origSz?: string; sz?: string; limitPx?: string } } }>({ type: "orderStatus", user: account, oid });
     const o = r.order?.order;
     if (r.status !== "order" || !o) throw new Error(`état de l'ordre ${asset.name} illisible`);
-    px0 = Number(o.limitPx) || px0;
-    return Math.max(0, Number(o.origSz) - Number(r.order?.status === "filled" ? 0 : o.sz));
+    return { filled: Math.max(0, Number(o.origSz) - Number(r.order?.status === "filled" ? 0 : o.sz)), px: Number(o.limitPx) };
   };
-  let makerSize = 0;
-  if (oid != null) {
+  // 29/11 : jusqu'à `rounds` essais ; entre deux essais, ce qui reste est reposé au NOUVEAU meilleur prix (sans dépasser
+  // makerChase au-delà du prix du signal). Chaque essai est annulé et sa quantité exécutée relue avant le suivant.
+  let makerSize = 0, makerCost = 0, lastOid: number | null = null;
+  for (let k = 0; k < rounds; k++) {
+    const want = roundSize(sz - makerSize, asset.szDecimals);
+    if (want <= 0 || want * refPx < HL_RULES.minNotionalUsd) break;
+    const book = await hlBook(asset.name).catch(() => null);
+    if (!book) break;
+    const px = roundPrice(isBuy ? book.bid : book.ask, asset.szDecimals);
+    if (isBuy ? px > refPx * (1 + HL_RULES.makerChase) : px < refPx * (1 - HL_RULES.makerChase)) break; // le prix s'est trop éloigné
+    const { statuses } = await exchange(key, { type: "order", orders: [{ a: asset.index, b: isBuy, p: floatToWire(px), s: floatToWire(want), r: false, t: { limit: { tif: "Alo" } } }], grouping: "na" }).catch(() => ({ statuses: [] as Status[] }));
+    const st = statuses[0];
+    if (typeof st === "object" && st.filled) { const f = Number(st.filled.totalSz); makerSize += f; makerCost += f * Number(st.filled.avgPx); lastOid = st.filled.oid; continue; }
+    const oid = typeof st === "object" ? st.resting?.oid ?? null : null;
+    if (oid == null) continue; // refusé (le prix a bougé pendant l'envoi) : nouvel essai au nouveau prix
     for (let waited = 0; waited < wait; waited += HL_RULES.makerPollMs) {
       await sleep(HL_RULES.makerPollMs);
-      if ((await filledOf().catch(() => 0)) >= sz * 0.999) break;
+      if (((await filledOf(oid).catch(() => ({ filled: 0, px }))).filled) >= want * 0.999) break;
     }
     await hlCancel(key, asset, oid); // erreur → exception : rien de plus n'est envoyé
-    makerSize = roundSize(await filledOf(), asset.szDecimals); // après l'annulation : quantité définitive (exception si illisible)
+    const got = await filledOf(oid); // après l'annulation : quantité définitive (exception si illisible)
+    const f = roundSize(got.filled, asset.szDecimals);
+    makerSize = roundSize(makerSize + f, asset.szDecimals); makerCost += f * (got.px || px); // un ordre « faiseur » s'exécute à son prix limite
+    lastOid = oid;
   }
-  const makerCost = makerSize * px0; // un ordre « faiseur » s'exécute à son prix limite
   const rest = roundSize(sz - makerSize, asset.szDecimals);
   if (rest <= 0 || rest * refPx < HL_RULES.minNotionalUsd) {
-    if (makerSize > 0) return { size: makerSize, avgPx: makerCost / makerSize, oid: oid!, makerSize };
+    if (makerSize > 0) return { size: makerSize, avgPx: makerCost / makerSize, oid: lastOid!, makerSize };
     if (rest <= 0) throw new Error(`entrée ${asset.name} : rien d'exécuté`);
   }
   const m = rest * refPx >= HL_RULES.minNotionalUsd || makerSize === 0 ? await hlMarketOrder(key, asset, isBuy, rest, refPx) : null;
   const size2 = makerSize + (m?.size ?? 0);
-  return { size: size2, avgPx: (makerCost + (m ? m.size * m.avgPx : 0)) / size2, oid: m?.oid ?? oid!, makerSize };
+  return { size: size2, avgPx: (makerCost + (m ? m.size * m.avgPx : 0)) / size2, oid: m?.oid ?? lastOid!, makerSize };
 }
 
 /** Stop posé CHEZ Hyperliquid (déclencheur « au marché », réduction seulement) : il protège même si le serveur tombe. */

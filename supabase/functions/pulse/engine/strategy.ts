@@ -526,6 +526,8 @@ export interface Position {
   tpOid?: number;            // 29/11 : Hyperliquid : ordre objectif « faiseur » posé chez Hyperliquid
   tpPx?: number;
   tpFailAt?: number;         // dernier refus de l'objectif faiseur (nouvel essai 5 min après)
+  runner?: boolean;          // 29/11 : trade funding gagnant laissé courir (stop suiveur)
+  runnerSince?: number;
   stopPx?: number;           // Hyperliquid : niveau de ce stop
   coinSize?: number;         // Hyperliquid : taille en unités du marché
   partialDone?: boolean;     // prise de bénéfices partielle déjà faite (ou stop remonté au prix d'entrée)

@@ -25,7 +25,12 @@ export interface OrbParams { session: Session; zoneMin: number; target: number; 
 export interface VwapParams { dev: number; stopAtr: number; maxTrend: number; hours?: "actives" }
 export interface SqueezeParams { bbPeriod: number; bbK: number; lookback: number; pct: number; trailAtr: number; hours?: "actives" }
 export interface VolumeParams { volMult: number; body: number; trailAtr: number; hours?: "actives" }
-export interface FundingParams { level: number; stopAtr: number; hold: number }
+export interface FundingParams { level: number; stopAtr: number; hold: number; run?: 1 } // run (29/11) : en gain à la fin de la durée, stop suiveur au lieu de fermer
+/** 29/11 : « laisser courir » un trade funding gagnant : stop au moins à l'entrée, puis suiveur de stopAtr ATR ; sortie forcée après RUNNER.maxHolds × la durée. */
+export const RUNNER = { maxHolds: 4 };
+export function runnerStop(side: Side, stop: number, best: number, a: number, stopAtr: number, entry: number): number {
+  return side === "long" ? Math.max(stop, entry, best - stopAtr * a) : Math.min(stop, entry, best + stopAtr * a);
+}
 /** REBOND APRÈS EXCÈS (28/11, « scalping lent ») : après une bougie anormalement violente, le prix revient souvent en partie. */
 export interface RebondParams {
   drop: number; target: number; stopAtr: number; hold: number; hours?: "actives";
@@ -107,7 +112,7 @@ export function sanitizeSetup(family: SetupFamily, raw: unknown): SetupParams | 
     }
     case "funding": {
       const l = num(x.level, 0.000001, 0.001), s = num(x.stopAtr, 0.5, 5), h = num(x.hold, 2, 200);
-      return l && s && h ? { level: l, stopAtr: s, hold: Math.round(h) } : null;
+      return l && s && h ? { level: l, stopAtr: s, hold: Math.round(h), ...(Number(x.run) === 1 ? { run: 1 as const } : {}) } : null;
     }
     case "rebond": {
       const d = num(x.drop, 1.5, 8), t = num(x.target, 0.2, 1.5), s = num(x.stopAtr, 0.5, 4), h = num(x.hold, 1, 24);
@@ -348,7 +353,7 @@ export function backtestSetup(family: SetupFamily, candles: Candle[], P: SetupPa
   const T = tfOf(candles), trailing = TRAILING.includes(family);
   let equity = 1, peak = 1, maxDd = 0, cooldownUntil = 0;
   const log: BacktestResult["log"] = [];
-  type Pos = { side: Side; entry: number; stop: number; target?: number; best: number; risk: number; size: number; i: number; t: number; partial: boolean; holdT?: number };
+  type Pos = { side: Side; entry: number; stop: number; target?: number; best: number; risk: number; size: number; i: number; t: number; partial: boolean; holdT?: number; runner?: boolean };
   let pos: Pos | null = null;
   const atrs = atr(candles, STRATEGY.atrPeriod);
   const start = STRATEGY.emaSlow + 5;
@@ -366,11 +371,17 @@ export function backtestSetup(family: SetupFamily, candles: Candle[], P: SetupPa
       let exit: number | null = null, reason = "";
       if (long ? c.l <= pos.stop : c.h >= pos.stop) { exit = long ? Math.min(c.o, pos.stop) : Math.max(c.o, pos.stop); reason = (long ? pos.stop >= pos.entry : pos.stop <= pos.entry) ? "trailing_stop" : "stop_loss"; }
       else if (pos.target != null && (long ? c.h >= pos.target : c.l <= pos.target)) { exit = long ? Math.max(c.o, pos.target) : Math.min(c.o, pos.target); reason = "objectif"; }
-      else if (!trailing) {
+      else if (pos.runner) { // 29/11 : funding gagnant laissé courir : suiveur, sortie forcée après RUNNER.maxHolds × la durée
+        if (i - pos.i >= RUNNER.maxHolds * (P as FundingParams).hold) { exit = c.c; reason = "funding_suiveur_temps"; }
+        else { pos.best = long ? Math.max(pos.best, c.c) : Math.min(pos.best, c.c); pos.stop = runnerStop(pos.side, pos.stop, pos.best, atrs[i]!, (P as FundingParams).stopAtr, pos.entry); }
+      } else if (!trailing) {
         const win = candles.slice(Math.max(0, i - 400), i + 1);
         const r = setupExit(family, win, pos.side, P, i - pos.i, pos.holdT ?? pos.t);
         const ext = extendOnTime(r, family, win, pos.side, o.allowShort, P, o.extra);
         if (ext) { pos.i = i; pos.holdT = c.t; pos.stop = ext.stop; pos.target = ext.target; } // prolongée : pas de frais de sortie / re-entrée
+        else if (r === "funding_temps" && (P as FundingParams).run && (long ? c.c > pos.entry : c.c < pos.entry)) {
+          pos.runner = true; pos.i = i; pos.best = c.c; pos.stop = runnerStop(pos.side, pos.stop, c.c, atrs[i]!, (P as FundingParams).stopAtr, pos.entry);
+        }
         else if (r) { exit = c.c; reason = r; }
       } else {
         const r = pos.risk > 0 ? (long ? c.c - pos.entry : pos.entry - c.c) / pos.risk : 0;

@@ -118,3 +118,24 @@ test("rebond + funding (29/11) : long seulement si la foule était à l'achat av
     assert.ok(!p.fund && !p.dropShort && !q.fund && !q.dropShort, "réglages sans objet en spot");
   }
 });
+
+test("funding (29/11) : « laisser courir » — en gain à la fin de la durée, stop suiveur au lieu de fermer ; sinon comme avant", async () => {
+  const { runnerStop, sanitizeSetup: san } = await import("../supabase/functions/pulse/engine/setups.ts");
+  assert.equal(runnerStop("long", 95, 110, 2, 3, 100), 104);   // suiveur : 110 − 3 × 2
+  assert.equal(runnerStop("long", 95, 101, 2, 3, 100), 100);   // jamais sous l'entrée
+  assert.equal(runnerStop("short", 105, 90, 2, 3, 100), 96);
+  assert.deepEqual(san("funding", { level: 0.00002, stopAtr: 2, hold: 16, run: 1 }), { level: 0.00002, stopAtr: 2, hold: 16, run: 1 });
+  assert.deepEqual(san("funding", { level: 0.00002, stopAtr: 2, hold: 16, run: 0 }), { level: 0.00002, stopAtr: 2, hold: 16 });
+});
+
+test("funding (29/11) : backtest — avec « laisser courir », un gagnant en tendance n'est plus coupé à la fin de sa durée", () => {
+  const c: Candle[] = []; let p = 100;
+  for (let i = 0; i < 700; i++) { const o = p; p = o * (1 + 0.0004 + 0.001 * Math.sin(i / 2)); c.push({ t: 1_790_000_000_000 + i * 900_000, o, h: Math.max(o, p) * 1.001, l: Math.min(o, p) * 0.999, c: p, v: 1000 }); }
+  const extra = { funding: c.map((x, i) => ({ t: x.t, r: i % 120 < 60 ? -0.0001 : 0 })) }; // funding extrême par périodes (sinon la position est prolongée)
+  const base = { level: 0.00002, stopAtr: 5, hold: 4 };
+  const off = backtestSetup("funding", c, base, { allowShort: true, feePct: 0.0007, extra, noCooldown: true });
+  const on = backtestSetup("funding", c, { ...base, run: 1 }, { allowShort: true, feePct: 0.0007, extra, noCooldown: true });
+  assert.ok(off.log.some((t) => t.reason === "funding_temps"), "sans : sortie au temps");
+  assert.ok(!on.log.some((t) => t.reason === "funding_temps"), "avec : plus de sortie au temps en gain");
+  assert.ok(on.returnPct > off.returnPct, `${on.returnPct.toFixed(1)} vs ${off.returnPct.toFixed(1)} %`); // en tendance, laisser courir rapporte plus
+});

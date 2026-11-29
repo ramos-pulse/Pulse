@@ -28,7 +28,7 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
 const KEY = "0x" + "11".repeat(32), ACC = "0x" + "ab".repeat(20);
 const ETH: HlAsset = { index: 1, name: "ETH", szDecimals: 3, maxLeverage: 25 };
 const reset = () => { S.fills = []; S.sent = []; S.cancelFails = false; S.aloFill = 0; S.fillsLag = false; };
-const run = () => hlMakerEntry(KEY, ACC, ETH, true, 0.5, 100, 6, async () => {});
+const run = () => hlMakerEntry(KEY, ACC, ETH, true, 0.5, 100, 6, async () => {}, 1); // un seul essai (comportement de base)
 
 test("entrée faiseur : exécutée en entier au meilleur prix d'achat → aucun ordre au marché", async () => {
   reset(); S.aloFill = 0.5;
@@ -93,5 +93,36 @@ test("objectif faiseur : posé en ordre « ajout de liquidité seulement » ET �
   assert.deepEqual([order!.b, order!.r, order!.t.limit.tif], [true, true, "Alo"]); // short → achat de fermeture, réduction seulement
   globalThis.fetch = (async () => new Response(JSON.stringify({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Post only order would have immediately matched" }] } } }), { status: 200 })) as typeof fetch;
   assert.equal(await hlPlaceTakeProfit(KEY, ETH, "long", 0.5, 99), null); // prix déjà au-delà : refusé → le bot sortira au marché
+  globalThis.fetch = prev;
+});
+
+
+test("entrée faiseur (29/11) : 3 essais, reposée au nouveau meilleur prix ; pas de course au-delà de 0,3 % ; le reste au marché", async () => {
+  const prev = globalThis.fetch;
+  const orders = new Map<number, { sz: number; filled: number; px: number }>(); let bid = 100, nextOid = 100; const sent: string[] = [];
+  const plan = [0.2, 0.1, 0]; // quantité exécutée à chaque essai
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    const ok = (x: unknown) => new Response(JSON.stringify(x), { status: 200 });
+    if (String(url).endsWith("/info")) {
+      if (body.type === "l2Book") return ok({ levels: [[{ px: String(bid) }], [{ px: String(bid + 0.1) }]] });
+      if (body.type === "orderStatus") { const o = orders.get(body.oid)!; return ok({ status: "order", order: { status: "canceled", order: { origSz: String(o.sz), sz: String(o.sz - o.filled), limitPx: String(o.px) } } }); }
+      throw new Error(body.type);
+    }
+    const a = body.action;
+    if (a.type === "cancel") { sent.push("cancel"); bid += 0.1; return ok({ status: "ok", response: { type: "cancel", data: { statuses: ["success"] } } }); } // le marché monte entre deux essais
+    const o = a.orders[0];
+    if (o.t.limit.tif === "Alo") { const oid = nextOid++; orders.set(oid, { sz: Number(o.s), filled: plan[orders.size] ?? 0, px: Number(o.p) }); sent.push(`alo ${o.s}@${o.p}`); return ok({ status: "ok", response: { type: "order", data: { statuses: [{ resting: { oid } }] } } }); }
+    sent.push(`marché ${o.s}`);
+    return ok({ status: "ok", response: { type: "order", data: { statuses: [{ filled: { totalSz: o.s, avgPx: "100.5", oid: 9 } }] } } });
+  }) as typeof fetch;
+  const f = await hlMakerEntry(KEY, ACC, ETH, true, 0.5, 100, 6, async () => {}, 3);
+  assert.deepEqual(sent, ["alo 0.5@100", "cancel", "alo 0.3@100.1", "cancel", "alo 0.2@100.2", "cancel", "marché 0.2"]);
+  assert.equal(f.makerSize, 0.3); assert.equal(f.size, 0.5);
+  assert.ok(Math.abs(f.avgPx - (0.2 * 100 + 0.1 * 100.1 + 0.2 * 100.5) / 0.5) < 1e-9);
+  // le prix a filé de plus de 0,3 % : pas de nouvel ordre faiseur, directement au marché
+  orders.clear(); sent.length = 0; bid = 100.5;
+  const g = await hlMakerEntry(KEY, ACC, ETH, true, 0.5, 100, 6, async () => {}, 3);
+  assert.deepEqual(sent, ["marché 0.5"]); assert.equal(g.makerSize, 0);
   globalThis.fetch = prev;
 });
