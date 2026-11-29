@@ -1028,7 +1028,10 @@ async function runFreshScout(): Promise<string> {
 }
 
 /** ARBITRAGE ÉCLAIREUR : écarts de prix entre DEX et boucles de swaps, frais déduits ; aucun argent engagé. */
+/** 29/11 : agent arbitrage coupé à la demande de Ramos (300 mesures, 2 écarts positifs après frais en un jour). Remettre true pour le relancer. */
+const ARB_ENABLED = false;
 async function runArbScout(): Promise<string> {
+  if (!ARB_ENABLED) return "agent coupé";
   const all = allTokens().filter((t) => t.extra !== "nouveau" && t.active !== false);
   const cycle = Math.floor(Date.now() / 300_000);
   // 28/11 : économe et ciblé. Les boucles USDC → token → USDC coûtent 2 cotations Jupiter chacune, sur la même clé que les
