@@ -259,7 +259,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
           p.stopCandle = closed;
           // durée maximale atteinte mais signal toujours valable dans le même sens : on prolonge (28/11)
           if (rangeOut?.endsWith("_temps")) {
-            const extra = fam === "funding" ? { funding: await fundingHistory(p.key, c[0]!.t - 86_400_000).catch(() => []) } : undefined;
+            const extra = fam === "funding" || (fam === "rebond" && (p.posParams as { fund?: number } | undefined)?.fund) ? { funding: await fundingHistory(p.key, c[0]!.t - 86_400_000).catch(() => []) } : undefined;
             const ext = extendOnTime(rangeOut, fam!, c, p.side, sideMult(cfg.bias, "short") > 0, p.posParams as SetupParams, extra);
             if (ext) {
               p.holdSince = now; p.stop = ext.stop + (price - ext.price); if (ext.target != null) p.target = ext.target + (price - ext.price); // 28/11 : stop et objectif décalés pareil (bougies d'une autre source que le prix Hyperliquid)
@@ -344,7 +344,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       if (benched) { mem.lastCandleBy[plan.asset] = closed; notes.push(`${plan.asset} sur le banc après une série difficile`); continue; }
       const c = await getCandles(M.candles, iv, 400, now);
       mem.lastCandleBy[plan.asset] = closed;
-      const extra: Extra = setup === "funding" ? { funding: await fundingHistory(plan.asset, now - 2 * 86_400_000, now).catch(() => []) } : {};
+      const extra: Extra = setup === "funding" || (setup === "rebond" && (plan.params as { fund?: number }).fund) ? { funding: await fundingHistory(plan.asset, now - 2 * 86_400_000, now).catch(() => []) } : {};
       const sig = setup ? setupSignal(setup, c, sideMult(cfg.bias, "short") > 0, plan.params as SetupParams, extra) : trendSignal(c, sideMult(cfg.bias, "short") > 0, params);
       const mult = sig.side ? sideMult(cfg.bias, sig.side) : 0;
       if (!sig.side || mult === 0) { notes.push(sig.side ? `${plan.asset} : ${sig.side} désactivé par ta barre longs/shorts` : `${plan.asset} : ${sig.reason}`); continue; }

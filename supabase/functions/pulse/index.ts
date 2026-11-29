@@ -22,6 +22,7 @@ import { costChanged, costFromRoundTrip, COSTS, dueForMeasure, setSpotCosts, spo
 import { getPrices, getQuote } from "./engine/jupiter.ts";
 import { dexPrices } from "./engine/dex.ts";
 import { mergePartials, type TradeRow } from "./engine/trades.ts";
+import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engine/bandit.ts";
 import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams } from "./engine/setups.ts";
 import { fundingHistory } from "./engine/funding.ts";
 
@@ -1111,15 +1112,48 @@ async function runWatchdog(): Promise<string> {
   return out.filter((x) => !x.endsWith("déjà signalé")).join(" · ") || "tout va bien";
 }
 
+/**
+ * BANDIT SUR PAPIER (29/11) : pour chaque trade fermé (les deux bots), avis « prendre / passer » d'après les trades
+ * précédents du même contexte (bot, famille, régime, séance), puis apprentissage du résultat. Il ne décide RIEN.
+ * État dans app_kv « bandit ».
+ */
+async function runBandit(): Promise<string> {
+  const { data: kv } = await db.from("app_kv").select("value").eq("key", "bandit").limit(1);
+  const st = ((kv?.[0] as { value?: BanditState } | undefined)?.value?.v === 1 ? (kv![0] as { value: BanditState }).value : newBandit());
+  const since = st.lastAt ?? new Date(Date.now() - 45 * 86_400_000).toISOString();
+  const { data } = await db.from("trades").select("*").gt("created_at", new Date(Date.parse(since) - 4 * 86_400_000).toISOString()).order("created_at", { ascending: true }).limit(3000);
+  type Row = TradeRow & { id: number | string; bot: string; action?: string | null; side?: string | null; detail?: Record<string, unknown> | null };
+  const rows = (data ?? []) as Row[];
+  const closes = mergePartials(rows).filter((t) => typeof t.pnl_usd === "number" && t.created_at > since) as Row[];
+  if (!closes.length) return "rien de nouveau";
+  const ids = [...new Set(closes.map((t) => Number(/#(\d+)/.exec(t.source ?? "")?.[1])).filter((x) => x > 0))];
+  const { data: fam } = ids.length ? await db.from("research").select("id, family").in("id", ids) : { data: [] };
+  const famOf = new Map(((fam ?? []) as { id: number; family: string }[]).map((r) => [r.id, r.family]));
+  let n = 0;
+  for (const t of closes) {
+    const name = t.symbol ?? t.asset ?? "";
+    const open = [...rows].reverse().find((o) => o.bot === t.bot && (o.symbol ?? o.asset ?? "") === name && o.created_at < t.created_at && (o.action === "open" || o.side === "buy"));
+    const id = Number(/#(\d+)/.exec(t.source ?? "")?.[1]);
+    const family = famOf.get(id) ?? (/nouveau/i.test(t.source ?? "") ? "nouveau" : /trouv/i.test(t.source ?? "") ? "reprise" : "autre");
+    const regime = String((t.detail as { regime_accord?: string } | null)?.regime_accord ?? "inconnu");
+    observe(st, { bot: t.bot, family, regime, session: sessionOf(Date.parse(open?.created_at ?? t.created_at)) }, { at: t.created_at, symbol: name, pnl: t.pnl_usd!, id: String(t.id) });
+    n++;
+  }
+  await db.from("app_kv").upsert({ key: "bandit", value: st, updated_at: new Date().toISOString() }, { onConflict: "key" });
+  return `${n} trade(s) appris, ${st.seen} au total`;
+}
+
 /** Tableau des nouveaux agents (onglet Agents). */
 async function lot2Board() {
-  const [{ data: uni }, { data: logs }, { data: arb }, { count: subs }, bots] = await Promise.all([
+  const [{ data: uni }, { data: logs }, { data: arb }, { count: subs }, bots, { data: bkv }] = await Promise.all([
     db.from("token_universe").select("*").order("score", { ascending: false }).limit(200),
     db.from("agent_log").select("*").in("agent", ["selecteur", "nouveaux", "garde"]).order("created_at", { ascending: false }).limit(40),
     db.from("arb_log").select("*").order("created_at", { ascending: false }).limit(300),
     db.from("push_subs").select("endpoint", { count: "exact", head: true }),
     readBots(),
+    db.from("app_kv").select("value").eq("key", "bandit").limit(1),
   ]);
+  const B = ((bkv?.[0] as { value?: BanditState } | undefined)?.value) ?? null;
   const U = (uni ?? []) as UniverseRow[], L = (logs ?? []) as { agent: string; created_at: string; detail: string }[], A = (arb ?? []) as { created_at: string; kind: string; token: string; detail: string; net_pct: number; gross_pct: number }[];
   const pos = A.filter((x) => x.net_pct > 0);
   return {
@@ -1129,6 +1163,7 @@ async function lot2Board() {
     arb: { measures: A.length, positives: pos.length, best: [...A].sort((a, b) => b.net_pct - a.net_pct).slice(0, 5), since: A.at(-1)?.created_at ?? null },
     watchdog: { last: L.filter((x) => x.agent === "garde").slice(0, 5) },
     push: { subscribers: subs ?? 0 },
+    bandit: B ? { seen: B.seen, skipped: B.skipped, taken: B.taken, recent: B.recent.slice(0, 8), avoid: toAvoid(B) } : null,
   };
 }
 
@@ -1175,7 +1210,7 @@ async function researchSim(id: number) {
     ?? researchMarkets().find((x) => x.kind === r.kind && x.interval === iv && x.symbol === (r.symbol ?? r.market.replace(/^(Spot|Perps) /, "").split(" ")[0]));
   if (!m) throw new Error("marché introuvable");
   const candles = await getCandles(m.product, iv, HISTORY[iv]);
-  const ctx: { extra?: Extra } = r.family === "funding" ? { extra: { funding: await fundingHistory(m.symbol, candles[0]!.t - 86_400_000).catch(() => []) } } : {};
+  const ctx: { extra?: Extra } = r.family === "funding" || (r.family === "rebond" && (r.params as { fund?: number }).fund) ? { extra: { funding: await fundingHistory(m.symbol, candles[0]!.t - 86_400_000).catch(() => []) } } : {};
   const res = simulate({ market: r.market, product: r.product, symbol: m.symbol, kind: r.kind, interval: iv, family: r.family, params: r.params }, candles, m, ctx);
   let eq = 1; const curve = res.log.map((t) => ({ t: t.t, v: Math.round((eq *= 1 + t.pnlPct / 100) * 10000) / 10000 }));
   const step = Math.max(1, Math.floor(candles.length / 300));
@@ -1286,7 +1321,8 @@ Deno.serve(async (req) => {
       const hl = onHl() ? await runHlSelector().catch(err) : undefined;
       const oi = onHl() ? await recordHlOi().catch(err) : undefined;
       const costs = await runCostScout().catch(err);
-      return json({ watchdog, research, swap, bilan, selector, fresh, arb, costs, ...(hl ? { hl } : {}), ...(oi ? { oi } : {}) });
+      const bandit = await runBandit().catch(err);
+      return json({ watchdog, research, swap, bilan, selector, fresh, arb, costs, bandit, ...(hl ? { hl } : {}), ...(oi ? { oi } : {}) });
     }
     if (route === "/tick" && req.method === "POST") {
       if (!TOKEN || !safeEqual(req.headers.get("x-cron-secret") ?? "", await cronSecret())) return json({ error: "interdit" }, 403);

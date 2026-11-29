@@ -36,6 +36,7 @@ export interface RebondParams {
   tmode?: "vwap";          // objectif : retour au prix moyen du jour (VWAP) au lieu d'une fraction de la bougie
   smode?: "meche";         // stop : juste au-delà de la mèche (0,25 ATR) au lieu de stopAtr ATR
   knife?: number;          // anti-couteau : pas de rebond contre une tendance de fond plus forte que ce nombre d'ATR
+  fund?: number;           // perps : funding moyen 8 h (par heure) ≥ fund côté de la foule piégée (longs avant une chute, shorts avant une envolée)
 }
 export type SetupParams = RangeParams | OrbParams | VwapParams | SqueezeParams | VolumeParams | FundingParams | RebondParams;
 
@@ -113,7 +114,8 @@ export function sanitizeSetup(family: SetupFamily, raw: unknown): SetupParams | 
       if (!(d && t && s && h)) return null;
       const ds = Number(x.dropShort) > 0 ? num(x.dropShort, 1.5, 10) : null, vm = x.volMult == null ? null : num(x.volMult, 0, 10), kn = x.knife == null ? null : num(x.knife, 0, 10);
       return { drop: d, target: t, stopAtr: s, hold: Math.round(h), ...hrs(x), ...(ds ? { dropShort: ds } : {}), ...(Number(x.wick) === 1 ? { wick: 1 as const } : {}),
-        ...(vm && vm >= 1 ? { volMult: vm } : {}), ...(x.tmode === "vwap" ? { tmode: "vwap" as const } : {}), ...(x.smode === "meche" ? { smode: "meche" as const } : {}), ...(kn && kn > 0 ? { knife: kn } : {}) };
+        ...(vm && vm >= 1 ? { volMult: vm } : {}), ...(x.tmode === "vwap" ? { tmode: "vwap" as const } : {}), ...(x.smode === "meche" ? { smode: "meche" as const } : {}), ...(kn && kn > 0 ? { knife: kn } : {}),
+        ...(Number(x.fund) > 0 ? { fund: num(x.fund, 0.000005, 0.001)! } : {}) };
     }
   }
 }
@@ -239,7 +241,7 @@ function fundingSignal(c: Candle[], allowShort: boolean, P: FundingParams, extra
  * On parie sur un retour partiel (`target` × la taille de la bougie), stop `stopAtr` ATR, sortie après `hold` bougies.
  * Base : à 15 min, les prix crypto ont tendance à revenir en arrière (effet faible, utile seulement sur les gros excès).
  */
-function rebondSignal(c: Candle[], allowShort: boolean, P: RebondParams): SetupSignal {
+function rebondSignal(c: Candle[], allowShort: boolean, P: RebondParams, extra?: Extra): SetupSignal {
   const last = c.at(-1)!, before = c.slice(0, -1), a0 = atr(before, STRATEGY.atrPeriod).at(-1)!;
   if (!(a0 > 0)) return noSig(c, "rebond : volatilité habituelle inconnue");
   const move = last.c - last.o, size = Math.abs(move) / a0, long = move < 0;
@@ -258,6 +260,11 @@ function rebondSignal(c: Candle[], allowShort: boolean, P: RebondParams): SetupS
   if (P.knife) { // anti-couteau : tendance de fond mesurée AVANT la bougie d'excès
     const cl = before.map((x) => x.c), force = (ema(cl, STRATEGY.emaFast).at(-1)! - ema(cl, STRATEGY.emaSlow).at(-1)!) / a0;
     if (long ? force < -P.knife : force > P.knife) return noSig(c, `rebond : vraie tendance ${long ? "baissière" : "haussière"} (force ${Math.abs(force).toFixed(1)} > ${P.knife}), pas de rebond contre elle`);
+  }
+  if (P.fund) { // 29/11 : rebond + funding — la foule à levier du mauvais côté vient d'être liquidée (mesuré AVANT la bougie d'excès)
+    const f = fundingAt(extra?.funding, last.t);
+    if (f == null) return noSig(c, "rebond : funding indisponible");
+    if (long ? f < P.fund : f > -P.fund) return noSig(c, `rebond : funding ${(f * 24 * 365 * 100).toFixed(0)} %/an, la foule n'était pas ${long ? "massivement à l'achat" : "massivement à la vente"}`);
   }
   let target = last.c - move * P.target;
   if (P.tmode === "vwap") {
@@ -287,7 +294,7 @@ export function setupSignal(family: SetupFamily, c: Candle[], allowShort: boolea
     case "squeeze": return squeezeSignal(c, allowShort, P as SqueezeParams);
     case "volume": return volumeSignal(c, allowShort, P as VolumeParams);
     case "funding": return fundingSignal(c, allowShort, P as FundingParams, extra);
-    case "rebond": return rebondSignal(c, allowShort, P as RebondParams);
+    case "rebond": return rebondSignal(c, allowShort, P as RebondParams, extra);
   }
 }
 
@@ -412,7 +419,7 @@ export function describeSetup(family: SetupFamily, P: SetupParams, kind: "spot" 
     case "squeeze": { const p = P as SqueezeParams; return `cassure de compression : bandes (${p.bbPeriod}, ${p.bbK}) parmi les ${Math.round(p.pct * 100)} % les plus serrées des ${p.lookback} dernières bougies, stop suiveur ${p.trailAtr} ATR${both}${h}`; }
     case "volume": { const p = P as VolumeParams; return `momentum de volume : volume ≥ ×${p.volMult} la moyenne et bougie ≥ ${p.body} ATR, stop suiveur ${p.trailAtr} ATR${both}${h}`; }
     case "rebond": { const p = P as RebondParams;
-      const extra = [p.dropShort ? `envolées ≥ ${p.dropShort} ATR` : "", p.wick ? "mèche de capitulation" : "", p.volMult ? `volume ≥ ×${p.volMult}` : "", p.knife ? `pas contre une tendance > ${p.knife} ATR` : ""].filter(Boolean).join(", ");
+      const extra = [p.dropShort ? `envolées ≥ ${p.dropShort} ATR` : "", p.wick ? "mèche de capitulation" : "", p.volMult ? `volume ≥ ×${p.volMult}` : "", p.knife ? `pas contre une tendance > ${p.knife} ATR` : "", p.fund ? `funding ≥ ${(p.fund * 24 * 365 * 100).toFixed(0)} %/an côté foule piégée` : ""].filter(Boolean).join(", ");
       return `rebond après excès : bougie ≥ ${p.drop} fois la bougie habituelle (ATR)${extra ? ` (${extra})` : ""}, objectif ${p.tmode === "vwap" ? "prix moyen du jour" : `${Math.round(p.target * 100)} % de retour`}, stop ${p.smode === "meche" ? "sous la mèche" : `${p.stopAtr} ATR`}, ${p.hold} bougies maximum${both}${h}`; }
     case "funding": { const p = P as FundingParams; return `funding extrême ≥ ${(p.level * 24 * 365 * 100).toFixed(0)} %/an : pari contre la foule si le prix confirme, stop ${p.stopAtr} ATR, objectif 2 × le risque, ${p.hold} bougies maximum`; }
   }

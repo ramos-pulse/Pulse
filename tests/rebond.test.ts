@@ -101,3 +101,20 @@ test("rebond (29/11) : variantes — seuil short séparé, mèche, volume, anti-
   assert.deepEqual(sanitizeSetup("rebond", { ...P, dropShort: 0, wick: 0, volMult: 0, tmode: "bougie", smode: "atr", knife: 0 }), P);
   assert.deepEqual(sanitizeSetup("rebond", { ...P, dropShort: 5, wick: 1, volMult: 3, tmode: "vwap", smode: "meche", knife: 2 }), { ...P, dropShort: 5, wick: 1, volMult: 3, tmode: "vwap", smode: "meche", knife: 2 });
 });
+
+test("rebond + funding (29/11) : long seulement si la foule était à l'achat avant la chute ; jamais en spot", async () => {
+  const base = series(241), t0 = base[0]!.t;
+  const fundAll = (r: number) => ({ funding: [...Array(400)].map((_, i) => ({ t: t0 + i * 3_600_000, r })) });
+  assert.equal(setupSignal("rebond", base, true, { ...P, fund: 0.00002 }, fundAll(0.00005)).side, "long");
+  assert.equal(setupSignal("rebond", base, true, { ...P, fund: 0.00002 }, fundAll(-0.00005)).side, null);
+  assert.equal(setupSignal("rebond", base, true, { ...P, fund: 0.00002 }).side, null); // funding inconnu → rien
+  const { randomCandidate, mutate } = await import("../supabase/functions/pulse/engine/research.ts");
+  const spot: Market = { name: "Spot SOL", product: "SOL-USD", symbol: "SOL", kind: "spot", interval: "1h", feePct: 0.003, hourlyCost: 0, cap: 1 };
+  let r = 1; const rnd = () => ((r = (r * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 300; i++) {
+    const c = randomCandidate(rnd, spot, false, false, { rebond: 1 });
+    if (c.family !== "rebond") continue;
+    const p = c.params as unknown as Record<string, number>, q = mutate(rnd, c).params as unknown as Record<string, number>;
+    assert.ok(!p.fund && !p.dropShort && !q.fund && !q.dropShort, "réglages sans objet en spot");
+  }
+});

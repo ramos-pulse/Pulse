@@ -40,7 +40,8 @@ export const SPACE = {
   funding: { level: [0.00002, 0.00004, 0.00008], stopAtr: [1.5, 2, 3], hold: [8, 16, 32, 48] },
   // 29/11 : variantes rebond (0 / "bougie" / "atr" = sans la variante)
   rebond: { drop: [2, 2.5, 3, 4, 5], target: [0.3, 0.5, 0.7, 1], stopAtr: [1, 1.5, 2, 3], hold: [2, 4, 8, 12],
-    dropShort: [0, 3, 4, 5, 6], wick: [0, 1], volMult: [0, 2, 3], tmode: ["bougie", "vwap"], smode: ["atr", "meche"], knife: [0, 2, 3] },
+    dropShort: [0, 3, 4, 5, 6], wick: [0, 1], volMult: [0, 2, 3], tmode: ["bougie", "vwap"], smode: ["atr", "meche"], knife: [0, 2, 3],
+    fund: [0, 0, 0.00001, 0.00002, 0.00004] }, // 29/11 : rebond + funding (perps seulement ; 0 = sans, 2 fois sur 5)
 } as const;
 /** Familles proposées selon le bot : le spot n'achète que (pas de range ni de funding). */
 export const FAMILIES: Record<BotKind, Family[]> = {
@@ -169,7 +170,16 @@ export function randomCandidate(rnd: () => number, m: Market, fast = false, with
   const others = FAMILIES[m.kind].filter((f) => f !== "tendance" && (f !== "funding" || withFunding));
   // 28/11 : avec des statistiques, chaque famille reçoit sa part selon son taux de réussite récent (plancher 5 %)
   const family: Family = weights ? weightedPick(rnd, ["tendance", ...others], weights) : rnd() < 0.35 ? "tendance" : pick(rnd, others);
-  return { market: m.name, product: m.product, symbol: m.symbol, kind: m.kind, interval: m.interval, family, params: randomParams(rnd, family, space(fast), m.interval) };
+  return forKind({ market: m.name, product: m.product, symbol: m.symbol, kind: m.kind, interval: m.interval, family, params: randomParams(rnd, family, space(fast), m.interval) }, withFunding);
+}
+
+/** 29/11 : réglages sans objet retirés (pas de short ni de funding en spot ; pas de funding si son historique manque). */
+function forKind(c: Candidate, withFunding = c.kind === "perps"): Candidate {
+  if (c.family !== "rebond") return c;
+  const p = { ...(c.params as unknown as Record<string, unknown>) };
+  if (c.kind === "spot") { p.dropShort = 0; p.fund = 0; }
+  if (!withFunding) p.fund = 0;
+  return { ...c, params: p as unknown as Candidate["params"] };
 }
 
 function randomParams(rnd: () => number, family: Family, S: Space = SPACE as unknown as Space, interval: Interval = "1h"): Params | RsiParams | SetupParams {
@@ -208,7 +218,7 @@ export function mutate(rnd: () => number, c: Candidate, fast = false): Candidate
   const params = { ...c.params, [k]: list[j] } as Candidate["params"];
   if (c.family === "orb" && c.interval === "1h") (params as unknown as Record<string, number>).zoneMin = 60;
   if (c.family === "rsi") { const p = params as RsiParams; if (p.exit <= p.entry + 5) p.exit = Math.min(95, p.entry + 15); }
-  return { ...c, params };
+  return forKind({ ...c, params });
 }
 
 /** Signature unique pour ne jamais tester deux fois la même stratégie. */
