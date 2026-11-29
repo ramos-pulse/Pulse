@@ -79,6 +79,18 @@ function holds(b: Balances, mint: string, prices: Record<string, number>): boole
   return p ? (b.ui[mint] ?? 0) * p >= MIN_POSITION_USD : true;
 }
 
+/**
+ * 29/11 (bug XRP1000) : une position DÉJÀ OUVERTE reste une position tant qu'elle vaut au moins 20 % de sa mise
+ * (et 0,10 $). Avant, le seuil de poussière (1,5 $) s'appliquait aussi : une mise de 2 $ qui perdait 27 % était
+ * « effondrée », clôturée en perte sur le papier sans rien vendre, puis reprise dès que le prix remontait, et ainsi de suite.
+ */
+export const COLLAPSE = { fractionOfCost: 0.2, minUsd: 0.1 };
+export function stillHeld(raw: bigint, ui: number, price: number | undefined, costUsd: number | undefined): boolean {
+  if (raw <= 0n) return false;
+  if (!price) return true;
+  return ui * price >= Math.max(COLLAPSE.minUsd, COLLAPSE.fractionOfCost * (costUsd ?? MIN_POSITION_USD));
+}
+
 /** Vente avec marge de prix adaptée à la liquidité et envoi privé. Renvoie la signature et les USDC attendus (contrôle après coup). */
 async function sell(mint: string, amount: bigint, owner: string, keyPair: KeyPair, protect = true) {
   if (amount <= 0n) throw new Error("rien à vendre");
@@ -148,7 +160,7 @@ export async function runTick(admin: Admin): Promise<string> {
 
   // 3. Réconciliation : les positions, c'est ce que contient le portefeuille, pas ce que dit la base.
   for (const p of Object.values(positions)) {
-    if (holds(b, p.key, prices)) { p.missing = 0; continue; }
+    if (stillHeld(b.raw[p.key] ?? 0n, b.ui[p.key] ?? 0, prices[p.key], p.costUsd)) { p.missing = 0; continue; }
     // une lecture vide isolée (RPC capricieux) ne doit pas faire oublier une position et son stop : 2 ticks de suite
     p.missing = (p.missing ?? 0) + 1;
     if (p.missing >= 2) {
@@ -156,7 +168,7 @@ export async function runTick(admin: Admin): Promise<string> {
       if ((b.raw[p.key] ?? 0n) > 0n) { // les jetons sont là mais ne valent presque plus rien : c'est une perte, on l'inscrit
         const worth = left * px, cost = p.costUsd ?? 0;
         admin.addTrade("spot", { side: "sell", symbol: p.symbol, mint: p.key, amount_usd: worth, price: px, pnl_usd: worth - cost, reason: "effondrement", source: p.source,
-          detail: { pourquoi: `Valeur tombée sous ${MIN_POSITION_USD} $ (${worth.toFixed(2)} $ restants) : token invendable ou presque, position clôturée comme perte. Les jetons restent dans le portefeuille.`, entree: p.entry, strategie: p.source } });
+          detail: { pourquoi: `Valeur tombée sous ${Math.round(COLLAPSE.fractionOfCost * 100)} % de la mise (${worth.toFixed(2)} $ restants) : token invendable ou presque, position clôturée comme perte. Les jetons restent dans le portefeuille.`, entree: p.entry, strategie: p.source } });
         message = `${p.symbol} s'est effondré (${worth.toFixed(2)} $ restants sur ${cost.toFixed(2)} $) : position clôturée comme perte.`;
       } else message = `Position ${p.symbol} introuvable dans le portefeuille : oubliée.`;
       delete positions[p.key];

@@ -93,3 +93,10 @@ test("journal : une vente partielle compte avec la vente finale de sa position (
   assert.equal(closed.length, 1);
   assert.ok(Math.abs(closed[0]!.pnl_usd! - 0.068) < 1e-9);
 });
+
+test("bot 1 : une petite position qui baisse n'est pas « effondrée » (seulement sous 20 % de sa mise)", async () => {
+  const { stillHeld } = await import("../supabase/functions/pulse/engine/spot.ts");
+  assert.equal(stillHeld(1000n, 1000, 0.00146, 2), true);   // XRP1000 : 1,46 $ restants sur 2 $ → toujours géré par son stop
+  assert.equal(stillHeld(1000n, 1000, 0.0003, 2), false);   // 0,30 $ sur 2 $ → vraiment effondré
+  assert.equal(stillHeld(0n, 0, 1, 2), false);
+});
