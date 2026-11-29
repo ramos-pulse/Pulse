@@ -16,7 +16,7 @@ import {
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, expectedMove, runnerStop, RUNNER, type FundingParams } from "./setups.ts";
-import { addToVault, applyTransfer, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects } from "./strategy.ts";
+import { addToVault, applyTransfer, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects } from "./strategy.ts";
 
 type Admin = Store;
 type PerpsRow = BotState;
@@ -298,6 +298,24 @@ export async function runHlTick(admin: Admin): Promise<string> {
         p.partialDone = true;
         message = `${p.key} : gain de +${String(PARTIAL.atR).replace(".", ",")} fois le risque atteint, stop remonté au prix d'entrée.`;
       }
+      // 29/11 : stratégie réglée « half » (validée par le chercheur) : la moitié vendue à 2 R, le reste continue avec le stop suiveur
+      if (cfg.partialTp && !isRangePos && !p.halfDone && (p.posParams as { half?: number } | undefined)?.half && r >= HALF.atR) {
+        p.halfDone = true;
+        const halfSz = o.size * HALF.fraction;
+        if (halfSz * price >= HL_RULES.minNotionalUsd) {
+          const f = await hlMarketOrder(creds.key, asset, p.side === "short", halfSz, price, true);
+          const gross = (p.side === "long" ? f.avgPx - entry : entry - f.avgPx) * f.size, fee = f.size * f.avgPx * HL_RULES.takerFee;
+          const pnl = Math.round((gross - fee) * 1e6) / 1e6;
+          p.halfPnl = (p.halfPnl ?? 0) + pnl;
+          p.stop = p.side === "long" ? Math.max(p.stop ?? entry, entry) : Math.min(p.stop ?? entry, entry);
+          mem.vault = addToVault(mem.vault, pnl, cfg.vaultPct);
+          admin.addTrade("perps", { action: "partial", asset: p.key, side: p.side, collateral_usd: 0, price: f.avgPx, pnl_usd: pnl, reason: "prise de bénéfices partielle", source: p.source,
+            detail: { pourquoi: `gain de +${HALF.atR} fois le risque de départ : la moitié de la position est vendue, le reste continue avec le stop suiveur (au moins au prix d'entrée)`, entree: entry, strategie: p.source, plateforme: "Hyperliquid" } });
+          message = `${p.key} : +${HALF.atR} R atteint, la moitié vendue (${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} $), le reste court avec le stop suiveur.`;
+          await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value, last_message: message });
+          return "partial";
+        }
+      }
       // le stop chez Hyperliquid suit le stop calculé ici (posé s'il manque, déplacé s'il a bougé)
       const stopNote = await syncStop(creds.key, asset, p, o).catch((e) => `${p.key} : stop Hyperliquid non posé (${(e as Error).message.slice(0, 80)}), je réessaie`);
       if (stopNote && !message) message = stopNote;
@@ -426,15 +444,18 @@ export async function runHlTick(admin: Admin): Promise<string> {
 /** Fermeture : résultat réel (gains réalisés − frais) ; sinon dernière valeur connue. Une part du gain va au coffre. */
 function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, value: number, pnlUsd: number | null, reason: string) {
   const p = mem.positions?.[coin];
-  const pnl = pnlUsd ?? ((p?.lastValueUsd ?? 0) - (p?.collateralUsd ?? 0));
+  // 29/11 : le résultat Hyperliquid compte TOUTES les exécutions depuis l'ouverture, vente de la moitié comprise : on la retire
+  // (déjà inscrite à part) ; l'estimation, elle, ne porte que sur ce qui reste ouvert.
+  const pnl = pnlUsd != null ? pnlUsd - (p?.halfPnl ?? 0) : ((p?.lastValueUsd ?? 0) - (p?.collateralUsd ?? 0));
+  const whole = pnl + (p?.halfPnl ?? 0); // la mémoire du bot juge la position entière
   const pnlPct = value > 0 ? (pnl / value) * 100 : 0;
   mem.vault = addToVault(mem.vault, pnl, cfg.vaultPct);
   admin.addTrade("perps", { action: "close", asset: coin, side: p?.side, collateral_usd: (p?.collateralUsd ?? 0) + pnl, price: p?.live?.price, pnl_usd: pnl, reason, source: p?.source,
     detail: { pourquoi: label(reason), entree: p?.entry, stop: p?.stop, strategie: p?.source, duree_h: p?.openedAt ? Math.round((Date.now() - p.openedAt) / 360_000) / 10 : null, entree_pourquoi: p?.why, coffre: mem.vault, plateforme: "Hyperliquid", note: "résultat hors financement horaire (funding), qui s'ajoute ou se retire du compte à part",
       ...(pnlUsd == null ? { estimation: "résultat estimé (exécutions Hyperliquid illisibles)" } : {}),
       ...(p?.regimeFit ? { regime: p.regime, regime_accord: p.regimeFit } : {}) } });
-  learn(mem.brain ?? newBrain(value), coin, pnlPct, value, Date.now(), stopProtects(p) && /stop/.test(String(reason ?? "")));
-  if (lossPause(pnl, stopProtects(p) && /stop/.test(String(reason ?? "")))) mem.cooldownUntil = Date.now() + cooldownMs(p?.posInterval); // sortie à l'équilibre par le stop : pas de pause
+  learn(mem.brain ?? newBrain(value), coin, value > 0 ? (whole / value) * 100 : pnlPct, value, Date.now(), stopProtects(p) && /stop/.test(String(reason ?? "")));
+  if (lossPause(whole, stopProtects(p) && /stop/.test(String(reason ?? "")))) mem.cooldownUntil = Date.now() + cooldownMs(p?.posInterval); // sortie à l'équilibre par le stop : pas de pause
   if (mem.positions) delete mem.positions[coin];
   return `Position ${coin} fermée (${label(reason)}) : ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} $ (${pnlPct.toFixed(1)} % du capital).${pnl > 0 && cfg.vaultPct ? ` ${cfg.vaultPct} % du gain mis au coffre.` : ""}`;
 }
@@ -451,7 +472,8 @@ export async function liquidateHl(admin: Admin, bot: PerpsRow, outcome: "success
       try {
         const asset = await hlAsset(o.coin);
         await hlMarketOrder(key, asset, o.side === "short", o.size, mids[o.coin] ?? o.entryPx, true);
-        const pnl = await realizedPnl(account, o.coin, mine[o.coin]?.openedAt ?? Date.now() - 86_400_000);
+        const pnl0 = await realizedPnl(account, o.coin, mine[o.coin]?.openedAt ?? Date.now() - 86_400_000);
+        const pnl = pnl0 != null ? pnl0 - (mine[o.coin]?.halfPnl ?? 0) : null; // 29/11 : moitié déjà inscrite à part
         admin.addTrade("perps", { action: "close", asset: o.coin, side: o.side, collateral_usd: o.valueUsd, pnl_usd: pnl ?? o.pnlUsd, reason: outcome, source: mine[o.coin]?.source, detail: { pourquoi: message, plateforme: "Hyperliquid" } });
         delete mine[o.coin];
       } catch (e) { failures.push(`${o.coin} : ${(e as Error).message}`); }

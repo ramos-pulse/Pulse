@@ -5,7 +5,7 @@
 //  - puis sur le dernier tiers, qu'aucun réglage n'a « vu » (« validation »).
 // Une stratégie qui ne gagne que sur l'entraînement a appris le passé par cœur : elle est rejetée.
 // Les meilleures servent de parents : le chercheur les fait muter légèrement pour trouver mieux.
-import { backtest, backtestRsi, type BacktestResult, type Candle, type Interval, type Params, type RsiParams, type SimOpts, SPOT_COOLDOWN_MS, REBOND_COOLDOWN_MS } from "./strategy.ts";
+import { backtest, backtestRsi, type BacktestResult, type Candle, type Interval, type Params, type RsiParams, type SimOpts, SPOT_COOLDOWN_MS, REBOND_COOLDOWN_MS, HALF } from "./strategy.ts";
 import { backtestSetup, describeSetup, EDGE, isSetup, type Extra, type SetupFamily, type SetupParams } from "./setups.ts";
 
 export type Family = "tendance" | "rsi" | SetupFamily;
@@ -30,13 +30,13 @@ export interface Evaluation { train: SegmentStats; test: SegmentStats; score: nu
 const pick = <T>(rnd: () => number, list: readonly T[]): T => list[Math.floor(rnd() * list.length)]!;
 
 export const SPACE = {
-  tendance: { breakout: [12, 24, 36, 48, 72, 96], trailAtr: [2, 2.5, 3, 3.5, 4], minTrend: [0.5, 0.8, 1, 1.2, 1.5, 2] },
+  tendance: { breakout: [12, 24, 36, 48, 72, 96], trailAtr: [2, 2.5, 3, 3.5, 4], minTrend: [0.5, 0.8, 1, 1.2, 1.5, 2] , half: [0, 1] },
   rsi: { rsiPeriod: [7, 10, 14, 21], entry: [20, 25, 30, 35], exit: [45, 50, 55, 60, 65], smaPeriod: [50, 100, 150, 200], swingBars: [5, 10, 15, 20] },
   range: { bbPeriod: [14, 20, 30], bbK: [1.5, 2, 2.5], stopAtr: [1, 1.5, 2, 3], maxTrend: [0.5, 1, 1.5] },
   orb: { session: ["utc"], /* 28/11 : non-stop, les séances Europe / Wall Street ne jouent pas le week-end */ zoneMin: [15, 30, 60], target: [1, 1.5, 2, 3], window: [2, 4, 6] },
   vwap: { dev: [1.5, 2, 2.5, 3], stopAtr: [1, 1.5, 2], maxTrend: [0.5, 1, 1.5, 3] },
-  squeeze: { bbPeriod: [20], bbK: [2], lookback: [50, 100, 200], pct: [0.05, 0.1, 0.2], trailAtr: [1.5, 2, 2.5, 3] },
-  volume: { volMult: [2, 2.5, 3, 4], body: [0.6, 0.8, 1.2], trailAtr: [1.5, 2, 2.5, 3] },
+  squeeze: { bbPeriod: [20], bbK: [2], lookback: [50, 100, 200], pct: [0.05, 0.1, 0.2], trailAtr: [1.5, 2, 2.5, 3] , half: [0, 1] },
+  volume: { volMult: [2, 2.5, 3, 4], body: [0.6, 0.8, 1.2], trailAtr: [1.5, 2, 2.5, 3] , half: [0, 1] },
   funding: { level: [0.00002, 0.00004, 0.00008], stopAtr: [1.5, 2, 3], hold: [8, 16, 32, 48], run: [0, 1] }, // 29/11 : run = laisser courir les gagnants
   // 29/11 : variantes rebond (0 / "bougie" / "atr" = sans la variante)
   rebond: { drop: [2, 2.5, 3, 4, 5], target: [0.3, 0.5, 0.7, 1], stopAtr: [1, 1.5, 2, 3], hold: [2, 4, 8, 12],
@@ -147,12 +147,12 @@ export function mathShare(st: ResearchStats, kind: BotKind, interval: Interval):
  * Marché du cycle : priorité = heures depuis le dernier passage × (0,5 + 5 × taux de réussite).
  * Le marché le plus « en retard » passe d'abord ; ceux qui trouvent reviennent plus souvent ; aucun n'est oublié.
  */
-export function pickMarket<M extends Pick<Market, "product" | "kind" | "interval">>(pool: M[], st: ResearchStats, now: number, rnd: () => number): M {
+export function pickMarket<M extends Pick<Market, "product" | "kind" | "interval">>(pool: M[], st: ResearchStats, now: number, rnd: () => number, boost: (m: M) => number = () => 1): M {
   let best = pool[0]!, bestP = -1;
   for (const m of pool) {
     const t = st.market[marketKey(m)];
     const hours = t?.last != null ? (now - t.last) / 3_600_000 : 48; // jamais étudié : prioritaire
-    const p = (hours + 0.01) * (0.5 + 5 * yieldOf(t)) * (1 + rnd() * 0.05); // petit aléa : départage les égalités
+    const p = (hours + 0.01) * (0.5 + 5 * yieldOf(t)) * boost(m) * (1 + rnd() * 0.05); // petit aléa : départage les égalités
     if (p > bestP) { bestP = p; best = m; }
   }
   return best;
@@ -175,6 +175,7 @@ export function randomCandidate(rnd: () => number, m: Market, fast = false, with
 
 /** 29/11 : réglages sans objet retirés (pas de short ni de funding en spot ; pas de funding si son historique manque). */
 function forKind(c: Candidate, withFunding = c.kind === "perps"): Candidate {
+  if (c.kind === "spot" && (c.params as { half?: number }).half) { const q = { ...(c.params as unknown as Record<string, unknown>) }; delete q.half; c = { ...c, params: q as unknown as Candidate["params"] }; } // le spot vend déjà la moitié à 1,5 R
   if (c.family !== "rebond") return c;
   const p = { ...(c.params as unknown as Record<string, unknown>) };
   if (c.kind === "spot") { p.dropShort = 0; p.fund = 0; }
@@ -186,7 +187,7 @@ function randomParams(rnd: () => number, family: Family, S: Space = SPACE as unk
   const hours = family !== "rsi" && family !== "funding" && rnd() < HOURS_SHARE ? { hours: "actives" as const } : {};
   if (family === "tendance") {
     const t = S.tendance as Record<string, readonly number[]>;
-    return { breakout: pick(rnd, t.breakout!), trailAtr: pick(rnd, t.trailAtr!), minTrend: pick(rnd, t.minTrend!), ...(rnd() < PULLBACK_SHARE ? { entry: "repli" as const } : {}), ...hours };
+    return { breakout: pick(rnd, t.breakout!), trailAtr: pick(rnd, t.trailAtr!), minTrend: pick(rnd, t.minTrend!), ...(rnd() < PULLBACK_SHARE ? { entry: "repli" as const } : {}), ...hours, ...(t.half && pick(rnd, t.half) ? { half: 1 as const } : {}) };
   }
   if (family !== "rsi") {
     const g = S[family];
@@ -250,6 +251,7 @@ export interface EvalContext { blockedAt?: (t: number) => boolean; extra?: Extra
 export function simulate(c: Candidate, candles: Candle[], m: Market, ctx: EvalContext = {}): BacktestResult {
   const o: SimOpts = { allowShort: m.kind === "perps", feePct: m.feePct, hourlyCost: m.hourlyCost, leverageCap: m.cap,
     partial: m.kind === "spot" ? "half" : "breakeven", ...(m.kind === "spot" && ctx.blockedAt ? { blockedAt: ctx.blockedAt } : {}),
+    ...(m.kind === "perps" && (c.params as { half?: number }).half ? { halfAtR: HALF.atR } : {}), // 29/11 : bot 2, moitié vendue à 2 R
     ...(m.kind === "spot" ? { cooldownMs: SPOT_COOLDOWN_MS } : {}) }; // même pause qu'en réel
   if (c.family === "rsi") return backtestRsi(candles, c.params as RsiParams, m.feePct, o);
   // 28/11 : bot 1 — entrée refusée si le mouvement visé fait moins de 4 fois l'aller-retour ; pause 5 min (au lieu de 15) pour le rebond

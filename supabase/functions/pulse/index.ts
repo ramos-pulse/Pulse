@@ -18,7 +18,7 @@ import { freshAffordable, jupTokens, arbScan, bestPools, FRESH, freshCandidates,
 import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webpush.ts";
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
-import { costChanged, costFromRoundTrip, COSTS, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
+import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
 import { dexPrices } from "./engine/dex.ts";
 import { mergePartials, type TradeRow } from "./engine/trades.ts";
@@ -366,10 +366,13 @@ async function runResearch() {
   const side = researchSide(cycle, A.perps ?? 50);
   const bySide = all.filter((x) => x.kind === side);
   const base = bySide.length ? bySide : all;
-  const pool = fast && cycle % 3 !== 0 ? base.filter((x) => x.interval === "15m") : base;
+  // 29/11 : bot 1 — tokens dont l'aller-retour mesuré dépasse 0,5 % : plus étudiés ; tokens bon marché en 15 min : prioritaires
+  const affordable = base.filter((x) => x.kind !== "spot" || !tooExpensive(x.symbol));
+  const pool0 = affordable.length ? affordable : base;
+  const pool = fast && cycle % 3 !== 0 ? pool0.filter((x) => x.interval === "15m") : pool0;
   // 28/11 : marché choisi selon le retard (le moins récemment étudié d'abord) et la réussite passée (voir pickMarket)
   const stats = await loadResearchStats();
-  const m = pickMarket(pool, stats, Date.now(), seeded(cycle * 31 + 7));
+  const m = pickMarket(pool.length ? pool : pool0, stats, Date.now(), seeded(cycle * 31 + 7), (x) => (x.kind === "spot" && x.interval === "15m" && isCheap(x.symbol) ? CHEAP.priority15m : 1));
   const skip = async (note: string) => { recordCycle(stats, m, [], Date.now()); await saveResearchStats(stats); return { market: m.name, tested: 0, note }; }; // compté comme visité : pas de boucle sur un marché indisponible
   let candles;
   try { candles = await getCandles(m.product, m.interval, HISTORY[m.interval]); }
@@ -485,6 +488,7 @@ const QUALIFY_AGGR = { minTestTrades: 4, minTestPF: 1.15, maxTestDD: 20, minTrai
 interface AgentSettings { aggressive: boolean; nerve: number; perps?: number; soft?: boolean }
 const agentSettings = (spotConfig: unknown): AgentSettings => { const c = loadConfig(spotConfig); return { aggressive: c.researchAggressive, nerve: c.nerve, perps: c.researchPerps, soft: c.extraSoft }; };
 function qualifies(r: ResearchRow, a: AgentSettings = { aggressive: false, nerve: 1 }): boolean {
+  if (r.kind === "spot" && r.symbol && tooExpensive(r.symbol)) return false; // 29/11 : token trop cher à trader (aller-retour mesuré > 0,5 %)
   // « fraîche » = créée ou re-validée sur des données récentes depuis moins de 10 jours (re-validation chaque semaine)
   const young = Date.now() - Date.parse(r.validated_at ?? r.created_at) < QUALIFY.maxAgeDays * 86_400_000;
   if (!young || r.verdict === "déçue en réel" || r.verdict === "périmée" || r.live?.failed) return false;

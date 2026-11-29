@@ -49,3 +49,16 @@ export function dueForMeasure(symbols: string[], costs: SpotCosts, now = Date.no
 /** Le coût a-t-il assez changé pour que les stratégies déjà rejetées de ce token méritent d'être re-testées ? */
 export const costChanged = (before: SpotCost | undefined, fallback: number, after: SpotCost) =>
   Math.abs((before?.side ?? fallback) - after.side) / Math.max(before?.side ?? fallback, 1e-6) > 0.3;
+
+/**
+ * 29/11 : bot 1 — tokens trop chers à trader : aller-retour MESURÉ (pertes de swap seules, hors frais de transaction)
+ * au-delà de CHEAP.maxRoundTrip : ni recherche ni nouveau plan. « cheap » = aller-retour ≤ CHEAP.cheapRoundTrip (prioritaires en 15 min).
+ * Un token jamais mesuré n'est ni exclu ni prioritaire.
+ */
+export const CHEAP = { maxRoundTrip: 0.005, cheapRoundTrip: 0.002, priority15m: 1.5 };
+export function measuredRoundTrip(symbol: string, now = Date.now()): number | null {
+  const c = CURRENT[symbol.toUpperCase()];
+  return c && now - c.at < 3 * COSTS.maxAgeMs ? c.roundTrip : null;
+}
+export const tooExpensive = (symbol: string, now = Date.now()) => { const r = measuredRoundTrip(symbol, now); return r != null && r > CHEAP.maxRoundTrip; };
+export const isCheap = (symbol: string, now = Date.now()) => { const r = measuredRoundTrip(symbol, now); return r != null && r <= CHEAP.cheapRoundTrip; };

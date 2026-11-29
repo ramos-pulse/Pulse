@@ -72,7 +72,7 @@ export const riskFactor = (c: Confidence | undefined) => (c === "confirmée" ? 1
 const asConfidence = (v: unknown): Confidence => (v === "confirmée" ? "confirmée" : "nouvelle");
 
 /** Réglages de tendance. entry = "repli" : entrée sur repli vers la moyenne 20 au lieu d'une cassure. */
-export interface Params { breakout: number; trailAtr: number; minTrend: number; entry?: "repli"; hours?: "actives" }
+export interface Params { breakout: number; trailAtr: number; minTrend: number; entry?: "repli"; hours?: "actives"; half?: 1 } // half (29/11, perps) : moitié vendue à 2 R
 /** Jeux de paramètres testés chaque jour par le cerveau du bot (peu nombreux pour éviter la sur-optimisation). */
 export const PRESETS: Record<string, Params> = {
   rapide: { breakout: 24, trailAtr: 2.5, minTrend: 1.0 },
@@ -527,6 +527,8 @@ export interface Position {
   tpPx?: number;
   tpFailAt?: number;         // dernier refus de l'objectif faiseur (nouvel essai 5 min après)
   runner?: boolean;          // 29/11 : trade funding gagnant laissé courir (stop suiveur)
+  halfDone?: boolean;        // 29/11 : bot 2, moitié vendue à 2 R
+  halfPnl?: number;
   runnerSince?: number;
   stopPx?: number;           // Hyperliquid : niveau de ce stop
   coinSize?: number;         // Hyperliquid : taille en unités du marché
@@ -713,7 +715,8 @@ export interface BacktestResult {
  *  - blockedAt : filtre de marché (ex. BTC qui chute) qui bloque les entrées du spot à cet instant
  */
 export interface SimOpts { allowShort: boolean; feePct: number; hourlyCost?: number; leverageCap?: number; risk?: number; bias?: number;
-  partial?: "half" | "breakeven" | null; blockedAt?: (t: number) => boolean; noCooldown?: boolean; noVolScale?: boolean; cooldownMs?: number }
+  partial?: "half" | "breakeven" | null; blockedAt?: (t: number) => boolean; noCooldown?: boolean; noVolScale?: boolean; cooldownMs?: number;
+  halfAtR?: number } // 29/11 : vendre la moitié à halfAtR × le risque (perps, stratégies « half »)
 
 /** Résultat final d'une simulation (log des trades → statistiques). */
 export function summarize(log: BacktestResult["log"], equityCurve: { maxDd: number; equity: number }, first?: Candle, lastC?: Candle): BacktestResult {
@@ -733,7 +736,7 @@ export function backtest(candles: Candle[], o: SimOpts & { params?: Params }): B
   const T = tfOf(candles);
   let equity = 1, peak = 1, maxDd = 0;
   const log: BacktestResult["log"] = [];
-  let pos: { side: Side; entry: number; stop: number; best: number; risk: number; openedAt: number; size: number; partial: boolean } | null = null;
+  let pos: { side: Side; entry: number; stop: number; best: number; risk: number; openedAt: number; size: number; partial: boolean; half?: boolean } | null = null;
   let cooldownUntil = 0;
   const atrs = atr(candles, STRATEGY.atrPeriod);
   const close = (exit: number, reason: string, t: number, frac = 1) => {
@@ -768,6 +771,12 @@ export function backtest(candles: Candle[], o: SimOpts & { params?: Params }): B
         if (o.partial && !pos.partial && (pos.side === "long" ? c.h >= target : c.l <= target)) {
           pos.partial = true;
           if (o.partial === "half") { close(target, "prise_partielle", c.t, PARTIAL.fraction); pos.size *= 1 - PARTIAL.fraction; }
+          pos.stop = pos.side === "long" ? Math.max(pos.stop, pos.entry) : Math.min(pos.stop, pos.entry);
+        }
+        // 29/11 : la moitié vendue à halfAtR × le risque (bot 2, stratégies « half »), stop au moins à l'entrée
+        const halfPx = o.halfAtR ? (pos.side === "long" ? pos.entry + o.halfAtR * pos.risk : pos.entry - o.halfAtR * pos.risk) : null;
+        if (halfPx != null && !pos.half && (pos.side === "long" ? c.h >= halfPx : c.l <= halfPx)) {
+          pos.half = true; close(halfPx, "prise_partielle", c.t, HALF.fraction); pos.size *= 1 - HALF.fraction;
           pos.stop = pos.side === "long" ? Math.max(pos.stop, pos.entry) : Math.min(pos.stop, pos.entry);
         }
         pos.best = pos.side === "long" ? Math.max(pos.best, c.c) : Math.min(pos.best, c.c);
@@ -832,7 +841,7 @@ export function sanitizeTrend(t: unknown): Params | null {
   const x = t as Partial<Params>;
   const b = Number(x.breakout), a = Number(x.trailAtr), m = Number(x.minTrend);
   if (![b, a, m].every(Number.isFinite)) return null;
-  return { breakout: Math.round(Math.min(168, Math.max(6, b))), trailAtr: Math.min(6, Math.max(1, a)), minTrend: Math.min(4, Math.max(0, m)), ...(x.entry === "repli" ? { entry: "repli" as const } : {}), ...(x.hours === "actives" ? { hours: "actives" as const } : {}) };
+  return { breakout: Math.round(Math.min(168, Math.max(6, b))), trailAtr: Math.min(6, Math.max(1, a)), minTrend: Math.min(4, Math.max(0, m)), ...(x.entry === "repli" ? { entry: "repli" as const } : {}), ...(x.hours === "actives" ? { hours: "actives" as const } : {}), ...(Number(x.half) === 1 ? { half: 1 as const } : {}) };
 }
 
 const clamp = (v: unknown, lo: number, hi: number, def: number) => {
@@ -874,6 +883,8 @@ export const VAULT_STEPS = [0, 25, 50, 75] as const;
 export const VAULT_DEFAULT = 25;
 /** Prise de bénéfices partielle : à +1,5 R (1,5 fois le risque initial), vendre la moitié et remonter le stop au prix d'entrée. */
 export const PARTIAL = { atR: 1.5, fraction: 0.5 };
+/** 29/11 : bot 2, stratégies à stop suiveur réglées « half » : la moitié est vendue à 2 R (en plus du stop remonté à l'entrée à 1,5 R). */
+export const HALF = { atR: 2, fraction: 0.5 };
 /** Risque total ouvert (toutes positions d'un bot) : la perte si TOUS les stops sont touchés ne dépasse pas ce plafond. */
 export const TOTAL_RISK = { spot: 0.03, perpsMult: 1.5 };
 /** Disjoncteur global : les deux bots s'arrêtent si leur valeur totale baisse de plus de X % (0 = coupé). */

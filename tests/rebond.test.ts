@@ -139,3 +139,34 @@ test("funding (29/11) : backtest — avec « laisser courir », un gagnant en te
   assert.ok(!on.log.some((t) => t.reason === "funding_temps"), "avec : plus de sortie au temps en gain");
   assert.ok(on.returnPct > off.returnPct, `${on.returnPct.toFixed(1)} vs ${off.returnPct.toFixed(1)} %`); // en tendance, laisser courir rapporte plus
 });
+
+test("bot 2 (29/11) : « half » — la moitié vendue à 2 R en backtest (stop au moins à l'entrée), jamais en spot", async () => {
+  const { backtest, HALF, sanitizeTrend } = await import("../supabase/functions/pulse/engine/strategy.ts");
+  const c: Candle[] = []; let p = 100;
+  for (let i = 0; i < 900; i++) { const o = p; p = o * (1 + 0.0012 + 0.006 * Math.sin(i / 5)); c.push({ t: 1_790_000_000_000 + i * 3_600_000, o, h: Math.max(o, p) * 1.002, l: Math.min(o, p) * 0.998, c: p, v: 1000 }); }
+  const P = { breakout: 24, trailAtr: 3, minTrend: 0.5 };
+  const off = backtest(c, { params: P, allowShort: true, feePct: 0.0007, partial: "breakeven", noCooldown: true });
+  const on = backtest(c, { params: { ...P, half: 1 }, allowShort: true, feePct: 0.0007, partial: "breakeven", noCooldown: true, halfAtR: HALF.atR });
+  assert.ok(on.log.some((t) => t.reason === "prise_partielle"), "moitié vendue");
+  assert.ok(!off.log.some((t) => t.reason === "prise_partielle"));
+  assert.deepEqual(sanitizeTrend({ ...P, half: 1 }), { ...P, half: 1 });
+  assert.deepEqual(sanitizeTrend({ ...P, half: 0 }), P);
+  const { randomCandidate, mutate } = await import("../supabase/functions/pulse/engine/research.ts");
+  const spot: Market = { name: "Spot SOL", product: "SOL-USD", symbol: "SOL", kind: "spot", interval: "1h", feePct: 0.003, hourlyCost: 0, cap: 1 };
+  let r = 7; const rnd = () => ((r = (r * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 200; i++) { const x = randomCandidate(rnd, spot); assert.ok(!(x.params as { half?: number }).half && !(mutate(rnd, x).params as { half?: number }).half); }
+});
+
+test("bot 1 (29/11) : tokens trop chers exclus (aller-retour mesuré > 0,5 %), tokens bon marché prioritaires ; non mesuré = neutre", async () => {
+  const { setSpotCosts, tooExpensive, isCheap } = await import("../supabase/functions/pulse/engine/costs.ts");
+  const now = Date.now();
+  setSpotCosts({ WETH: { side: 0.002, roundTrip: 0.0006, tx: 0.002, at: now }, PUMPX: { side: 0.01, roundTrip: 0.012, tx: 0.002, at: now }, OLD: { side: 0.01, roundTrip: 0.02, tx: 0.002, at: now - 10 * 86_400_000 } });
+  assert.deepEqual([tooExpensive("WETH"), isCheap("WETH")], [false, true]);
+  assert.deepEqual([tooExpensive("pumpx"), isCheap("PUMPX")], [true, false]);
+  assert.deepEqual([tooExpensive("OLD"), isCheap("OLD"), tooExpensive("NEVER")], [false, false, false]); // mesure trop vieille / jamais mesuré
+  setSpotCosts({});
+  const { pickMarket } = await import("../supabase/functions/pulse/engine/research.ts");
+  const pool = [{ product: "A", kind: "spot" as const, interval: "15m" as const }, { product: "B", kind: "spot" as const, interval: "15m" as const }];
+  const st = { v: 1, family: {}, market: {}, math: {}, idea: {} } as unknown as Parameters<typeof pickMarket>[1];
+  assert.equal(pickMarket(pool, st, now, () => 0, (m) => (m.product === "B" ? 1.5 : 1)).product, "B");
+});
