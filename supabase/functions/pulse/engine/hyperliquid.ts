@@ -131,6 +131,12 @@ export async function hlFills(address: string, startTime: number): Promise<HlFil
   return (rows ?? []).map((f) => ({ coin: f.coin, px: +f.px, sz: +f.sz, side: f.side, time: f.time, closedPnl: +f.closedPnl, fee: +f.fee, oid: f.oid, dir: f.dir }));
 }
 
+/** 30/11 SÉCURITÉ : agents (clés de trading) autorisés sur le compte. Normalement un seul : celui de Pulse. */
+export async function hlAgents(address: string): Promise<{ name: string; address: string }[]> {
+  const rows = await info<{ name?: string; address: string }[]>({ type: "extraAgents", user: address });
+  return (rows ?? []).map((a) => ({ name: a.name ?? "", address: String(a.address).toLowerCase() }));
+}
+
 /** Dépôts et retraits (en USDC, + = arrivé sur le compte) depuis un instant donné. */
 export async function hlTransfers(address: string, startTime: number): Promise<{ time: number; usd: number; kind: string }[]> {
   const rows = await info<{ time: number; delta: { type: string; usdc?: string; amount?: string; token?: string; destination?: string; user?: string } }[]>({ type: "userNonFundingLedgerUpdates", user: address, startTime });

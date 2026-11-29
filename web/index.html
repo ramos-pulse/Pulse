@@ -277,7 +277,7 @@ async function refresh() {
   try { S = await api("/api/state"); lastOk = Date.now(); $("#login").style.display = "none"; $("#app").style.display = "block"; $("#mic").style.display = "grid"; notifyNew(); if (!CURVE) loadCurve(); if (!SCRUB) render(); else fresh(); }
   catch (e) { if (!lastOk && e.message !== "auth") showLogin(e.message); fresh(); }
 }
-function fresh() { const s = lastOk ? (Date.now() - lastOk) / 1000 : 999, ok = s < 10;
+function fresh() { const s = lastOk ? (Date.now() - lastOk) / 1000 : 999, ok = s < 25; // 30/11 : relu toutes les 10 s
   $("#dot").className = "dot " + (ok ? "ok" : "bad"); $("#fresh").textContent = ok ? "en direct" : lastOk ? `hors ligne · ${s|0} s` : "connexion…"; }
 
 async function notifyNew() {
@@ -1663,7 +1663,9 @@ addEventListener("beforeinstallprompt", e => { e.preventDefault(); window.__inst
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 if (!TOKEN || !BASE) showLogin(); else refresh();
-setInterval(() => { if (!lastOk) return; if (!document.hidden && !$("#sheet").classList.contains("on")) refresh(); else fresh(); }, 5000);
+// 30/11 QUOTA : état relu toutes les 10 s (au lieu de 5) quand l'appli est visible — le quota gratuit de Supabase est de 500 000 appels par mois
+let TICKS = 0;
+setInterval(() => { if (!lastOk) return; TICKS++; if (!document.hidden && !$("#sheet").classList.contains("on") && TICKS % 2 === 0) refresh(); else fresh(); }, 5000);
 }
 </script>
 </body>

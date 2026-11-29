@@ -1,0 +1,55 @@
+# 30/11 SAUVEGARDE NOCTURNE : le plan gratuit de Supabase n'a aucune sauvegarde. Chaque nuit, les tables utiles de Pulse
+# (trades, stratégies gardées, journaux, état des bots, réglages appris…) sont exportées, CHIFFRÉES (le dépôt est public),
+# puis gardées 30 jours comme artefact de ce workflow. Rien n'est affiché dans le journal à part des comptes de lignes.
+# Restauration : télécharger l'artefact, puis  gpg -d pulse-AAAA-MM-JJ.tar.gz.gpg | tar xz  (mot de passe = celui de la base).
+# Contrôle de place : le workflow échoue (et GitHub t'envoie un e-mail) si la base dépasse 350 Mo sur les 500 du plan gratuit.
+name: Sauvegarde Pulse
+on:
+  schedule:
+    - cron: "17 2 * * *"   # 3 h 17 à Paris (2 h 17 UTC en hiver)
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sauvegarde:
+    runs-on: ubuntu-latest
+    env:
+      PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.62.10
+      - run: supabase link --project-ref "$PROJECT_REF" --password "$PGPASSWORD" >/dev/null 2>&1 || true
+      - name: Export chiffré
+        run: |
+          set -euo pipefail
+          URL=$(cat supabase/.temp/pooler-url 2>/dev/null || true)
+          [ -z "$URL" ] && URL="postgresql://postgres.$PROJECT_REF@aws-0-eu-central-1.pooler.supabase.com:5432/postgres"
+          URL=$(echo "$URL" | sed 's/:\[YOUR-PASSWORD\]//')
+          D=pulse-$(date -u +%F); mkdir -p "$D"
+          exp() { psql "$URL" -X -q -c "\\copy ($2) to '$D/$1.csv' csv header"; echo "$1 : $(($(wc -l < "$D/$1.csv") - 1)) lignes"; }
+          exp trades        "select * from trades"
+          exp bot_state     "select * from bot_state"
+          exp app_kv        "select * from app_kv"
+          exp research      "select * from research where verdict <> 'rejetée' or created_at > now() - interval '3 days'"
+          exp agent_log     "select * from agent_log where created_at > now() - interval '60 days'"
+          exp token_universe "select * from token_universe"
+          exp math_insights "select * from math_insights"
+          tar czf "$D.tar.gz" "$D"
+          gpg --batch --yes --pinentry-mode loopback --passphrase "$PGPASSWORD" --symmetric --cipher-algo AES256 -o "$D.tar.gz.gpg" "$D.tar.gz"
+          rm -rf "$D" "$D.tar.gz"
+          echo "ARCHIVE=$D.tar.gz.gpg" >> "$GITHUB_ENV"
+          MB=$(psql "$URL" -X -At -c "select pg_database_size(current_database()) / 1048576")
+          echo "Taille de la base : $MB Mo sur 500 (plan gratuit)"
+          echo "MB=$MB" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: ${{ env.ARCHIVE }}
+          retention-days: 30
+          if-no-files-found: error
+      - name: Place restante
+        run: |
+          if [ "$MB" -gt 350 ]; then echo "::error::La base fait $MB Mo (limite du plan gratuit : 500 Mo). Il faut faire de la place."; exit 1; fi

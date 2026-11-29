@@ -9,7 +9,7 @@ import { candles as getCandles, hourlyCandles } from "./engine/candles.ts";
 import { env, listTokenAccounts, rpc, SOL_RESERVE as SOL_KEEP, token2022Danger } from "./engine/solana.ts";
 import { currentPerpsValue, getPerpsWalletAddress, liquidatePerps, runPerpsTick } from "./engine/perps.ts";
 import { currentHlValue, getHlAddress, HL_RESEARCH_FEE, liquidateHl, runHlTick } from "./engine/perpsHl.ts";
-import { hlAccount, hlCredentials, hlMarkets, hlMids, hlOpenOrders, hlSpotBalances } from "./engine/hyperliquid.ts";
+import { hlAccount, hlAgents, hlCredentials, hlMarkets, hlMids, hlOpenOrders, hlSpotBalances } from "./engine/hyperliquid.ts";
 import { currentValue, getWalletAddress, liquidate, runTick } from "./engine/spot.ts";
 import { SOL_MINT, USDC_MINT, tradable, formOf, AGGR_LEVELS, AGGRESSIVE, BREAKER_STEPS, dayKey, effectiveAggr, LEVERAGES, marketFilter, type Candle, migratePositions, NERVE_LEVELS, PARTIAL, VAULT_STEPS, backtest, backtestRsi, loadConfig, loadMemory, loadPerpsConfig, PERPS_ASSETS, PERPS_RULES, PRESETS, RISK, RULES, sanitizeRsi, sanitizeTrend, STRATEGY, TOKENS, researchSide, EXTRA_SOFT, allTokens, setExtraTokens, perpsMarkets, setPerpsMarkets, PERPS_PLANS_MAX, type PerpsMarket, type TokenInfo, type Memory, type Interval, type Params, type PerpsPlan, type RsiParams, type SpotPlan } from "./engine/strategy.ts";
 import { candidateKey, setExitBias, describe, evaluate, mutate, randomCandidate, seeded, simulate, tempo, type Candidate, type Market, pickMarket, recordCycle, familyWeights, mathShare, emptyStats, marketKey, type ResearchStats, FAMILIES, type Family, recordIdeas, ideaChance, MATH_GRID } from "./engine/research.ts";
@@ -52,7 +52,9 @@ const MARKETS = [
   { name: "Perps SOL", product: "SOL-USD", allowShort: true, feePct: 0.0012, hourlyCost: 0.00008, cap: PERPS_RULES.maxLeverage },
 ];
 
-const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "x-token, content-type", "access-control-allow-methods": "GET, POST, OPTIONS" };
+// 30/11 QUOTA : « max-age » = le navigateur garde la vérification CORS 2 h (maximum de Chrome) au lieu de la refaire avant
+// chaque demande (≈ 7 200 appels de fonction par jour économisés sur les 500 000 par mois du plan gratuit).
+const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "x-token, content-type", "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-max-age": "7200" };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...CORS, "content-type": "application/json", "cache-control": "no-store" } });
 
 async function sha256(text: string): Promise<string> {
@@ -1175,6 +1177,28 @@ async function runArbScout(): Promise<string> {
  *  - chercheur à l'arrêt depuis 30 min.
  */
 const WATCH = { pausedH: 2, noStopMin: 5, errStreak: 3, researchStaleMin: 30, repeatH: 6 };
+type WatchState = { pausedSince?: Partial<Record<string, number>>; moneyAt?: string; agents?: string[] };
+async function securityWatch(st: WatchState): Promise<string[]> {
+  const out: string[] = [], started = Date.now(), since = st.moneyAt ?? new Date(started - 10 * 60_000).toISOString();
+  const { data } = await db.from("trades").select("id, created_at, bot, side, action, amount_usd, collateral_usd")
+    .gt("created_at", since).or("side.in.(deposit,withdraw),action.in.(deposit,withdraw)").order("created_at").limit(20);
+  for (const t of (data ?? []) as { id: number; created_at: string; bot: string; side?: string; action?: string; amount_usd?: number; collateral_usd?: number }[]) {
+    const out_ = (t.side ?? t.action) === "withdraw", usd = Number(t.amount_usd ?? t.collateral_usd ?? 0), name = t.bot === "spot" ? "Bot 1" : "Bot 2";
+    const at = new Date(t.created_at).toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" });
+    out.push(await alertOnce(`argent-${t.id}`, `🔐 ${name} : ${out_ ? "RETRAIT" : "dépôt"} de ${usd.toFixed(2)} $ détecté à ${at}.${out_ ? " Si ce n'est pas toi, mets les bots en pause et préviens-moi tout de suite." : " Si ce n'est pas toi, préviens-moi."}`, 24 * 365));
+  }
+  // prochain contrôle : à partir de 2 min avant celui-ci (marge pour une écriture en cours) ; un même mouvement n'est jamais signalé deux fois
+  const last = (data ?? []).at(-1) as { created_at: string } | undefined, mark = new Date(started - 2 * 60_000).toISOString();
+  st.moneyAt = last && last.created_at > mark ? last.created_at : mark;
+  if (onHl()) {
+    const { account } = hlCredentials(), agents = await hlAgents(account);
+    const now = agents.map((a) => `${a.name}:${a.address}`).sort();
+    if (st.agents && now.some((a) => !st.agents!.includes(a)))
+      out.push(await alertOnce(`agents-${now.join("|").slice(-40)}`, `🔐 Bot 2 : nouvelle clé autorisée sur le compte Hyperliquid (${agents.map((a) => a.name || a.address.slice(0, 10)).join(", ")}). Si ce n'est pas toi, retire-la dans Hyperliquid (API) et préviens-moi.`, 24 * 365));
+    st.agents = now;
+  }
+  return out;
+}
 async function alertOnce(key: string, text: string, repeatH: number): Promise<string> {
   const { data } = await db.from("agent_log").select("id").eq("agent", "garde").eq("wallet", key).gt("created_at", new Date(Date.now() - repeatH * 3_600_000).toISOString()).limit(1);
   if (data?.length) return `${key} : déjà signalé`;
@@ -1185,7 +1209,7 @@ async function alertOnce(key: string, text: string, repeatH: number): Promise<st
 async function runWatchdogMore(bots: Awaited<ReturnType<typeof readBots>>): Promise<string[]> {
   const out: string[] = [], now = Date.now();
   const { data: kv } = await db.from("app_kv").select("value").eq("key", "watchdog").limit(1);
-  const st = ((kv?.[0]?.value ?? {}) as { pausedSince?: Partial<Record<string, number>> });
+  const st = (kv?.[0]?.value ?? {}) as WatchState;
   st.pausedSince ??= {};
   for (const k of KINDS) {
     const b = bots[k], name = k === "spot" ? "Bot 1 (spot)" : "Bot 2 (perps)", mem = loadMemory(b.price_history);
@@ -1200,6 +1224,9 @@ async function runWatchdogMore(bots: Awaited<ReturnType<typeof readBots>>): Prom
       if (!p.stopOid && now - (p.openedAt ?? now) > WATCH.noStopMin * 60_000)
         out.push(await alertOnce(`stop-${p.key}`, `Bot 2 : la position ${p.side} ${p.key} n'a pas de stop chez Hyperliquid depuis plus de ${WATCH.noStopMin} min. Le bot réessaie à chaque minute ; vérifie dans l'app Hyperliquid.`, 1));
   }
+  // 30/11 SÉCURITÉ (« imagine qu'on se fait pirater ») : tout argent qui entre ou sort sans trade est signalé tout de suite,
+  // et toute nouvelle clé autorisée sur le compte Hyperliquid aussi. Pulse ne retire jamais d'argent lui-même.
+  out.push(...await securityWatch(st).catch((e) => [`contrôle de sécurité indisponible : ${(e as Error).message}`]));
   const { data: last } = await db.from("research").select("created_at").order("created_at", { ascending: false }).limit(1);
   const ago = last?.[0] ? (now - Date.parse((last[0] as { created_at: string }).created_at)) / 60_000 : Infinity;
   if (ago >= WATCH.researchStaleMin) out.push(await alertOnce("chercheur", `Chercheur : aucune nouvelle stratégie testée depuis ${Number.isFinite(ago) ? Math.round(ago) + " min" : "longtemps"}. Les bots continuent avec leurs stratégies actuelles.`, WATCH.repeatH));
