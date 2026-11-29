@@ -6,7 +6,7 @@
 // Une stratégie qui ne gagne que sur l'entraînement a appris le passé par cœur : elle est rejetée.
 // Les meilleures servent de parents : le chercheur les fait muter légèrement pour trouver mieux.
 import { backtest, backtestRsi, type BacktestResult, type Candle, type Interval, type Params, type RsiParams, type SimOpts, SPOT_COOLDOWN_MS, REBOND_COOLDOWN_MS, HALF } from "./strategy.ts";
-import { backtestSetup, describeSetup, EDGE, isSetup, type Extra, type SetupFamily, type SetupParams } from "./setups.ts";
+import { backtestSetup, describeSetup, EDGE, exitText, isSetup, type Extra, type SetupFamily, type SetupParams } from "./setups.ts";
 
 export type Family = "tendance" | "rsi" | SetupFamily;
 export type BotKind = "spot" | "perps";
@@ -30,13 +30,13 @@ export interface Evaluation { train: SegmentStats; test: SegmentStats; score: nu
 const pick = <T>(rnd: () => number, list: readonly T[]): T => list[Math.floor(rnd() * list.length)]!;
 
 export const SPACE = {
-  tendance: { breakout: [12, 24, 36, 48, 72, 96], trailAtr: [2, 2.5, 3, 3.5, 4], minTrend: [0.5, 0.8, 1, 1.2, 1.5, 2] , half: [0, 1], tight: [0, 1] }, // tight (29/11) : stop resserré après 2 R
+  tendance: { breakout: [12, 24, 36, 48, 72, 96], trailAtr: [2, 2.5, 3, 3.5, 4], minTrend: [0.5, 0.8, 1, 1.2, 1.5, 2] , half: [0, 1], tight: [0, 1], hr: [1.5, 2, 3], hf: [0.33, 0.5], tr: [1.5, 2, 3], tm: [0.5, 0.67] }, // 29/11 : réglages de sortie appris (vente partielle, stop resserré)
   rsi: { rsiPeriod: [7, 10, 14, 21], entry: [20, 25, 30, 35], exit: [45, 50, 55, 60, 65], smaPeriod: [50, 100, 150, 200], swingBars: [5, 10, 15, 20] },
   range: { bbPeriod: [14, 20, 30], bbK: [1.5, 2, 2.5], stopAtr: [1, 1.5, 2, 3], maxTrend: [0.5, 1, 1.5] },
   orb: { session: ["utc"], /* 28/11 : non-stop, les séances Europe / Wall Street ne jouent pas le week-end */ zoneMin: [15, 30, 60], target: [1, 1.5, 2, 3], window: [2, 4, 6] },
   vwap: { dev: [1.5, 2, 2.5, 3], stopAtr: [1, 1.5, 2], maxTrend: [0.5, 1, 1.5, 3] },
-  squeeze: { bbPeriod: [20], bbK: [2], lookback: [50, 100, 200], pct: [0.05, 0.1, 0.2], trailAtr: [1.5, 2, 2.5, 3] , half: [0, 1], tight: [0, 1] },
-  volume: { volMult: [2, 2.5, 3, 4], body: [0.6, 0.8, 1.2], trailAtr: [1.5, 2, 2.5, 3] , half: [0, 1], tight: [0, 1] },
+  squeeze: { bbPeriod: [20], bbK: [2], lookback: [50, 100, 200], pct: [0.05, 0.1, 0.2], trailAtr: [1.5, 2, 2.5, 3] , half: [0, 1], tight: [0, 1], hr: [1.5, 2, 3], hf: [0.33, 0.5], tr: [1.5, 2, 3], tm: [0.5, 0.67] },
+  volume: { volMult: [2, 2.5, 3, 4], body: [0.6, 0.8, 1.2], trailAtr: [1.5, 2, 2.5, 3] , half: [0, 1], tight: [0, 1], hr: [1.5, 2, 3], hf: [0.33, 0.5], tr: [1.5, 2, 3], tm: [0.5, 0.67] },
   funding: { level: [0.00002, 0.00004, 0.00008], stopAtr: [1.5, 2, 3], hold: [8, 16, 32, 48], run: [0, 1] }, // 29/11 : run = laisser courir les gagnants
   // 29/11 : variantes rebond (0 / "bougie" / "atr" = sans la variante)
   rebond: { drop: [2, 2.5, 3, 4, 5], target: [0.3, 0.5, 0.7, 1], stopAtr: [1, 1.5, 2, 3], hold: [2, 4, 8, 12],
@@ -165,17 +165,44 @@ function weightedPick<T extends string>(rnd: () => number, items: T[], w: Partia
 }
 
 /** Une stratégie au hasard dans l'espace de recherche. Le RSI n'existe qu'en spot (achat uniquement). */
+/** 29/11 : familles à stop suiveur (les seules qui ont des réglages de sortie). */
+export const TRAIL_FAMILIES: Family[] = ["tendance", "squeeze", "volume"];
+/**
+ * 29/11 APPRENTISSAGE DES SORTIES : orientation du chercheur par les vrais trades (« part des gains rendue » et
+ * « et si j'étais sorti autrement ? »). Pour une famille d'un bot : probabilité de tirer un stop resserré / une vente
+ * partielle, et le niveau en R à préférer. Sans orientation : une chance sur deux, niveaux au hasard.
+ */
+export interface ExitBias { tight?: number; half?: number; tr?: number; hr?: number }
+let EXIT_BIAS: Record<string, ExitBias> = {};
+export const setExitBias = (b: Record<string, ExitBias> | null | undefined) => { EXIT_BIAS = b ?? {}; };
+export function applyExitBias(rnd: () => number, c: Candidate): Candidate {
+  const b = EXIT_BIAS[`${c.kind}|${c.family}`];
+  if (!b || !TRAIL_FAMILIES.includes(c.family)) return c;
+  const q = { ...(c.params as unknown as Record<string, unknown>) };
+  if (b.tight != null) { q.tight = rnd() < b.tight ? 1 : 0; if (q.tight && q.tr == null) { q.tr = 2; q.tm = 0.67; } }
+  if (b.tr != null && q.tight && rnd() < 0.6) q.tr = b.tr;
+  if (b.half != null && c.kind === "perps") { q.half = rnd() < b.half ? 1 : 0; if (q.half && q.hr == null) { q.hr = 2; q.hf = 0.5; } }
+  if (b.hr != null && q.half && rnd() < 0.6) q.hr = b.hr;
+  return { ...c, params: q as unknown as Candidate["params"] };
+}
 export function randomCandidate(rnd: () => number, m: Market, fast = false, withFunding = false, weights?: Partial<Record<Family, number>>): Candidate {
   // tendance la moitié du temps (la famille la plus éprouvée), sinon une des autres familles permises pour ce bot
   const others = FAMILIES[m.kind].filter((f) => f !== "tendance" && (f !== "funding" || withFunding));
   // 28/11 : avec des statistiques, chaque famille reçoit sa part selon son taux de réussite récent (plancher 5 %)
   const family: Family = weights ? weightedPick(rnd, ["tendance", ...others], weights) : rnd() < 0.35 ? "tendance" : pick(rnd, others);
-  return forKind({ market: m.name, product: m.product, symbol: m.symbol, kind: m.kind, interval: m.interval, family, params: randomParams(rnd, family, space(fast), m.interval) }, withFunding);
+  return forKind(applyExitBias(rnd, { market: m.name, product: m.product, symbol: m.symbol, kind: m.kind, interval: m.interval, family, params: randomParams(rnd, family, space(fast), m.interval) }), withFunding);
 }
 
 /** 29/11 : réglages sans objet retirés (pas de short ni de funding en spot ; pas de funding si son historique manque). */
 function forKind(c: Candidate, withFunding = c.kind === "perps"): Candidate {
-  if (c.kind === "spot" && (c.params as { half?: number }).half) { const q = { ...(c.params as unknown as Record<string, unknown>) }; delete q.half; c = { ...c, params: q as unknown as Candidate["params"] }; } // le spot vend déjà la moitié à 1,5 R
+  // 29/11 : réglages de sortie : le spot vend déjà la moitié à 1,5 R (pas de « half ») ; un réglage sans son interrupteur est retiré
+  if (TRAIL_FAMILIES.includes(c.family)) {
+    const q = { ...(c.params as unknown as Record<string, unknown>) };
+    if (c.kind === "spot") delete q.half;
+    if (!Number(q.half)) { delete q.half; delete q.hr; delete q.hf; }
+    if (!Number(q.tight)) { delete q.tight; delete q.tr; delete q.tm; }
+    c = { ...c, params: q as unknown as Candidate["params"] };
+  }
   if (c.family !== "rebond") return c;
   const p = { ...(c.params as unknown as Record<string, unknown>) };
   if (c.kind === "spot") { p.dropShort = 0; p.fund = 0; }
@@ -187,7 +214,7 @@ function randomParams(rnd: () => number, family: Family, S: Space = SPACE as unk
   const hours = family !== "rsi" && family !== "funding" && rnd() < HOURS_SHARE ? { hours: "actives" as const } : {};
   if (family === "tendance") {
     const t = S.tendance as Record<string, readonly number[]>;
-    return { breakout: pick(rnd, t.breakout!), trailAtr: pick(rnd, t.trailAtr!), minTrend: pick(rnd, t.minTrend!), ...(rnd() < PULLBACK_SHARE ? { entry: "repli" as const } : {}), ...hours, ...(t.half && pick(rnd, t.half) ? { half: 1 as const } : {}), ...(t.tight && pick(rnd, t.tight) ? { tight: 1 as const } : {}) };
+    return { breakout: pick(rnd, t.breakout!), trailAtr: pick(rnd, t.trailAtr!), minTrend: pick(rnd, t.minTrend!), ...(rnd() < PULLBACK_SHARE ? { entry: "repli" as const } : {}), ...hours, ...(t.half && pick(rnd, t.half) ? { half: 1 as const, hr: pick(rnd, t.hr!), hf: pick(rnd, t.hf!) } : {}), ...(t.tight && pick(rnd, t.tight) ? { tight: 1 as const, tr: pick(rnd, t.tr!), tm: pick(rnd, t.tm!) } : {}) };
   }
   if (family !== "rsi") {
     const g = S[family];
@@ -251,7 +278,7 @@ export interface EvalContext { blockedAt?: (t: number) => boolean; extra?: Extra
 export function simulate(c: Candidate, candles: Candle[], m: Market, ctx: EvalContext = {}): BacktestResult {
   const o: SimOpts = { allowShort: m.kind === "perps", feePct: m.feePct, hourlyCost: m.hourlyCost, leverageCap: m.cap,
     partial: m.kind === "spot" ? "half" : "breakeven", ...(m.kind === "spot" && ctx.blockedAt ? { blockedAt: ctx.blockedAt } : {}),
-    ...(m.kind === "perps" && (c.params as { half?: number }).half ? { halfAtR: HALF.atR } : {}), // 29/11 : bot 2, moitié vendue à 2 R
+    ...(m.kind === "perps" && (c.params as { half?: number }).half ? { halfAtR: (c.params as { hr?: number }).hr ?? HALF.atR, halfFrac: (c.params as { hf?: number }).hf ?? HALF.fraction } : {}), // 29/11 : bot 2, vente partielle (niveau et part appris)
     ...(m.kind === "spot" ? { cooldownMs: SPOT_COOLDOWN_MS } : {}) }; // même pause qu'en réel
   if (c.family === "rsi") return backtestRsi(candles, c.params as RsiParams, m.feePct, o);
   // 28/11 : bot 1 — entrée refusée si le mouvement visé fait moins de 4 fois l'aller-retour ; pause 5 min (au lieu de 15) pour le rebond
@@ -299,8 +326,8 @@ export function describe(c: Pick<Candidate, "family" | "params" | "kind"> & { in
   const p = c.params as Params;
   const h = p.hours === "actives" ? ", heures actives seulement" : "";
   const span = c.interval === "15m" ? `${p.breakout} bougies (${Math.round(p.breakout / 4)} h)` : `${p.breakout} h`;
-  if (p.entry === "repli") return `${iv} · tendance : achat sur repli vers la moyenne 20 (tendance de ${span}), force ≥ ${p.minTrend} ATR, stop suiveur ${p.trailAtr} ATR${p.tight ? " (resserré après 2 R)" : ""}${c.kind === "perps" ? ", long et short" : ""}${h}`;
-  return `${iv} · tendance : cassure ${span}, force ≥ ${p.minTrend} ATR, stop suiveur ${p.trailAtr} ATR${p.tight ? " (resserré après 2 R)" : ""}${c.kind === "perps" ? ", long et short" : ""}${h}`;
+  if (p.entry === "repli") return `${iv} · tendance : achat sur repli vers la moyenne 20 (tendance de ${span}), force ≥ ${p.minTrend} ATR, stop suiveur ${p.trailAtr} ATR${exitText(p)}${c.kind === "perps" ? ", long et short" : ""}${h}`;
+  return `${iv} · tendance : cassure ${span}, force ≥ ${p.minTrend} ATR, stop suiveur ${p.trailAtr} ATR${exitText(p)}${c.kind === "perps" ? ", long et short" : ""}${h}`;
 }
 
 /** Générateur pseudo-aléatoire reproductible (graine = numéro de cycle de recherche). */

@@ -12,7 +12,7 @@ import { currentHlValue, getHlAddress, HL_RESEARCH_FEE, liquidateHl, runHlTick }
 import { hlAccount, hlCredentials, hlMarkets, hlMids, hlOpenOrders, hlSpotBalances } from "./engine/hyperliquid.ts";
 import { currentValue, getWalletAddress, liquidate, runTick } from "./engine/spot.ts";
 import { SOL_MINT, USDC_MINT, tradable, formOf, AGGR_LEVELS, AGGRESSIVE, BREAKER_STEPS, dayKey, effectiveAggr, LEVERAGES, marketFilter, type Candle, migratePositions, NERVE_LEVELS, PARTIAL, VAULT_STEPS, backtest, backtestRsi, loadConfig, loadMemory, loadPerpsConfig, PERPS_ASSETS, PERPS_RULES, PRESETS, RISK, RULES, sanitizeRsi, sanitizeTrend, STRATEGY, TOKENS, researchSide, EXTRA_SOFT, allTokens, setExtraTokens, perpsMarkets, setPerpsMarkets, PERPS_PLANS_MAX, type PerpsMarket, type TokenInfo, type Memory, type Interval, type Params, type PerpsPlan, type RsiParams, type SpotPlan } from "./engine/strategy.ts";
-import { candidateKey, describe, evaluate, mutate, randomCandidate, seeded, simulate, tempo, type Candidate, type Market, pickMarket, recordCycle, familyWeights, mathShare, emptyStats, marketKey, type ResearchStats, FAMILIES, type Family, recordIdeas, ideaChance, MATH_GRID } from "./engine/research.ts";
+import { candidateKey, setExitBias, describe, evaluate, mutate, randomCandidate, seeded, simulate, tempo, type Candidate, type Market, pickMarket, recordCycle, familyWeights, mathShare, emptyStats, marketKey, type ResearchStats, FAMILIES, type Family, recordIdeas, ideaChance, MATH_GRID } from "./engine/research.ts";
 import { DbStore, notify, pushHook, type BotKind, type BotState } from "./store.ts";
 import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffordable, jupTokens, arbScan, bestPools, FRESH, freshCandidates, freshRefusal, impersonates, rankSelection, SELECT, selectionCandidates } from "./engine/agents.ts";
 import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webpush.ts";
@@ -25,6 +25,7 @@ import { mergePartials, type TradeRow } from "./engine/trades.ts";
 import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engine/bandit.ts";
 import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams } from "./engine/setups.ts";
 import { fundingHistory } from "./engine/funding.ts";
+import { addToLab, labBias, labView, loadLab, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState } from "./engine/exitlab.ts";
 import { backtestFundingCarousel, backtestTokenCarousel, CAROUSEL, CAROUSEL_RUN_MS, carouselValid, loadCarouselState, shuffledGrid, stepPaper, stepTrack, TOKEN_CAROUSEL, type CarouselMarket, type CarouselResult, type CarouselState, type FundingCarousel, type TokenCarousel, type TokenSeries } from "./engine/carousel.ts";
 
 const SUPABASE_URL = env("SUPABASE_URL") ?? "";
@@ -1220,6 +1221,43 @@ async function runBandit(): Promise<string> {
   return `${n} trade(s) appris, ${st.seen} au total`;
 }
 
+// ------------------------------------------------------------------ APPRENTISSAGE DES SORTIES (29/11)
+async function readLab(): Promise<LabState> {
+  const { data } = await db.from("app_kv").select("value").eq("key", "exit_lab").limit(1);
+  return loadLab((data?.[0] as { value?: unknown } | undefined)?.value);
+}
+/** Orientation du chercheur d'après les vrais trades (avant chaque cycle de recherche). */
+async function primeExitBias() { setExitBias(labBias(await readLab())); }
+type SortieRec = { sens?: string; entree?: number; risque?: number | null; ouvert?: number | null; pic?: number | null; sortie?: number | null; famille?: string; iv?: string; reglages?: Record<string, unknown> };
+const LAB_TRAIL = ["tendance", "squeeze", "volume"];
+/** Chaque cycle : 3 trades fermés depuis au moins 12 h, rejoués avec les autres façons de sortir. */
+async function runExitLab(): Promise<string> {
+  const st0 = await readLab(), now = Date.now();
+  const { data } = await db.from("trades").select("id, bot, symbol, asset, pnl_usd, created_at, detail").not("pnl_usd", "is", null)
+    .lt("created_at", new Date(now - 12 * 3_600_000).toISOString()).gt("created_at", new Date(now - 30 * 86_400_000).toISOString()).order("created_at", { ascending: false }).limit(200);
+  const todo = ((data ?? []) as { id: number | string; bot: string; symbol?: string | null; asset?: string | null; detail?: { sorties?: SortieRec } | null }[])
+    .filter((t) => t.detail?.sorties?.entree && !st0.done.includes(String(t.id))).slice(0, 3);
+  if (!todo.length) return "rien de nouveau";
+  let st = st0, replayed = 0;
+  for (const t of todo) {
+    const r = t.detail!.sorties!, kind = t.bot === "perps" ? "perps" as const : "spot" as const, iv = r.iv === "15m" ? "15m" : "1h";
+    const g = r.reglages ?? {}, num = (x: unknown) => (Number.isFinite(Number(x)) ? Number(x) : undefined);
+    const T: ExitTrade = { kind, family: String(r.famille ?? "tendance"), side: r.sens === "short" ? "short" : "long", entry: Number(r.entree), risk: Number(r.risque) || 0, peak: r.pic ?? null, exit: r.sortie ?? null,
+      openedAt: Number(r.ouvert) || 0, trailAtr: num(g.trailAtr) ?? 3, half: num(g.half), hr: num(g.hr), hf: num(g.hf), tight: num(g.tight), tr: num(g.tr), tm: num(g.tm) };
+    let candles: Candle[] | null = null, start = 0;
+    if (LAB_TRAIL.includes(T.family) && T.risk > 0 && T.openedAt > 0) {
+      const name = t.asset ?? t.symbol ?? "", product = kind === "perps" ? (perpsMarkets().find((m) => m.asset === name)?.candles ?? `hl:${name}`) : allTokens().find((x) => x.symbol === name)?.candles;
+      const bar = iv === "15m" ? 900_000 : 3_600_000, need = Math.min(EXIT_LAB.maxBars[iv]! + 40, Math.ceil((now - T.openedAt) / bar) + 40);
+      const c = product ? await getCandles(product, iv, need, now).catch(() => null) : null;
+      if (c && c.length > 40) { start = c.findIndex((k) => k.t + bar > T.openedAt); if (start >= 15) { candles = c; replayed++; } }
+    }
+    st = addToLab(st, String(t.id), T, candles, iv, Math.max(0, start));
+  }
+  st.at = new Date(now).toISOString();
+  await db.from("app_kv").upsert({ key: "exit_lab", value: st, updated_at: st.at }, { onConflict: "key" });
+  return `${todo.length} trade(s) étudié(s), ${replayed} rejoué(s)`;
+}
+
 // ------------------------------------------------------------------ CARROUSELS (29/11)
 async function readCarousel(): Promise<CarouselState> {
   const { data } = await db.from("app_kv").select("value").eq("key", "carousel").limit(1);
@@ -1359,7 +1397,7 @@ async function lot2Board() {
     arb: { measures: A.length, positives: pos.length, best: [...A].sort((a, b) => b.net_pct - a.net_pct).slice(0, 5), since: A.at(-1)?.created_at ?? null },
     watchdog: { last: L.filter((x) => x.agent === "garde").slice(0, 5) },
     push: { subscribers: subs ?? 0 },
-    realVsTest, live: LIVE,
+    realVsTest, live: LIVE, exitLab: await readLab().then((L) => ({ view: labView(L), bias: labBias(L), rules: EXIT_RULES.map((r) => ({ id: r.id, label: r.label })), min: EXIT_LAB.minTrades, at: L.at ?? null })).catch(() => null),
     carousel: car ? { funding: car.funding, tokens: car.tokens, paper: { ...car.paper, trades: car.paper.trades.slice(-10).reverse() }, on: pcfg.carousel, autopilot: pcfg.autopilot } : null,
     bandit: B ? { seen: B.seen, skipped: B.skipped, taken: B.taken, recent: B.recent.slice(0, 8), avoid: toAvoid(B) } : null,
   };
@@ -1510,6 +1548,7 @@ Deno.serve(async (req) => {
       const err = (e: unknown) => `erreur : ${(e as Error).message}`;
       // chaque agent est indépendant : la panne de l'un n'empêche jamais les autres de tourner
       const watchdog = await runWatchdog().catch(err);
+      await primeExitBias().catch(() => null); // 29/11 : sorties à tester en priorité, d'après les vrais trades
       const research = await runResearch().catch(err);
       const swap = (await swapAgentDue().catch(() => false)) ? await runSwapAgent("auto").catch(err) : "pas encore l'heure";
       const bilan = await eveningReport().catch(err);
@@ -1521,7 +1560,8 @@ Deno.serve(async (req) => {
       const oi = onHl() ? await recordHlOi().catch(err) : undefined;
       const costs = await runCostScout().catch(err);
       const bandit = await runBandit().catch(err);
-      return json({ watchdog, research, swap, bilan, semaine, selector, fresh, arb, costs, bandit, ...(hl ? { hl } : {}), ...(oi ? { oi } : {}) });
+      const sorties = await runExitLab().catch(err);
+      return json({ watchdog, research, swap, bilan, semaine, selector, fresh, arb, costs, bandit, sorties, ...(hl ? { hl } : {}), ...(oi ? { oi } : {}) });
     }
     if (route === "/carousel" && req.method === "POST") {
       if (!TOKEN || !safeEqual(req.headers.get("x-cron-secret") ?? "", await cronSecret())) return json({ error: "interdit" }, 403);
@@ -1597,7 +1637,7 @@ Deno.serve(async (req) => {
       const b = (await req.json().catch(() => ({}))) as { on?: boolean };
       const bots = await readBots(), on = b.on === true;
       await setBot("perps", { config: { ...loadPerpsConfig(bots.perps.config), half: on } });
-      await notify(on ? "Bot 2 : « moitié vendue à 2 R » activée" : "Bot 2 : « moitié vendue à 2 R » coupée (positions ouvertes : plus de demi-vente ; stratégies réglées avec : plus choisies)");
+      await notify(on ? "Bot 2 : vente partielle activée" : "Bot 2 : vente partielle coupée (positions ouvertes : plus de vente partielle ; stratégies réglées avec : plus choisies)");
       return json({ ok: true, on });
     }
     if (req.method === "POST" && route === "/api/carousel") {

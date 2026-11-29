@@ -1,0 +1,66 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { addToLab, giveBack, labBias, labView, newLab, replay, RULES, type ExitTrade } from "../supabase/functions/pulse/engine/exitlab.ts";
+import { exitParams, sanitizeTrend, tightMult } from "../supabase/functions/pulse/engine/strategy.ts";
+import { sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
+import { applyExitBias, randomCandidate, seeded, setExitBias } from "../supabase/functions/pulse/engine/research.ts";
+
+const H = 3600_000;
+const mk = (closes: number[]) => closes.map((c, i) => ({ t: i * H, o: i ? closes[i - 1]! : c, h: c + 0.3, l: c - 0.3, c, v: 1 }));
+
+test("sorties apprises : réglages bornés, gardés seulement avec leur interrupteur", () => {
+  assert.deepEqual(exitParams({ half: 1, hr: 9, hf: 0.1, tight: 1, tr: 0.2, tm: 2 }), { half: 1, hr: 4, hf: 0.25, tight: 1, tr: 1, tm: 1 });
+  assert.deepEqual(exitParams({ hr: 2, tr: 2 }), {}, "sans half/tight : rien");
+  assert.deepEqual(exitParams({ half: 1, hr: 2 }, false), {});
+  assert.equal(sanitizeTrend({ breakout: 24, trailAtr: 3, minTrend: 1, tight: 1, tr: 1.5, tm: 0.5 })?.tr, 1.5);
+  assert.equal((sanitizeSetup("squeeze", { bbPeriod: 20, bbK: 2, lookback: 100, pct: 0.1, trailAtr: 2, half: 1, hr: 3, hf: 0.33 }) as { hr?: number }).hr, 3);
+});
+test("stop resserré : niveau et force appris", () => {
+  const ctx = { entry: 100, risk: 2 };
+  assert.equal(tightMult("long", 103.2, ctx, { tr: 1.5, tm: 0.5 }), 0.5);
+  assert.equal(tightMult("long", 105.2, ctx, { tr: 1.5, tm: 0.5 }), 0.375, "1 R plus loin : ×0,75 de plus");
+  assert.equal(tightMult("long", 103.2, ctx), 1, "défaut : rien avant 2 R");
+});
+test("chercheur : réglages de sortie sans objet retirés (spot sans half), orientation appliquée", () => {
+  const rnd = seeded(7);
+  const m = { name: "Spot SOL", product: "SOL-USD", symbol: "SOL", kind: "spot" as const, interval: "1h" as const, feePct: 0.003, hourlyCost: 0, cap: 1 };
+  for (let i = 0; i < 200; i++) {
+    const c = randomCandidate(rnd, m), p = c.params as Record<string, unknown>;
+    assert.equal(p.half, undefined, "jamais de half en spot"); assert.equal(p.hr, undefined);
+    if (!p.tight) { assert.equal(p.tr, undefined); assert.equal(p.tm, undefined); }
+  }
+  setExitBias({ "perps|squeeze": { tight: 1, tr: 1.5, half: 0 } });
+  const c = applyExitBias(() => 0.1, { market: "Perps ETH", product: "hl:ETH", symbol: "ETH", kind: "perps", interval: "1h", family: "squeeze", params: { bbPeriod: 20, bbK: 2, lookback: 100, pct: 0.1, trailAtr: 2 } as never });
+  const p = c.params as Record<string, unknown>;
+  assert.equal(p.tight, 1); assert.equal(p.tr, 1.5); assert.equal(p.half, 0);
+  setExitBias(null);
+});
+
+const T = (o: Partial<ExitTrade> = {}): ExitTrade => ({ kind: "perps", family: "tendance", side: "long", entry: 100, risk: 2, peak: 107, exit: 103, openedAt: 20 * H, trailAtr: 3, ...o });
+test("part rendue : gain maximal face au gain encaissé", () => {
+  assert.equal(giveBack(T()), 4 / 7);
+  assert.equal(giveBack(T({ peak: 101 })), null, "jamais arrivé à 1 R : pas mesuré");
+  assert.equal(giveBack(T({ side: "short", peak: 93, exit: 97 })), 4 / 7);
+});
+test("rejeu : monte à +8 puis redescend — un objectif à 2 R ou un stop resserré gardent plus", () => {
+  const path = [...Array.from({ length: 21 }, () => 100), 101, 102, 103, 104, 105, 106, 107, 108, 107, 105, 103, 101, 99, 97, 95];
+  const c = mk(path), t = T();
+  const base = replay(c, t, null, 200, 20);
+  const obj = replay(c, t, RULES.find((r) => r.id === "objectif2")!, 200, 20);
+  const tight = replay(c, t, RULES.find((r) => r.id === "serre15")!, 200, 20);
+  assert.equal(obj, 2);
+  assert.ok(tight >= base, `resserré ${tight} ≥ actuel ${base}`);
+});
+test("labo : avis seulement après 5 trades, et orientation du chercheur", () => {
+  const path = [...Array.from({ length: 21 }, () => 100), 101, 102, 103, 104, 105, 106, 107, 108, 107, 105, 103, 101, 99, 97, 95];
+  let st = newLab();
+  for (let i = 0; i < 4; i++) st = addToLab(st, "t" + i, T(), mk(path), "1h", 20);
+  assert.deepEqual(labBias(st), {}, "4 trades : pas encore d'avis");
+  st = addToLab(st, "t4", T(), mk(path), "1h", 20);
+  st = addToLab(st, "t4", T(), mk(path), "1h", 20);
+  assert.equal(labView(st)[0]!.n, 5, "un trade n'est jamais compté deux fois");
+  const b = labBias(st)["perps|tendance"]!;
+  assert.ok(b && (b.tight === 0.75 || b.half === 0.75), JSON.stringify(b));
+  const spot = addToLab(newLab(), "s", T({ kind: "spot" }), mk(path), "1h", 20);
+  assert.equal(spot.cells["spot|tendance"]!.rules.moitie2, undefined, "pas de vente partielle « half » en spot");
+});

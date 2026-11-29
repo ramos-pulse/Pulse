@@ -86,7 +86,7 @@ export const riskFactor = (c: Confidence | undefined) => (c === "confirmée" ? 1
 const asConfidence = (v: unknown): Confidence => (v === "confirmée" ? "confirmée" : "nouvelle");
 
 /** Réglages de tendance. entry = "repli" : entrée sur repli vers la moyenne 20 au lieu d'une cassure. */
-export interface Params { breakout: number; trailAtr: number; minTrend: number; entry?: "repli"; hours?: "actives"; half?: 1; tight?: 1 } // tight (29/11) : stop suiveur resserré après 2 R puis 3 R // half (29/11, perps) : moitié vendue à 2 R
+export interface Params { breakout: number; trailAtr: number; minTrend: number; entry?: "repli"; hours?: "actives"; half?: 1; tight?: 1; hr?: number; hf?: number; tr?: number; tm?: number } // 29/11 : hr/hf = vente partielle à hr R d'une part hf ; tr/tm = stop resserré à tr R (×tm), puis ×0,75 de plus à tr+1 R // tight (29/11) : stop suiveur resserré après 2 R puis 3 R // half (29/11, perps) : moitié vendue à 2 R
 /** Jeux de paramètres testés chaque jour par le cerveau du bot (peu nombreux pour éviter la sur-optimisation). */
 export const PRESETS: Record<string, Params> = {
   rapide: { breakout: 24, trailAtr: 2.5, minTrend: 1.0 },
@@ -364,14 +364,22 @@ export function backtestRange(candles: Candle[], P: RangeParams, o: { allowShort
 
 /** Stop suiveur : ne recule jamais. `best` = meilleure clôture depuis l'entrée (la plus haute en long, la plus basse en short). */
 /** 29/11 « stop qui se resserre » : distance normale jusqu'à 2 R, puis 2/3 au-delà de 2 R et la moitié au-delà de 3 R. */
-export const TIGHT = [{ atR: 3, mult: 0.5 }, { atR: 2, mult: 2 / 3 }] as const;
-export function tightMult(side: Side, best: number, ctx?: { entry: number; risk: number }): number {
+export const TIGHT = { atR: 2, mult: 2 / 3, step: 0.75 }; // par défaut : 2/3 à 2 R, puis la moitié à 3 R
+export function tightMult(side: Side, best: number, ctx?: { entry: number; risk: number }, P: { tr?: number; tm?: number } = {}): number {
   if (!ctx || !(ctx.risk > 0)) return 1;
-  const r = (side === "long" ? best - ctx.entry : ctx.entry - best) / ctx.risk;
-  return TIGHT.find((x) => r >= x.atR)?.mult ?? 1;
+  const r = (side === "long" ? best - ctx.entry : ctx.entry - best) / ctx.risk, at = P.tr ?? TIGHT.atR, m = P.tm ?? TIGHT.mult;
+  return r >= at + 1 ? m * TIGHT.step : r >= at ? m : 1;
+}
+/** 29/11 : réglages de sortie appris par le chercheur (bornés), gardés seulement s'ils servent (half / tight allumés). */
+export function exitParams(x: Record<string, unknown>, allowHalf = true): Partial<Params> {
+  const n = (k: string, lo: number, hi: number) => { const v = Number(x[k]); return Number.isFinite(v) && v > 0 ? Math.min(hi, Math.max(lo, v)) : undefined; };
+  const out: Partial<Params> = {};
+  if (allowHalf && Number(x.half) === 1) { out.half = 1; const hr = n("hr", 1, 4), hf = n("hf", 0.25, 0.75); if (hr) out.hr = hr; if (hf) out.hf = hf; }
+  if (Number(x.tight) === 1) { out.tight = 1; const tr = n("tr", 1, 4), tm = n("tm", 0.3, 1); if (tr) out.tr = tr; if (tm) out.tm = tm; }
+  return out;
 }
 export function trailStop(side: Side, current: number, best: number, atrNow: number, P: Params = DEFAULT_PARAMS, ctx?: { entry: number; risk: number }): number {
-  const k = P.tight ? tightMult(side, best, ctx) : 1;
+  const k = P.tight ? tightMult(side, best, ctx, P) : 1;
   const chandelier = side === "long" ? best - P.trailAtr * k * atrNow : best + P.trailAtr * k * atrNow;
   return side === "long" ? Math.max(current, chandelier) : Math.min(current, chandelier);
 }
@@ -551,6 +559,7 @@ export interface Position {
   runner?: boolean;          // 29/11 : trade funding gagnant laissé courir (stop suiveur)
   halfDone?: boolean;        // 29/11 : bot 2, moitié vendue à 2 R
   halfPnl?: number;
+  peak?: number;             // 29/11 : meilleur prix atteint depuis l'entrée (apprentissage des sorties)
   runnerSince?: number;
   stopPx?: number;           // Hyperliquid : niveau de ce stop
   coinSize?: number;         // Hyperliquid : taille en unités du marché
@@ -738,7 +747,7 @@ export interface BacktestResult {
  */
 export interface SimOpts { allowShort: boolean; feePct: number; hourlyCost?: number; leverageCap?: number; risk?: number; bias?: number;
   partial?: "half" | "breakeven" | null; blockedAt?: (t: number) => boolean; noCooldown?: boolean; noVolScale?: boolean; cooldownMs?: number;
-  halfAtR?: number } // 29/11 : vendre la moitié à halfAtR × le risque (perps, stratégies « half »)
+  halfAtR?: number; halfFrac?: number } // 29/11 : vendre la moitié à halfAtR × le risque (perps, stratégies « half »)
 
 /** Résultat final d'une simulation (log des trades → statistiques). */
 export function summarize(log: BacktestResult["log"], equityCurve: { maxDd: number; equity: number }, first?: Candle, lastC?: Candle): BacktestResult {
@@ -798,7 +807,7 @@ export function backtest(candles: Candle[], o: SimOpts & { params?: Params }): B
         // 29/11 : la moitié vendue à halfAtR × le risque (bot 2, stratégies « half »), stop au moins à l'entrée
         const halfPx = o.halfAtR ? (pos.side === "long" ? pos.entry + o.halfAtR * pos.risk : pos.entry - o.halfAtR * pos.risk) : null;
         if (halfPx != null && !pos.half && (pos.side === "long" ? c.h >= halfPx : c.l <= halfPx)) {
-          pos.half = true; close(halfPx, "prise_partielle", c.t, HALF.fraction); pos.size *= 1 - HALF.fraction;
+          pos.half = true; close(halfPx, "prise_partielle", c.t, o.halfFrac ?? HALF.fraction); pos.size *= 1 - (o.halfFrac ?? HALF.fraction);
           pos.stop = beStop(pos.side, pos.stop, pos.entry, o.feePct);
         }
         pos.best = pos.side === "long" ? Math.max(pos.best, c.c) : Math.min(pos.best, c.c);
@@ -864,7 +873,7 @@ export function sanitizeTrend(t: unknown): Params | null {
   const x = t as Partial<Params>;
   const b = Number(x.breakout), a = Number(x.trailAtr), m = Number(x.minTrend);
   if (![b, a, m].every(Number.isFinite)) return null;
-  return { breakout: Math.round(Math.min(168, Math.max(6, b))), trailAtr: Math.min(6, Math.max(1, a)), minTrend: Math.min(4, Math.max(0, m)), ...(x.entry === "repli" ? { entry: "repli" as const } : {}), ...(x.hours === "actives" ? { hours: "actives" as const } : {}), ...(Number(x.half) === 1 ? { half: 1 as const } : {}), ...(Number(x.tight) === 1 ? { tight: 1 as const } : {}) };
+  return { breakout: Math.round(Math.min(168, Math.max(6, b))), trailAtr: Math.min(6, Math.max(1, a)), minTrend: Math.min(4, Math.max(0, m)), ...(x.entry === "repli" ? { entry: "repli" as const } : {}), ...(x.hours === "actives" ? { hours: "actives" as const } : {}), ...exitParams(x as Record<string, unknown>) };
 }
 
 const clamp = (v: unknown, lo: number, hi: number, def: number) => {
@@ -912,6 +921,15 @@ export const HALF = { atR: 2, fraction: 0.5 };
 export const TOTAL_RISK = { spot: 0.03, perpsMult: 1.5 };
 /** 29/11 bot 2 : au plus 2 positions dans le même sens (3 shorts ensemble perdent ensemble si le marché se retourne). */
 export const SAME_SIDE = { max: 2 };
+/** 29/11 : meilleur prix atteint dans le sens de la position (gain maximal), suivi à chaque passage. */
+export const trackPeak = (side: Side, peak: number | undefined, entry: number, price: number) => side === "long" ? Math.max(peak ?? entry, price) : Math.min(peak ?? entry, price);
+/** 29/11 : ce que l'apprentissage des sorties garde d'une position fermée (dans le détail du trade). */
+export function exitRecord(p: { side?: Side; entry?: number; initialRisk?: number; openedAt?: number; peak?: number; strategy?: string; posInterval?: Interval; posParams?: unknown } | undefined, exitPx: number | undefined) {
+  if (!p?.entry || !p.side) return {};
+  const pp = (p.posParams ?? {}) as Record<string, unknown>, keep: Record<string, unknown> = {};
+  for (const k of ["trailAtr", "half", "hr", "hf", "tight", "tr", "tm"]) if (pp[k] != null) keep[k] = pp[k];
+  return { sorties: { sens: p.side, entree: p.entry, risque: p.initialRisk ?? null, ouvert: p.openedAt ?? null, pic: p.peak ?? null, sortie: exitPx ?? null, famille: p.strategy ?? "tendance", iv: p.posInterval ?? "1h", reglages: keep } };
+}
 /** 29/11 « stop à entrée + frais » : quand le stop remonte « au prix d'entrée », il couvre aussi l'aller-retour de frais. */
 export const beStop = (side: Side, stop: number, entry: number, feePct: number) => side === "long" ? Math.max(stop, entry * (1 + 2 * feePct)) : Math.min(stop, entry * (1 - 2 * feePct));
 /** 29/11 « cliquet de journée » : au-delà de +3 % sur la journée, les nouveaux trades prennent la moitié du risque jusqu'au lendemain. */

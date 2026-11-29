@@ -1,0 +1,112 @@
+// APPRENTISSAGE DES SORTIES (29/11) — pur et testable, aucune base ni réseau.
+//  1. « Part des gains rendue » : sur chaque vrai trade, gain maximal atteint face au gain encaissé.
+//  2. « Et si j'étais sorti autrement ? » : le trajet réel du prix est rejoué avec plusieurs façons de sortir.
+//  3. L'orientation du chercheur qui en découle (quelles sorties tester plus souvent, pour quelle famille et quel bot).
+// Rien n'est appliqué en réel directement : le chercheur teste davantage ces réglages, et seuls ceux qui gagnent sur
+// des prix jamais vus passent ensuite chez les bots (règle habituelle).
+import { atr, type Candle, type Side } from "./strategy.ts";
+
+export interface ExitTrade { kind: "spot" | "perps"; family: string; side: Side; entry: number; risk: number; peak: number | null; exit: number | null; openedAt: number; trailAtr: number;
+  half?: number; hr?: number; hf?: number; tight?: number; tr?: number; tm?: number }
+export interface Rule { id: string; label: string; half?: { atR: number; frac: number }; tight?: { atR: number; mult: number }; target?: number }
+export const RULES: Rule[] = [
+  { id: "serre2", label: "stop resserré dès 2 R", tight: { atR: 2, mult: 2 / 3 } },
+  { id: "serre15", label: "stop resserré dès 1,5 R", tight: { atR: 1.5, mult: 2 / 3 } },
+  { id: "moitie15", label: "moitié vendue à 1,5 R", half: { atR: 1.5, frac: 0.5 } },
+  { id: "moitie2", label: "moitié vendue à 2 R", half: { atR: 2, frac: 0.5 } },
+  { id: "tiers3", label: "un tiers vendu à 3 R", half: { atR: 3, frac: 0.33 } },
+  { id: "objectif2", label: "tout vendu à 2 R", target: 2 },
+];
+export const EXIT_LAB = { minTrades: 5, minEdgeR: 0.2, maxBars: { "1h": 168, "15m": 384 } as Record<string, number>, giveBackHigh: 0.5, minPeakR: 1, keep: 300 };
+
+/** Part du gain maximal rendue au marché (0 = sorti au plus haut, 1 = tout rendu). null si le trade n'a jamais atteint minPeakR. */
+export function giveBack(t: Pick<ExitTrade, "side" | "entry" | "risk" | "peak" | "exit">): number | null {
+  if (!t.peak || !t.exit || !(t.risk > 0)) return null;
+  const dir = t.side === "long" ? 1 : -1, best = (t.peak - t.entry) * dir, got = (t.exit - t.entry) * dir;
+  if (best < EXIT_LAB.minPeakR * t.risk) return null;
+  return Math.max(0, Math.min(1.5, (best - got) / best));
+}
+
+/**
+ * Rejoue un trade sur ses bougies (la première bougie est celle de l'entrée) avec une règle de sortie.
+ * Base commune : stop de départ, stop suiveur trailAtr × ATR, protections habituelles du bot (spot : moitié à 1,5 R ;
+ * perps : stop à l'entrée à 1,5 R). Résultat en R (multiples du risque de départ), hors frais : on compare des règles entre elles.
+ */
+export function replay(c: Candle[], t: ExitTrade, rule: Rule | null, maxBars: number, start = 0): number {
+  const long = t.side === "long", dir = long ? 1 : -1, a = atr(c, 14);
+  let stop = t.entry - dir * t.risk, best = t.entry, size = 1, done = 0, partialBase = false, half = false;
+  const R = (px: number) => ((px - t.entry) * dir) / t.risk;
+  const own: Rule = { id: "actuel", label: "", ...(t.half ? { half: { atR: t.hr ?? 2, frac: t.hf ?? 0.5 } } : {}), ...(t.tight ? { tight: { atR: t.tr ?? 2, mult: t.tm ?? 2 / 3 } } : {}) };
+  const r = rule ? { ...own, ...rule } : own;
+  for (let i = start + 1; i < c.length && i <= start + maxBars; i++) {
+    const k = c[i]!, hit = long ? k.l <= stop : k.h >= stop;
+    if (hit) return done + size * R(long ? Math.min(k.o, stop) : Math.max(k.o, stop));
+    const hiR = R(long ? k.h : k.l);
+    if (r.target != null && hiR >= r.target) return done + size * r.target;
+    if (!partialBase && hiR >= 1.5) { // protections habituelles des bots
+      partialBase = true;
+      if (t.kind === "spot") { done += 0.5 * 1.5; size -= 0.5; }
+      stop = long ? Math.max(stop, t.entry) : Math.min(stop, t.entry);
+    }
+    if (r.half && !half && hiR >= r.half.atR && t.kind === "perps") { half = true; done += size * r.half.frac * r.half.atR; size *= 1 - r.half.frac; stop = long ? Math.max(stop, t.entry) : Math.min(stop, t.entry); }
+    best = long ? Math.max(best, k.c) : Math.min(best, k.c);
+    const bestR = R(best), m = r.tight ? (bestR >= r.tight.atR + 1 ? r.tight.mult * 0.75 : bestR >= r.tight.atR ? r.tight.mult : 1) : 1;
+    const ch = best - dir * t.trailAtr * m * (a[i] ?? 0);
+    stop = long ? Math.max(stop, ch) : Math.min(stop, ch);
+  }
+  const last = c[Math.min(c.length - 1, start + maxBars)]!;
+  return done + size * R(last.c);
+}
+
+export interface LabCell { n: number; base: number; rules: Record<string, number>; giveN: number; give: number }
+export interface LabState { v: 1; done: string[]; cells: Record<string, LabCell>; at?: string }
+export const newLab = (): LabState => ({ v: 1, done: [], cells: {} });
+export function loadLab(raw: unknown): LabState {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Partial<LabState>;
+  return { v: 1, done: Array.isArray(o.done) ? o.done.slice(-EXIT_LAB.keep).map(String) : [], cells: o.cells && typeof o.cells === "object" ? o.cells : {}, ...(o.at ? { at: o.at } : {}) };
+}
+export const cellKey = (t: Pick<ExitTrade, "kind" | "family">) => `${t.kind}|${t.family}`;
+
+/** Ajoute un trade rejoué (et sa part rendue, si mesurable) à la case de sa famille. */
+export function addToLab(st: LabState, id: string, t: ExitTrade, candles: Candle[] | null, iv: string, start = 0): LabState {
+  if (st.done.includes(id)) return st;
+  const key = cellKey(t), cell: LabCell = st.cells[key] ?? { n: 0, base: 0, rules: {}, giveN: 0, give: 0 };
+  const g = giveBack(t);
+  if (g != null) { cell.giveN++; cell.give += g; }
+  if (candles && candles.length > start + 2) {
+    const maxBars = EXIT_LAB.maxBars[iv] ?? 168;
+    cell.n++; cell.base += replay(candles, t, null, maxBars, start);
+    for (const r of RULES) if (!(r.half && t.kind === "spot")) cell.rules[r.id] = (cell.rules[r.id] ?? 0) + replay(candles, t, r, maxBars, start);
+  }
+  return { ...st, done: [...st.done, id].slice(-EXIT_LAB.keep), cells: { ...st.cells, [key]: cell } };
+}
+
+export interface LabView { key: string; n: number; baseR: number; best: { id: string; label: string; r: number } | null; giveN: number; give: number | null }
+export function labView(st: LabState): LabView[] {
+  return Object.entries(st.cells).map(([key, c]) => {
+    const rs = Object.entries(c.rules).map(([id, s]) => ({ id, label: RULES.find((r) => r.id === id)?.label ?? id, r: c.n ? s / c.n : 0 })).sort((x, y) => y.r - x.r);
+    return { key, n: c.n, baseR: c.n ? c.base / c.n : 0, best: rs[0] ?? null, giveN: c.giveN, give: c.giveN ? c.give / c.giveN : null };
+  }).sort((a, b) => b.n - a.n);
+}
+
+/**
+ * Orientation du chercheur, par bot et famille (clé "spot|squeeze") :
+ *  - une famille qui rend en moyenne plus de la moitié de ses gains (≥ 5 trades mesurés) → stop resserré tiré 3 fois sur 4 ;
+ *  - une règle qui fait mieux que la sortie actuelle d'au moins 0,2 R en moyenne (≥ 5 trades rejoués) → ce type de sortie
+ *    tiré 3 fois sur 4, à son niveau en R de préférence.
+ */
+export function labBias(st: LabState): Record<string, { tight?: number; half?: number; tr?: number; hr?: number }> {
+  const out: Record<string, { tight?: number; half?: number; tr?: number; hr?: number }> = {};
+  for (const v of labView(st)) {
+    const b: { tight?: number; half?: number; tr?: number; hr?: number } = {};
+    if (v.giveN >= EXIT_LAB.minTrades && (v.give ?? 0) > EXIT_LAB.giveBackHigh) b.tight = 0.75;
+    if (v.n >= EXIT_LAB.minTrades && v.best && v.best.r >= v.baseR + EXIT_LAB.minEdgeR) {
+      const r = RULES.find((x) => x.id === v.best!.id)!;
+      if (r.tight) { b.tight = 0.75; b.tr = r.tight.atR; }
+      if (r.half && v.key.startsWith("perps|")) { b.half = 0.75; b.hr = r.half.atR; }
+      if (r.target != null && v.key.startsWith("perps|")) { b.half = 0.75; b.hr = r.target; }
+    }
+    if (Object.keys(b).length) out[v.key] = b;
+  }
+  return out;
+}

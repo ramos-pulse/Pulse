@@ -12,7 +12,7 @@ import { liveRegimeOf, regimeFitLabel } from "./math.ts";
 import { FRESH, freshAffordable, freshStake } from "./agents.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type SetupParams, extendOnTime, EDGE, expectedMove, FAMILY_NAMES } from "./setups.ts";
 import { COSTS, spotFee } from "./costs.ts";
-import { addToVault, applyTransfer, beStop, dayLock, conviction, pruneSignal, atr, detectTransfer, DEFAULT_PARAMS, dayKey, exitCheck, loadConfig, loadMemory, marketFilter, migratePositions, missionEnd, PARTIAL, PRESETS, RISK, riskFactor, riskGate, EXTRA_SOFT, cooldownMs, exitSlippageBps, floorOf, solReserveAlert, volScale, groupOf, LIQUIDITY, type SpotFamily, rsiExitSignal, rsiSignal, RULES, sampleCurve, SOL_MINT, TOKENS, allTokens, type TokenInfo, TOTAL_RISK, tradable, trailStop, trendSignal, USDC_MINT, type Interval, type Memory, type Params, type Position, type RsiParams, type Signal, type SpotConfig, type SpotStrategy, lossPause, stopProtects, spotOrderSize } from "./strategy.ts";
+import { addToVault, applyTransfer, beStop, dayLock, exitRecord, trackPeak, conviction, pruneSignal, atr, detectTransfer, DEFAULT_PARAMS, dayKey, exitCheck, loadConfig, loadMemory, marketFilter, migratePositions, missionEnd, PARTIAL, PRESETS, RISK, riskFactor, riskGate, EXTRA_SOFT, cooldownMs, exitSlippageBps, floorOf, solReserveAlert, volScale, groupOf, LIQUIDITY, type SpotFamily, rsiExitSignal, rsiSignal, RULES, sampleCurve, SOL_MINT, TOKENS, allTokens, type TokenInfo, TOTAL_RISK, tradable, trailStop, trendSignal, USDC_MINT, type Interval, type Memory, type Params, type Position, type RsiParams, type Signal, type SpotConfig, type SpotStrategy, lossPause, stopProtects, spotOrderSize } from "./strategy.ts";
 
 type Admin = Store;
 type BotRow = BotState;
@@ -268,6 +268,7 @@ export async function runTick(admin: Admin): Promise<string> {
       const stop = p.stop ?? entry * 0.95;
       const pnlPct = p.costUsd ? (((b.ui[p.key] ?? 0) * livePrice) / p.costUsd - 1) * 100 : (livePrice / entry - 1) * 100;
       p.live = { price: livePrice, pnlPct, at: now };
+      p.peak = trackPeak("long", p.peak, entry, livePrice); // 29/11 : gain maximal atteint (apprentissage des sorties)
       // Sortie d'urgence : la liquidité du token s'effondre (souvent le début d'une arnaque) — vérifiée toutes les 10 minutes
       let liqOut: string | null = null;
       if (p.liqAtEntry && now - (p.liqCheckedAt ?? 0) >= (isFresh ? 55_000 : LIQUIDITY.checkMs)) { // nouveaux tokens : à chaque minute
@@ -579,7 +580,7 @@ async function settle(admin: Admin, bot: BotRow, mem: Memory, cfg: SpotConfig, a
   mem.vault = addToVault(mem.vault, pnl, cfg.vaultPct);
   admin.addTrade("spot", {
     side: "sell", symbol: sym, mint, amount_usd: proceeds, price: pos?.live?.price ?? (pos?.entry ?? 0) * (1 + pnlPct / 100), pnl_usd: pnl, reason: p.reason ?? "sortie", signature: p.sig, source: pos?.source,
-    detail: { pourquoi: label(p.reason), entree: pos?.entry, stop: pos?.stop, strategie: pos?.source, duree_h: pos?.openedAt ? Math.round((Date.now() - pos.openedAt) / 360_000) / 10 : null, entree_pourquoi: pos?.why, coffre: mem.vault,
+    detail: { ...exitRecord(pos, pos?.live?.price), pourquoi: label(p.reason), entree: pos?.entry, stop: pos?.stop, strategie: pos?.source, duree_h: pos?.openedAt ? Math.round((Date.now() - pos.openedAt) / 360_000) / 10 : null, entree_pourquoi: pos?.why, coffre: mem.vault,
       ...(pos?.regimeFit ? { regime: pos.regime, regime_accord: pos.regimeFit } : {}) },
   });
   const brain = mem.brain ?? newBrain(valueBefore);
