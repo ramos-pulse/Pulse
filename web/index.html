@@ -107,7 +107,7 @@ nav{position:fixed;left:0;right:0;bottom:0;z-index:20;background:rgba(8,16,12,.9
 nav button{display:flex;flex-direction:column;align-items:center;gap:3px;font:11px var(--mono);color:var(--muted);min-height:44px}
 nav svg{width:22px;height:22px}nav button.on{color:var(--lime)}
 .sheet-bg{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:30;display:none;align-items:flex-end}.sheet-bg.on{display:flex}
-.sheet{width:100%;max-width:560px;margin:0 auto;background:var(--card);border-radius:24px 24px 0 0;padding:24px 20px calc(20px + var(--sb))}
+.sheet{width:100%;max-width:560px;margin:0 auto;background:var(--card);border-radius:24px 24px 0 0;padding:24px 20px calc(20px + var(--sb));max-height:90vh;overflow-y:auto;box-sizing:border-box}
 .sheet h3{margin:0 0 6px;font:600 20px var(--sans)}.sheet p{color:var(--muted);margin:0 0 14px}
 .toast{position:fixed;left:50%;bottom:calc(96px + var(--sb));transform:translateX(-50%);background:var(--card2);border:1px solid var(--line);padding:11px 18px;border-radius:14px;z-index:40;max-width:90vw}
 #login{display:none;min-height:100vh;align-items:center;justify-content:center;padding:24px}
@@ -144,6 +144,16 @@ nav{background:color-mix(in srgb,var(--bg) 94%,transparent) !important}
 .seg{display:flex;align-items:center;gap:6px;font:600 9.5px var(--mono);letter-spacing:.08em;color:var(--muted)}
 .seg span.bars{display:flex;gap:3px}.seg i{display:block;width:16px;height:8px;border-radius:3px;cursor:pointer}
 .seg i.on{background:var(--lime)}.seg i.on.hot{background:var(--amber)}.seg i.on.red{background:var(--red)}
+.qsh .row2{display:flex;align-items:center;gap:12px;padding:12px 14px;border-bottom:1px solid var(--line)}.qsh .row2:last-child{border-bottom:0}
+.qsh .grp{background:var(--card2);border-radius:14px;overflow:hidden;margin-bottom:14px}.qsh .lbl{font:600 11px var(--mono);letter-spacing:.16em;color:var(--muted);margin:4px 0 8px}
+.qsh .nm{font:600 15px var(--sans)}.qsh .ds{font-size:12px;color:var(--muted);margin-top:2px}
+.qsh .tg{min-width:76px;min-height:40px;font:600 12px var(--mono);border-radius:10px;background:var(--card);color:var(--muted);border:1px solid var(--line)}.qsh .tg.on{background:var(--amber);color:#1a1205;border-color:var(--amber)}
+.qsh .seg{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;font:600 15px var(--sans);letter-spacing:0;color:var(--text)}.qsh .seg .bars{display:flex;gap:6px}.qsh .seg .bars i{width:30px;height:26px}
+details.pos{margin:0}details.pos>summary{list-style:none;cursor:pointer;padding:10px 0 !important;letter-spacing:0 !important}details.pos>summary::-webkit-details-marker{display:none}
+.prow{display:flex;align-items:center;gap:10px}.prow .sd{width:42px;font:700 10px var(--mono)}.prow .nmx{flex:1;min-width:0;font:700 15px var(--sans);color:var(--text,#e8efe9)}
+.prow .nmx small{font:500 11px var(--mono);color:var(--muted);margin-left:4px}.prow .mb{margin-top:6px;height:4px;border-radius:2px;background:var(--line);position:relative;overflow:hidden}.prow .mb i{position:absolute;top:0;bottom:0;left:0;border-radius:2px}
+.prow .rs{text-align:right;font:600 14px var(--mono)}.prow .rs small{display:block;font:400 11px var(--mono);color:var(--muted)}.prow .chev{color:var(--muted);font-size:12px;width:12px}
+.jrn{font:400 12px var(--mono);line-height:1.8;color:var(--muted)}.jrn b{font-weight:400;color:var(--muted);opacity:.7;margin-right:8px}
 .qs .tg{font:600 10px var(--mono);padding:5px 8px;border-radius:8px;background:var(--card2);color:var(--muted);border:1px solid var(--line)}.qs .tg.on{background:var(--amber);color:#1a1205;border-color:var(--amber)}
 /* ---- bulle flottante du capital ---- */
 #fsum{position:fixed;z-index:60;display:none;padding:7px 12px;border-radius:16px;background:color-mix(in srgb,var(--card) 82%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid var(--line);box-shadow:0 6px 20px rgba(0,0,0,.35);font:12px var(--mono);color:var(--text);touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;opacity:.94}
@@ -233,7 +243,7 @@ function left(iso) { if (!iso) return "—"; let s = (new Date(iso) - Date.now()
 
 function toast(m) { const t = document.createElement("div"); t.className = "toast"; t.textContent = m; document.body.appendChild(t); setTimeout(() => t.remove(), 2600); }
 function sheet(htmlStr) { $("#sheetBody").innerHTML = htmlStr; $("#sheet").classList.add("on"); }
-function closeSheet() { $("#sheet").classList.remove("on"); }
+function closeSheet() { $("#sheet").classList.remove("on"); QS_OPEN = false; }
 $("#sheet").addEventListener("click", e => { if (e.target.id === "sheet") closeSheet(); });
 
 async function api(path, opts = {}) {
@@ -315,7 +325,7 @@ function summary() {
     return `<a href="#card-${k}"><div class="t"><span class="dot ${dotClass(k)}"></span>${label} · ${st}</div>
       <div class="n" data-roll="tile-${k}" data-v="${v ?? ""}">${nf(v)} $</div><div class="k ${g == null ? "" : cl(g)}">${g == null ? "—" : `${sg(g)} $ (${sg(g / start * 100)} %)`}${pos ? ` · ${esc(pos)}` : ""}</div>${spark(b.curve)}</a>`; };
   const br = S.protections?.breakerTrippedAt ? `<div class="warnbox" style="margin-top:10px">⚠ Disjoncteur déclenché ${ago(new Date(S.protections.breakerTrippedAt).toISOString())} : les deux bots ont été arrêtés après une perte de plus de ${S.protections.breakerPct} %. Relance une mission quand tu es prêt.</div>` : "";
-  return `${hero()}<div class="sum">${tile("spot", "Bot 1")}${tile("perps", "Bot 2")}</div>${br}${staleWarn()}`;
+  return `${hero()}<div class="sum">${tile("spot", "Bot 1")}${tile("perps", "Bot 2")}</div>${br}${staleWarn()}${journal()}`;
 }
 /** Courbe du capital (mini graphique) : vert si au-dessus du point de départ, rouge sinon. */
 function spark(c) {
@@ -339,8 +349,15 @@ function missionCard(kind, title) {
   const inPos = list.length > 0;
   const posBlock = p => {
     const cur = p.live?.price, entry = p.entry, stop = p.stop, side = p.side;
-    return `<div class="sep"></div>
-      <div class="grid g3" style="margin-top:0">
+    // 29/11 (maquette A) : une ligne compacte par position ; on la touche pour déplier tout le détail
+    const usd = kind === "perps" ? (p.lastValueUsd != null && p.collateralUsd != null ? p.lastValueUsd - p.collateralUsd : null) : (p.costUsd != null && p.live?.pnlPct != null ? p.costUsd * p.live.pnlPct / 100 : null);
+    const pct = p.live?.pnlPct, prog = posProgress(p), sideTxt = kind === "perps" ? (side === "short" ? "SHORT" : "LONG") : p.strategy === "nouveau" ? "NOUV." : "ACHAT";
+    const sideCol = kind === "perps" && side === "short" ? "var(--red)" : "var(--green)";
+    return `<div class="sep"></div><details class="pos" data-d="pos-${kind}-${esc(p.key)}"><summary><div class="prow">
+      <div class="sd" style="color:${sideCol}">${sideTxt}</div>
+      <div class="nmx">${esc(p.symbol)}<small>${p.interval === "15m" ? "15 min" : "1 h"}${p.partialDone || p.halfDone ? " · moitié vendue" : ""}</small>${prog == null ? "" : `<div class="mb"><i style="width:${Math.round(prog * 100)}%;background:${(usd ?? pct ?? 0) >= 0 ? "var(--green)" : "var(--red)"}"></i></div>`}</div>
+      <div class="rs ${cl(usd ?? pct)}">${usd != null ? sg(usd) + " $" : sg(pct) + " %"}<small>${usd != null ? sg(pct) + " %" : ""}</small></div><div class="chev">▾</div></div></summary>
+      <div class="grid g3" style="margin-top:4px">
         <div><div class="k">Position</div><div class="v">${kind === "perps" ? (side === "short" ? "SHORT ▼ " : "LONG ▲ ") : ""}${esc(p.symbol)}${p.interval === "15m" ? ' <span class="mut" style="font-weight:400">15m</span>' : ""}${(() => { // 28/11 : levier de la position (taille / marge)
           if (kind !== "perps") return ""; const L = p.lev ?? (p.collateralUsd > 0 && p.sizeUsd > 0 ? p.sizeUsd / p.collateralUsd : null);
           return L ? ` <span class="pill ${L >= 10 ? "mid" : ""}" style="font-size:12px;padding:2px 8px;vertical-align:middle" data-tip="Levier x${Math.round(L)} en marge isolée : choisi automatiquement selon la distance du stop (la liquidation reste au moins 3 fois plus loin). La perte au stop ne dépend pas du levier.">x${Math.round(L)}</span>` : ""; })()}</div></div>
@@ -362,9 +379,9 @@ function missionCard(kind, title) {
           <div><div class="k">${kind === "perps" ? "Taille" : "Gain"}</div><div class="v ${kind === "perps" ? "" : cl(now != null ? now - stake : null)}">${kind === "perps" ? (p.sizeUsd ? nf(p.sizeUsd) + " $" : "—") : now != null ? sg(now - stake) + " $" : "—"}</div></div></div>`; })()}
       ${posBar(p)}
       <button class="btn sm" style="width:100%;margin-top:10px" data-chart="${kind}|${esc(p.symbol)}|${p.interval === "15m" ? "15m" : "1h"}">📈 Graphique et trades</button>
-      <button class="btn sm" style="width:100%;margin-top:8px;border-color:var(--red);color:var(--red)" data-close="${kind}|${esc(p.key)}|${esc(p.symbol)}">✕ Fermer ce trade</button>`;
+      <button class="btn sm" style="width:100%;margin-top:8px;border-color:var(--red);color:var(--red)" data-close="${kind}|${esc(p.key)}|${esc(p.symbol)}">✕ Fermer ce trade</button></details>`;
   };
-  const pos = list.map(posBlock).join("");
+  const pos = list.length ? `<div class="sep"></div><div class="k" style="display:flex;justify-content:space-between">Positions ouvertes · ${list.length}<span style="text-transform:none;letter-spacing:0">touche pour déplier</span></div>${list.map(posBlock).join("")}` : "";
   const running = b.status === "running", paused = b.status === "paused";
   const wallet = S.wallets[kind];
   return `<div class="eyebrow" id="card-${kind}">${title}</div>
@@ -1009,16 +1026,56 @@ function effRisk(kind, br) {
 /** Réglages rapides sur la carte d'un bot (levier, agressivité, nervosité, modes des agents). */
 function quickSettings(kind) {
   const sc = S.bots.spot.config || {}, pc = S.bots.perps.config || {};
-  const seg = (attr, n, cur, label, hotFrom) => `<div class="seg" data-tip="${label}">${label.split(" ")[0].toUpperCase()}<span class="bars">${Array.from({length: n}, (_, i) => `<i class="${i <= cur ? "on" : ""}${i <= cur && cur >= hotFrom ? (cur >= n - 1 && hotFrom < n ? " red" : " hot") : ""}" data-${attr}="${i}"></i>`).join("")}</span></div>`;
-  if (kind === "perps") {
-    const levs = S.rules.leverages || [3, 5, 10, 100, 250];
-    return `<div class="qs"><button class="tg ${sc.dailyStop ? "on" : ""}" data-qday="1" data-tip="Stop du jour : plus d'entrée après une perte du jour trop forte (5 % spot). Coupé = les bots continuent ; le plancher à 30 % du départ reste toujours actif.">Stop du jour</button><button class="tg ${S.bots.perps.config?.lossPause !== false ? "on" : ""}" data-qpause="1" data-tip="Pause après une perte : après un trade perdant, le bot attend un peu (souvent 1 h) avant de reprendre une position. Coupé = il peut reprendre aussitôt. Les stratégies ont été testées AVEC cette pause : la couper fait trader un peu différemment de ce qui a été validé.">Pause après perte</button><button class="tg ${pc.extraSoft ? "on" : ""}" data-qsoft="perps">Extra souple</button><button class="tg ${pc.half !== false ? "on" : ""}" data-qhalf="1" data-tip="Moitié à 2 R : sur les stratégies à stop suiveur réglées avec cette option par le chercheur, le bot 2 vend la moitié quand le gain atteint 2 fois le risque, le reste continue. Coupé : plus de demi-vente, et le pilote ne choisit plus ces stratégies (elles ne tradent que comme elles ont été testées).">Moitié à 2 R</button>${S.perpsVenue === "hyperliquid" ? `<div class="lev"><button class="on" data-tip="${esc(HL_LEV_TXT)}">Levier auto</button></div>` : `<div class="lev">${levs.map(l => `<button class="${pc.maxLev === l ? "on" : ""} ${l >= 100 ? "hot" : ""}" data-qlev="${l}">x${l}</button>`).join("")}</div>`}
-      ${seg("qaggr", (S.rules.aggrLevels || []).length || 5, pc.aggr ?? 1, `Agressivité du bot perps : ${S.rules.aggrLevels?.[pc.aggr ?? 1]?.name || ""}. Touche une case pour changer.`, 3)}</div>`;
-  }
-  return `<div class="qs">${seg("qnerve", 4, sc.nerve ?? 1, `Nervosité des stratégies : ${["Calme", "Normal", "Nerveux", "Très nerveux"][sc.nerve ?? 1]}. Touche une case pour changer.`, 3)}
-    <div style="display:flex;gap:4px"><button class="tg ${sc.researchAggressive ? "on" : ""}" data-qag="1">Agents agressifs</button><button class="tg ${sc.newTokens ? "on" : ""}" data-qfresh="1">Nouveaux tokens</button></div><button class="tg ${sc.dailyStop ? "on" : ""}" data-qday="1" data-tip="Stop du jour : plus d'entrée après une perte du jour trop forte (5 % spot). Coupé = les bots continuent ; le plancher à 30 % du départ reste toujours actif.">Stop du jour</button><button class="tg ${S.bots.perps.config?.lossPause !== false ? "on" : ""}" data-qpause="1" data-tip="Pause après une perte : après un trade perdant, le bot attend un peu (souvent 1 h) avant de reprendre une position. Coupé = il peut reprendre aussitôt. Les stratégies ont été testées AVEC cette pause : la couper fait trader un peu différemment de ce qui a été validé.">Pause après perte</button><button class="tg ${sc.extraSoft ? "on" : ""}" data-qsoft="spot">Extra souple</button></div>`;
+  const seg = qsSeg;
+  // 29/11 (maquette A) : sur la carte, seulement la barre principale ; tous les réglages dans le panneau « Réglages rapides »
+  return kind === "perps"
+    ? `<div class="qs">${seg("qaggr", (S.rules.aggrLevels || []).length || 5, pc.aggr ?? 1, `Agressivité du bot perps : ${S.rules.aggrLevels?.[pc.aggr ?? 1]?.name || ""}. Touche une case pour changer.`, 3)}<button class="tg" data-qsheet="1">⚙ Réglages rapides</button></div>`
+    : `<div class="qs">${seg("qnerve", 4, sc.nerve ?? 1, `Nervosité des stratégies : ${["Calme", "Normal", "Nerveux", "Très nerveux"][sc.nerve ?? 1]}. Touche une case pour changer.`, 3)}<button class="tg" data-qsheet="1">⚙ Réglages rapides</button></div>`;
+}
+const qsSeg = (attr, n, cur, label, hotFrom, full = false) => `<div class="seg" data-tip="${label}">${full ? `<span>${label}</span>` : label.split(" ")[0].toUpperCase()}<span class="bars">${Array.from({length: n}, (_, i) => `<i class="${i <= cur ? "on" : ""}${i <= cur && cur >= hotFrom ? (cur >= n - 1 && hotFrom < n ? " red" : " hot") : ""}" data-${attr}="${i}"></i>`).join("")}</span></div>`;
+/** 29/11 (maquette A) : panneau « Réglages rapides », rangé par bot ; mêmes boutons qu'avant (mêmes actions). */
+let QS_OPEN = false;
+function quickSheet() {
+  const sc = S.bots.spot.config || {}, pc = S.bots.perps.config || {};
+  const row = (name, desc, btn) => `<div class="row2"><div style="flex:1"><div class="nm">${name}</div><div class="ds">${desc}</div></div>${btn}</div>`;
+  const tg = (on, attr, val = "1") => `<button class="tg ${on ? "on" : ""}" data-${attr}="${val}">${on ? "Allumé" : "Coupé"}</button>`;
+  const lv = S.rules.aggrLevels || [], ai = pc.aggr ?? 1, nv = sc.nerve ?? 1;
+  return `<div class="qsh"><h3>Réglages rapides</h3><p>Chaque réglage s'applique au prochain passage du bot.</p>
+    <div class="lbl">LES DEUX BOTS</div><div class="grp">
+      ${row("Pause après perte", "attend un peu (souvent 1 h) après un trade perdant ; coupé = reprend aussitôt", tg(pc.lossPause !== false, "qpause"))}
+      ${row("Stop du jour", "plus d'entrée après une perte du jour trop forte (le plancher à 30 % reste toujours)", tg(!!sc.dailyStop, "qday"))}</div>
+    <div class="lbl">BOT 2 · PERPS</div><div class="grp">
+      <div class="row2">${qsSeg("qaggr", lv.length || 5, ai, `Agressivité : ${lv[ai]?.name || ""}`, 3, true)}</div>
+      ${row("Moitié à 2 R", "vend la moitié à 2 fois le risque sur les stratégies réglées avec", tg(pc.half !== false, "qhalf"))}
+      ${row("Extra souple", "plus de trades, mise divisée par 2", tg(!!pc.extraSoft, "qsoft", "perps"))}
+      ${S.perpsVenue === "hyperliquid" ? row("Levier", "automatique, choisi selon la distance du stop", `<button class="tg on" data-tip="${esc(HL_LEV_TXT)}">Auto</button>`)
+        : row("Levier max", "", `<div class="lev">${(S.rules.leverages || [3, 5, 10, 100, 250]).map(l => `<button class="${pc.maxLev === l ? "on" : ""} ${l >= 100 ? "hot" : ""}" data-qlev="${l}">x${l}</button>`).join("")}</div>`)}</div>
+    <div class="lbl">BOT 1 · SPOT</div><div class="grp">
+      <div class="row2">${qsSeg("qnerve", 4, nv, `Nervosité : ${["Calme", "Normal", "Nerveux", "Très nerveux"][nv]}`, 3, true)}</div>
+      ${row("Nouveaux tokens", "mise 2 à 5 $, filtres anti-arnaque stricts", tg(!!sc.newTokens, "qfresh"))}
+      ${row("Agents agressifs", "critères du chercheur assouplis", tg(!!sc.researchAggressive, "qag"))}
+      ${row("Extra souple", "plus de trades, mise divisée par 2", tg(!!sc.extraSoft, "qsoft", "spot"))}</div>
+    <button class="btn" id="sheetCancel" style="width:100%">Fermer</button></div>`;
 }
 
+/** 29/11 : avancement d'une position du stop (0) vers l'objectif ou 2R (1), pour la mini-barre de la ligne compacte. */
+function posProgress(p) {
+  const cur = p.live?.price, entry = p.entry, stop = p.stop; if (!cur || !entry || !stop) return null;
+  const long = p.side !== "short", r0 = p.initialRisk > 0 ? p.initialRisk : Math.abs(entry - stop);
+  const target = p.target ?? (long ? entry + 2 * r0 : entry - 2 * r0), lo = Math.min(stop, entry), span = Math.abs(target - (long ? lo : Math.max(stop, entry)));
+  if (!(span > 0)) return null;
+  const f = long ? (cur - lo) / (target - lo) : (Math.max(stop, entry) - cur) / (Math.max(stop, entry) - target);
+  return Math.max(0.03, Math.min(1, f));
+}
+/** 29/11 (maquette A) : journal des dernières actions des deux bots. */
+function journal() {
+  const L = {BUY: "achat", SELL: "vente", OPEN: "ouvert", CLOSE: "fermé", PARTIAL: "moitié vendue", DEPOSIT: "dépôt", WITHDRAW: "retrait"};
+  const all = ["spot", "perps"].flatMap(k => (S.bots[k].trades || []).map(t => ({...t, k}))).sort((a, b) => new Date(b.created_at) - new Date(a.created_at)).slice(0, 4);
+  if (!all.length) return "";
+  return `<div class="card" style="padding:12px 16px"><div class="k" style="margin-bottom:6px">Dernières actions</div><div class="jrn">${all.map(t => {
+    const act = (t.action || t.side || "").toUpperCase(), side = t.k === "perps" && t.side && (t.action || "").toLowerCase() === "open" ? ` ${t.side}` : "";
+    return `<div><b>${new Date(t.created_at).toLocaleTimeString("fr-FR", {hour: "2-digit", minute: "2-digit"})}</b>${t.k === "spot" ? "bot 1" : "bot 2"} · ${esc(t.symbol || t.asset || "")}${esc(side)} ${L[act] || esc(act.toLowerCase())}${t.pnl_usd != null ? ` <span class="${cl(t.pnl_usd)}">${sg(t.pnl_usd)} $</span>` : ""}</div>`; }).join("")}</div></div>`;
+}
 /** Barre stop → objectif d'une position, avec le prix actuel. */
 function posBar(p) {
   // 28/11 : toujours stop à gauche → objectif à droite (long ET short), objectif 2R calculé sur le risque de DÉPART
@@ -1373,8 +1430,10 @@ async function quickApply(what, v) {
     if (what === "fresh") { await api("/api/agents/fresh", {method: "POST", body: JSON.stringify({on: v})}); toast(v ? "Agent nouveaux tokens : achats activés" : "Agent nouveaux tokens : observation seulement"); }
   } catch (e) {}
   void pc; await refresh();
+  if (QS_OPEN && $("#sheet").classList.contains("on")) $("#sheetBody").innerHTML = quickSheet(); // 29/11 : panneau à jour
 }
 function quickConfirm(what, v, txt) {
+  QS_OPEN = false;
   sheet(`<h3>Confirmer ?</h3><p>${txt}</p><div class="btns"><button class="btn" id="sheetCancel">Annuler</button><button class="btn go" data-qok="${what}" data-qv="${v}">Valider</button></div>`);
 }
 
@@ -1403,6 +1462,7 @@ document.addEventListener("click", async e => {
   if (t.dataset.qag) { const on = !S.bots.spot.config?.researchAggressive; return on ? quickConfirm("agag", 1, "Mode agressif des agents : critères de validation assouplis et agressivité perps appliquée même en pilote automatique. Plus de trades, moins sûrs.") : quickApply("agag", false); }
   if (t.dataset.qsoft) { const k = t.dataset.qsoft === "perps" ? "perps" : "spot", on = !S.bots[k].config?.extraSoft;
     return on ? quickConfirm("soft-" + k, 1, `Mode EXTRA SOUPLE pour le ${k === "spot" ? "bot spot" : "bot perps"} : le chercheur accepte presque toutes les stratégies positives (≥ 3 trades, PF ≥ 1), et si rien ne passe le pilote prend quand même la meilleure. Chaque trade prend la moitié du risque normal. ${k === "spot" ? "L'agent nouveaux tokens devient moins exigeant (les contrôles anti-arnaque restent). " : ""}Plus de trades, mais moins prouvés : attends-toi à des pertes.`) : quickApply("soft-" + k, false); }
+  if (t.dataset.qsheet) { QS_OPEN = true; return sheet(quickSheet()); }
   if (t.dataset.qhalf) { const on = S.bots.perps.config?.half === false; return quickApply("half", on); }
   if (t.dataset.qcar) { const on = !AGS?.carousel?.on; return quickApply("car", on); }
   if (t.dataset.qpause) { const on = S.bots.perps.config?.lossPause === false; return quickApply("pause", on); }
