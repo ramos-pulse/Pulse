@@ -523,6 +523,9 @@ export interface Position {
   lastValueUsd?: number;     // perps : dernière valeur vue (collatéral + PnL)
   pubkey?: string;
   stopOid?: number;          // Hyperliquid : numéro de l'ordre stop posé chez Hyperliquid
+  tpOid?: number;            // 29/11 : Hyperliquid : ordre objectif « faiseur » posé chez Hyperliquid
+  tpPx?: number;
+  tpFailAt?: number;         // dernier refus de l'objectif faiseur (nouvel essai 5 min après)
   stopPx?: number;           // Hyperliquid : niveau de ce stop
   coinSize?: number;         // Hyperliquid : taille en unités du marché
   partialDone?: boolean;     // prise de bénéfices partielle déjà faite (ou stop remonté au prix d'entrée)

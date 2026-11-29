@@ -20,6 +20,24 @@ async function page(product: string, granSec: number, startMs: number, endMs: nu
   return rows.map(([t, l, h, o, c, v]) => ({ t: t! * 1000, o: o!, h: h!, l: l!, c: c!, v: v ?? 0 }));
 }
 
+/**
+ * 29/11 : GeckoTerminal refuse parfois (429, trop de demandes). Une même page n'est demandée qu'une fois tant que la
+ * bougie n'a pas changé (mémoire de l'instance, 10 min max), et un refus 429 est réessayé une fois après 2,5 s.
+ */
+const GT_CACHE = new Map<string, { at: number; rows: number[][] }>();
+export const GT_RULES = { cacheMs: 10 * 60_000, retryMs: 2_500, maxEntries: 200 };
+async function geckoPage(url: string, wait = (ms: number) => new Promise((r) => setTimeout(r, ms))): Promise<number[][]> {
+  const hit = GT_CACHE.get(url);
+  if (hit && Date.now() - hit.at < GT_RULES.cacheMs) return hit.rows;
+  let res = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(12_000) });
+  if (res.status === 429) { await res.body?.cancel(); await wait(GT_RULES.retryMs); res = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(12_000) }); }
+  if (!res.ok) { await res.body?.cancel(); throw new Error(`Historique GeckoTerminal indisponible (${res.status})`); }
+  const rows = ((await res.json()) as { data?: { attributes?: { ohlcv_list?: number[][] } } }).data?.attributes?.ohlcv_list ?? [];
+  if (GT_CACHE.size >= GT_RULES.maxEntries) GT_CACHE.delete(GT_CACHE.keys().next().value!);
+  GT_CACHE.set(url, { at: Date.now(), rows });
+  return rows;
+}
+
 /** GeckoTerminal : 1000 bougies maximum par appel, de la plus récente à la plus ancienne. */
 async function gecko(pool: string, interval: Interval, count: number, end: number): Promise<Candle[]> {
   const step = INTERVAL_MS[interval], tf = interval === "1h" ? "hour?aggregate=1" : "minute?aggregate=15";
@@ -27,9 +45,7 @@ async function gecko(pool: string, interval: Interval, count: number, end: numbe
   let before = end / 1000;
   for (let k = 0; k < 8 && all.size < count; k++) {
     const url = `https://api.geckoterminal.com/api/v2/networks/solana/pools/${pool}/ohlcv/${tf}&limit=1000&currency=usd&before_timestamp=${Math.floor(before)}`;
-    const res = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(12_000) });
-    if (!res.ok) throw new Error(`Historique GeckoTerminal indisponible (${res.status})`);
-    const rows = ((await res.json()) as { data?: { attributes?: { ohlcv_list?: number[][] } } }).data?.attributes?.ohlcv_list ?? [];
+    const rows = await geckoPage(url);
     if (!rows.length) break;
     for (const [t, o, h, l, c, v] of rows) all.set(t! * 1000, { t: t! * 1000, o: o!, h: h!, l: l!, c: c!, v: v ?? 0 });
     before = Math.min(...rows.map((r) => r[0]!));

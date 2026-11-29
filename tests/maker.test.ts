@@ -78,3 +78,20 @@ test("résultat d'un trade : si la fermeture n'est pas encore visible chez Hyper
   S.fillsLag = false;
   assert.equal(await realizedPnl("0x" + "ab".repeat(20), "XMR", t("2026-11-28T09:01:07Z"), { tries: 2, waitMs: 0 }), null);
 });
+
+test("objectif faiseur : posé en ordre « ajout de liquidité seulement » ET « réduction seulement », au prix objectif", async () => {
+  const { hlPlaceTakeProfit } = await import("../supabase/functions/pulse/engine/hyperliquid.ts");
+  reset();
+  let order: { b: boolean; r: boolean; p: string; t: { limit: { tif: string } } } | null = null;
+  const prev = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    order = body.action?.orders?.[0] ?? null;
+    return new Response(JSON.stringify({ status: "ok", response: { type: "order", data: { statuses: [{ resting: { oid: 42 } }] } } }), { status: 200 });
+  }) as typeof fetch;
+  assert.equal(await hlPlaceTakeProfit(KEY, ETH, "short", 0.5, 95.04), 42);
+  assert.deepEqual([order!.b, order!.r, order!.t.limit.tif], [true, true, "Alo"]); // short → achat de fermeture, réduction seulement
+  globalThis.fetch = (async () => new Response(JSON.stringify({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Post only order would have immediately matched" }] } } }), { status: 200 })) as typeof fetch;
+  assert.equal(await hlPlaceTakeProfit(KEY, ETH, "long", 0.5, 99), null); // prix déjà au-delà : refusé → le bot sortira au marché
+  globalThis.fetch = prev;
+});

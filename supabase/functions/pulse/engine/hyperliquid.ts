@@ -15,6 +15,7 @@ export const HL_RULES = {
   expectedSlip: 0.0005,   // glissement moyen attendu à la sortie (0,05 %) : compté dans le risque d'un trade
   maxExposure: 10,
   fundingBuffer: 0.005,
+  makerTp: true,          // 29/11 : objectif posé à l'avance chez Hyperliquid en ordre « faiseur » (0,015 % au lieu de 0,045 %, sans glissement)
   makerWaitMs: 15_000,    // 28/11 : entrée « faiseur » (3 fois moins de frais) : 15 s pour être exécutée, sinon au marché
   makerPollMs: 3_000,   // réserve de 0,5 % : en marge isolée, le funding payé ronge la marge et rapproche la liquidation        // taille d'une position plafonnée à 10 × le capital, même avec un stop très serré
 };
@@ -277,6 +278,25 @@ export async function hlPlaceStop(key: string, asset: HlAsset, side: "long" | "s
   const oid = typeof s === "object" ? s.resting?.oid ?? s.filled?.oid : undefined;
   if (!oid) throw new Error(`stop ${asset.name} : numéro d'ordre absent`);
   return oid;
+}
+
+/**
+ * 29/11 : OBJECTIF « FAISEUR » — ordre limite « ajout de liquidité seulement » et « réduction seulement » posé au prix
+ * objectif : quand le prix l'atteint, la position se ferme à ce prix exact, au tarif faiseur. Refusé (prix déjà au-delà) → null :
+ * la sortie au marché du bot prend le relais.
+ */
+export async function hlPlaceTakeProfit(key: string, asset: HlAsset, side: "long" | "short", size: number, px: number): Promise<number | null> {
+  const sz = roundSize(size, asset.szDecimals), lim = roundPrice(px, asset.szDecimals);
+  if (!(sz > 0) || !(lim > 0)) return null;
+  const { statuses } = await exchange(key, { type: "order", orders: [{ a: asset.index, b: side === "short", p: floatToWire(lim), s: floatToWire(sz), r: true, t: { limit: { tif: "Alo" } } }], grouping: "na" });
+  const st = statuses[0];
+  return typeof st === "object" && !st.error ? st.resting?.oid ?? null : null;
+}
+
+/** État d'un ordre (« open », « filled », « canceled »…), null si illisible. */
+export async function hlOrderStatus(account: string, oid: number): Promise<string | null> {
+  const r = await info<{ status?: string; order?: { status?: string } }>({ type: "orderStatus", user: account, oid }).catch(() => null);
+  return r?.status === "order" ? r.order?.status ?? null : null;
 }
 
 export async function hlCancel(key: string, asset: HlAsset, oid: number) {

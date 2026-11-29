@@ -75,3 +75,29 @@ test("bot 2 : jusqu'à 12 stratégies surveillées (8 avant), une par marché", 
   assert.equal(loadPerpsConfig({ plans }).plans.length, 12);
   setPerpsMarkets(before);
 });
+
+test("rebond (29/11) : variantes — seuil short séparé, mèche, volume, anti-couteau, objectif VWAP, stop sous la mèche", () => {
+  const base = series(241);
+  const last = base.at(-1)!;
+  // seuil short séparé : 0 = même seuil que les longs ; un seuil short plus haut ne bloque pas les longs
+  assert.equal(setupSignal("rebond", base, true, { ...P, dropShort: 9 }).side, "long");
+  const up = base.map((x) => ({ ...x, o: 200 - x.o, c: 200 - x.c, h: 200 - x.l, l: 200 - x.h }));
+  assert.equal(setupSignal("rebond", up, true, { ...P, dropShort: 0 }).side, "short");
+  assert.equal(setupSignal("rebond", up, true, { ...P, dropShort: 9 }).side, null);
+  // mèche : la bougie de chute de la série n'a presque pas de mèche → refusée ; avec une longue mèche basse → acceptée
+  assert.equal(setupSignal("rebond", base, false, { ...P, wick: 1 }).side, null);
+  const wicked = [...base.slice(0, -1), { ...last, l: last.c - (last.o - last.c) }];
+  assert.equal(setupSignal("rebond", wicked, false, { ...P, wick: 1 }).side, "long");
+  // volume : volume constant → pas de purge ; volume ×5 → accepté
+  assert.equal(setupSignal("rebond", base, false, { ...P, volMult: 2 }).side, null);
+  assert.equal(setupSignal("rebond", [...base.slice(0, -1), { ...last, v: 5000 }], false, { ...P, volMult: 2 }).side, "long");
+  // stop sous la mèche : juste sous le plus bas de la bougie
+  const s2 = setupSignal("rebond", wicked, false, { ...P, smode: "meche" });
+  assert.ok(s2.side === "long" && s2.stop < wicked.at(-1)!.l && s2.stop > wicked.at(-1)!.l - wicked.at(-1)!.c * 0.01);
+  // les valeurs « sans variante » du chercheur (0 / bougie / atr) donnent exactement le signal d'origine
+  const plain = setupSignal("rebond", base, false, P), off = setupSignal("rebond", base, false, { ...P, dropShort: 0, wick: 0 as unknown as 1, volMult: 0, tmode: "bougie" as unknown as "vwap", smode: "atr" as unknown as "meche", knife: 0 });
+  assert.deepEqual([off.side, off.stop, off.target], [plain.side, plain.stop, plain.target]);
+  // réglages nettoyés : les « sans variante » disparaissent, les vraies variantes restent
+  assert.deepEqual(sanitizeSetup("rebond", { ...P, dropShort: 0, wick: 0, volMult: 0, tmode: "bougie", smode: "atr", knife: 0 }), P);
+  assert.deepEqual(sanitizeSetup("rebond", { ...P, dropShort: 5, wick: 1, volMult: 3, tmode: "vwap", smode: "meche", knife: 2 }), { ...P, dropShort: 5, wick: 1, volMult: 3, tmode: "vwap", smode: "meche", knife: 2 });
+});

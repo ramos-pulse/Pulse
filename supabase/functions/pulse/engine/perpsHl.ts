@@ -6,7 +6,7 @@
 //  - minimum 10 $ de TAILLE (et non 10 $ de collatéral) : plusieurs petites positions possibles avec peu de capital.
 // Marge ISOLÉE : chaque position a sa propre marge ; levier plafonné pour que la liquidation reste 3 fois plus loin que le stop.
 import { liveRegimeOf, regimeFitLabel } from "./math.ts";
-import { hlMakerEntry } from "./hyperliquid.ts";
+import { hlMakerEntry, hlPlaceTakeProfit, hlOrderStatus } from "./hyperliquid.ts";
 import type { BotState, Store } from "../store.ts";
 import { isBenched, learn, mindset, newBrain, riskPerTrade } from "./brain.ts";
 import { candles as getCandles, lastClosedCandle } from "./candles.ts";
@@ -128,6 +128,23 @@ async function syncStop(key: string, asset: HlAsset, p: Position, real: HlPositi
   return `${p.key} : stop posé chez Hyperliquid à ${fmt(p.stop)} $`;
 }
 
+/**
+ * 29/11 : l'objectif d'une stratégie à objectif (rebond, VWAP, ORB, range, funding) est posé CHEZ Hyperliquid en ordre
+ * « faiseur » réduction seulement : sortie au prix exact, frais 3 fois plus bas. Déplacé si l'objectif ou la taille change.
+ */
+async function syncTarget(key: string, asset: HlAsset, p: Position, real: HlPosition, now: number): Promise<string | null> {
+  if (!HL_RULES.makerTp || p.target == null) return null;
+  const moved = p.tpPx == null || Math.abs(p.target - p.tpPx) / p.target > 0.0002 || Math.abs((p.coinSize ?? real.size) - real.size) / real.size > 0.001;
+  if (p.tpOid && !moved) return null;
+  if (!p.tpOid && p.tpFailAt && now - p.tpFailAt < 5 * 60_000 && !moved) return null;
+  if (p.tpOid) { await hlCancel(key, asset, p.tpOid); p.tpOid = undefined; } // erreur → exception : on ne pose pas un 2e objectif
+  const oid = await hlPlaceTakeProfit(key, asset, p.side, real.size, p.target);
+  p.tpPx = p.target;
+  if (oid) { p.tpOid = oid; p.tpFailAt = undefined; return `${p.key} : objectif posé chez Hyperliquid à ${fmt(p.target)} $ (ordre faiseur)`; }
+  p.tpFailAt = now; // prix déjà au-delà de l'objectif : la sortie au marché du bot prend le relais
+  return null;
+}
+
 export async function runHlTick(admin: Admin): Promise<string> {
   const bot = admin.bot("perps");
   const mem: Memory = loadMemory(bot.price_history);
@@ -190,7 +207,11 @@ export async function runHlTick(admin: Admin): Promise<string> {
     p.missing = (p.missing ?? 0) + 1;
     if (p.missing < 2) continue; // une réponse vide isolée ne doit pas faire oublier une position
     const pnl = await realizedPnl(creds.account, p.key, p.openedAt ?? now - 86_400_000);
-    message = recordClose(admin, mem, cfg, p.key, value, pnl, p.stopOid ? "stop_hl" : "fermee_ailleurs");
+    // 29/11 : fermée par l'objectif faiseur ou par le stop ? L'ordre restant (l'autre) est annulé tout de suite.
+    const tpHit = p.tpOid ? (await hlOrderStatus(creds.account, p.tpOid)) === "filled" : false;
+    const leftover = tpHit ? p.stopOid : p.tpOid;
+    if (leftover) await hlCancel(creds.key, await hlAsset(p.key), leftover).catch(() => null);
+    message = recordClose(admin, mem, cfg, p.key, value, pnl, tpHit ? "objectif_faiseur" : p.stopOid ? "stop_hl" : "fermee_ailleurs");
   }
   for (const o of acct.positions) {
     if (mine[o.coin]) continue;
@@ -265,12 +286,14 @@ export async function runHlTick(admin: Admin): Promise<string> {
       // le stop chez Hyperliquid suit le stop calculé ici (posé s'il manque, déplacé s'il a bougé)
       const stopNote = await syncStop(creds.key, asset, p, o).catch((e) => `${p.key} : stop Hyperliquid non posé (${(e as Error).message.slice(0, 80)}), je réessaie`);
       if (stopNote && !message) message = stopNote;
+      if (isRangePos) { const tpNote = await syncTarget(creds.key, asset, p, o, now).catch(() => null); if (tpNote && !message) message = tpNote; }
       p.live = { price, pnlPct: perpsChange(p.side, entry, price) * 100, at: now };
       const hitTarget = p.target != null && (p.side === "long" ? price >= p.target : price <= p.target);
       const exit = isRangePos
         ? ((p.side === "long" ? price <= (p.stop ?? 0) : price >= (p.stop ?? Infinity)) ? "stop_loss" : hitTarget ? "objectif" : rangeOut)
         : exitCheck({ side: p.side, entry, price, stop: p.stop ?? entry, initialRisk: p.initialRisk ?? entry * 0.03, openedAt: p.openedAt ?? now, interval: iv }, now);
       if (exit) {
+        if (p.tpOid) await hlCancel(creds.key, asset, p.tpOid).catch(() => null); // 29/11 : l'objectif faiseur d'abord (sinon il resterait seul)
         await hlMarketOrder(creds.key, asset, p.side === "short", o.size, price, true);
         if (p.stopOid) await hlCancel(creds.key, asset, p.stopOid).catch(() => null);
         const pnl = await realizedPnl(creds.account, p.key, p.openedAt ?? now - 86_400_000);
@@ -285,11 +308,12 @@ export async function runHlTick(admin: Admin): Promise<string> {
     // nouvelle position du même sens sur le même marché)
     if (now - (mem.hlOrphanAt ?? 0) > 10 * 60_000) {
       mem.hlOrphanAt = now;
-      const tracked = new Set(Object.values(mine).map((p) => p.stopOid).filter((x): x is number => x != null));
+      const tracked = new Set(Object.values(mine).flatMap((p) => [p.stopOid, p.tpOid]).filter((x): x is number => x != null));
       const orders = await hlOpenOrders(creds.account).catch(() => []);
       // sécurité : une position suivie SANS stop connu garde tous les stops de son marché (ils sont peut-être sa seule protection)
       const unprotected = new Set(Object.values(mine).filter((p) => !p.stopOid).map((p) => p.key));
-      for (const od of orders) if (od.isTrigger && od.reduceOnly && !tracked.has(od.oid) && !unprotected.has(od.coin)) await hlCancel(creds.key, await hlAsset(od.coin), od.oid).catch(() => null);
+      // 29/11 : aussi les objectifs « faiseur » (ordres limites réduction seulement) qui ne sont plus suivis
+      for (const od of orders) if (od.reduceOnly && !tracked.has(od.oid) && (!od.isTrigger || !unprotected.has(od.coin))) await hlCancel(creds.key, await hlAsset(od.coin), od.oid).catch(() => null);
     }
     const held = Object.values(mine);
     const posText = held.map((p) => `${p.side === "long" ? "long" : "short"} ${p.key} ${p.live ? `${p.live.pnlPct >= 0 ? "+" : ""}${p.live.pnlPct.toFixed(2)} %` : ""}`).join(", ");
@@ -345,7 +369,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       // levier (marge isolée), ordre au marché, puis stop chez Hyperliquid ; si le stop ne peut pas être posé, on referme aussitôt
       const lev = await hlSetLeverage(creds.key, asset, size.leverage);
       // 28/11 : aucun vieux stop ne doit traîner sur ce marché avant d'entrer (il pourrait fermer la nouvelle position)
-      for (const od of await hlOpenOrders(creds.account).catch(() => [])) if (od.coin === asset.name && od.isTrigger && od.reduceOnly) await hlCancel(creds.key, asset, od.oid).catch(() => null);
+      for (const od of await hlOpenOrders(creds.account).catch(() => [])) if (od.coin === asset.name && od.reduceOnly) await hlCancel(creds.key, asset, od.oid).catch(() => null); // stops ET objectifs restés
       // 28/11 : entrée « faiseur » d'abord (frais ~3 fois plus bas), complétée au marché si besoin
       const fill = await hlMakerEntry(creds.key, creds.account, asset, sig.side === "long", size.coins, price);
       const fillStop = sig.side === "long" ? fill.avgPx - dist : fill.avgPx + dist;
@@ -437,7 +461,7 @@ function label(reason?: string) {
   return reason === "stop_hl" ? "stop posé chez Hyperliquid" : reason === "fermee_ailleurs" ? "fermée hors du bot (ou liquidée)" : reason === "objectif" ? "objectif atteint"
     : reason === "trailing_stop" ? "stop suiveur, gain protégé" : reason === "stop_loss" ? "stop loss" : reason === "time_stop" ? "position sans élan"
     : reason === "orb_temps" ? "ORB : objectif non atteint à temps" : reason === "vwap_atteint" ? "retour au prix moyen du jour (VWAP) atteint" : reason === "vwap_temps" ? "VWAP : fin de journée sans retour"
-    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason ?? "sortie";
+    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "objectif_faiseur" ? "objectif atteint (ordre faiseur chez Hyperliquid)" : reason === "rebond_temps" ? "rebond : délai écoulé" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason ?? "sortie";
 }
 function errStreak(admin: Admin, mem: Memory, who: string, msg: string) {
   mem.errStreak = (mem.errStreak ?? 0) + 1;

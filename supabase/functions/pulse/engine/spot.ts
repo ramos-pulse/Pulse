@@ -547,8 +547,8 @@ async function settle(admin: Admin, bot: BotRow, mem: Memory, cfg: SpotConfig, a
     return `Prise de bénéfices partielle ${sym} : ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} $ sécurisés, le reste ne peut plus perdre (stop au prix d'entrée).`;
   }
 
-  // vente complète
-  if (held) { if (st !== "failed") mem.jitoMissAt = Date.now(); return `Vente ${sym} non exécutée (${st}) : je réessaie (par la voie normale).`; }
+  // vente complète — 29/11 : « encore détenu » se juge par rapport à la mise (une petite position sous 1,5 $ ratée n'est plus prise pour vendue)
+  if (held || (pos && stillHeld(b.raw[mint] ?? 0n, b.ui[mint] ?? 0, prices[mint], pos.costUsd))) { if (st !== "failed") mem.jitoMissAt = Date.now(); return `Vente ${sym} non exécutée (${st}) : je réessaie (par la voie normale).`; }
   if (p.expectedUsd && proceeds < p.expectedUsd * (1 - FILL_ALERT)) fillAlert("vente", (1 - proceeds / p.expectedUsd) * 100);
   const cost = pos?.costUsd ?? proceeds;
   const pnl = proceeds - cost;

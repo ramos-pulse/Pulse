@@ -27,7 +27,16 @@ export interface SqueezeParams { bbPeriod: number; bbK: number; lookback: number
 export interface VolumeParams { volMult: number; body: number; trailAtr: number; hours?: "actives" }
 export interface FundingParams { level: number; stopAtr: number; hold: number }
 /** REBOND APRÈS EXCÈS (28/11, « scalping lent ») : après une bougie anormalement violente, le prix revient souvent en partie. */
-export interface RebondParams { drop: number; target: number; stopAtr: number; hold: number; hours?: "actives" }
+export interface RebondParams {
+  drop: number; target: number; stopAtr: number; hold: number; hours?: "actives";
+  // 29/11 — variantes (absentes = comportement d'origine) :
+  dropShort?: number;      // seuil séparé pour les shorts (envolées) : le rebond est moins fiable après une hausse brutale
+  wick?: 1;                // exige une mèche de capitulation (≥ 30 % de la bougie du côté de l'excès)
+  volMult?: number;        // exige un volume ≥ volMult × la moyenne des 20 bougies précédentes (purge, liquidations)
+  tmode?: "vwap";          // objectif : retour au prix moyen du jour (VWAP) au lieu d'une fraction de la bougie
+  smode?: "meche";         // stop : juste au-delà de la mèche (0,25 ATR) au lieu de stopAtr ATR
+  knife?: number;          // anti-couteau : pas de rebond contre une tendance de fond plus forte que ce nombre d'ATR
+}
 export type SetupParams = RangeParams | OrbParams | VwapParams | SqueezeParams | VolumeParams | FundingParams | RebondParams;
 
 /** Données externes : taux de financement horaires (Hyperliquid, indicateur du positionnement de la foule). */
@@ -101,7 +110,10 @@ export function sanitizeSetup(family: SetupFamily, raw: unknown): SetupParams | 
     }
     case "rebond": {
       const d = num(x.drop, 1.5, 8), t = num(x.target, 0.2, 1.5), s = num(x.stopAtr, 0.5, 4), h = num(x.hold, 1, 24);
-      return d && t && s && h ? { drop: d, target: t, stopAtr: s, hold: Math.round(h), ...hrs(x) } : null;
+      if (!(d && t && s && h)) return null;
+      const ds = Number(x.dropShort) > 0 ? num(x.dropShort, 1.5, 10) : null, vm = x.volMult == null ? null : num(x.volMult, 0, 10), kn = x.knife == null ? null : num(x.knife, 0, 10);
+      return { drop: d, target: t, stopAtr: s, hold: Math.round(h), ...hrs(x), ...(ds ? { dropShort: ds } : {}), ...(Number(x.wick) === 1 ? { wick: 1 as const } : {}),
+        ...(vm && vm >= 1 ? { volMult: vm } : {}), ...(x.tmode === "vwap" ? { tmode: "vwap" as const } : {}), ...(x.smode === "meche" ? { smode: "meche" as const } : {}), ...(kn && kn > 0 ? { knife: kn } : {}) };
     }
   }
 }
@@ -228,15 +240,36 @@ function fundingSignal(c: Candle[], allowShort: boolean, P: FundingParams, extra
  * Base : à 15 min, les prix crypto ont tendance à revenir en arrière (effet faible, utile seulement sur les gros excès).
  */
 function rebondSignal(c: Candle[], allowShort: boolean, P: RebondParams): SetupSignal {
-  const last = c.at(-1)!, a0 = atr(c.slice(0, -1), STRATEGY.atrPeriod).at(-1)!;
+  const last = c.at(-1)!, before = c.slice(0, -1), a0 = atr(before, STRATEGY.atrPeriod).at(-1)!;
   if (!(a0 > 0)) return noSig(c, "rebond : volatilité habituelle inconnue");
-  const move = last.c - last.o, size = Math.abs(move) / a0;
-  if (size < P.drop) return noSig(c, `rebond : bougie normale (${size.toFixed(1)} ATR, excès à partir de ${P.drop})`);
-  if (move < 0) return { side: "long", reason: `rebond : chute anormale (${size.toFixed(1)} fois la bougie habituelle), retour partiel attendu`, price: last.c, atr: a0,
-    stop: last.c - P.stopAtr * a0, target: last.c - move * P.target, candleTime: last.t, score: size / P.drop };
-  if (allowShort) return { side: "short", reason: `rebond : envolée anormale (${size.toFixed(1)} fois la bougie habituelle), retour partiel attendu`, price: last.c, atr: a0,
-    stop: last.c + P.stopAtr * a0, target: last.c - move * P.target, candleTime: last.t, score: size / P.drop };
-  return noSig(c, `rebond : envolée anormale (${size.toFixed(1)} ATR), le spot n'achète que les chutes`);
+  const move = last.c - last.o, size = Math.abs(move) / a0, long = move < 0;
+  if (!long && !allowShort) return noSig(c, size >= P.drop ? `rebond : envolée anormale (${size.toFixed(1)} ATR), le spot n'achète que les chutes` : `rebond : bougie normale (${size.toFixed(1)} ATR)`);
+  const need = long ? P.drop : P.dropShort || P.drop; // 0 = pas de seuil séparé
+  if (size < need) return noSig(c, `rebond : bougie normale (${size.toFixed(1)} ATR, excès à partir de ${need})`);
+  const range = last.h - last.l;
+  if (P.wick && range > 0) { // mèche de capitulation : le prix est revenu d'au moins 30 % de la bougie depuis l'extrême
+    const w = long ? (Math.min(last.o, last.c) - last.l) / range : (last.h - Math.max(last.o, last.c)) / range;
+    if (w < 0.3) return noSig(c, `rebond : pas de mèche de capitulation (${Math.round(w * 100)} % < 30 %)`);
+  }
+  if (P.volMult) {
+    const prev = before.slice(-20), avg = prev.reduce((t, x) => t + (x.v ?? 0), 0) / Math.max(1, prev.length), lv = last.v ?? 0;
+    if (!(avg > 0) || lv < P.volMult * avg) return noSig(c, `rebond : volume ordinaire (×${avg > 0 ? (lv / avg).toFixed(1) : "?"}, seuil ×${P.volMult})`);
+  }
+  if (P.knife) { // anti-couteau : tendance de fond mesurée AVANT la bougie d'excès
+    const cl = before.map((x) => x.c), force = (ema(cl, STRATEGY.emaFast).at(-1)! - ema(cl, STRATEGY.emaSlow).at(-1)!) / a0;
+    if (long ? force < -P.knife : force > P.knife) return noSig(c, `rebond : vraie tendance ${long ? "baissière" : "haussière"} (force ${Math.abs(force).toFixed(1)} > ${P.knife}), pas de rebond contre elle`);
+  }
+  let target = last.c - move * P.target;
+  if (P.tmode === "vwap") {
+    const V = sessionVwap(c);
+    if (!V || (long ? V.vwap <= last.c : V.vwap >= last.c)) return noSig(c, "rebond : prix déjà du bon côté du prix moyen du jour, pas d'objectif VWAP");
+    target = V.vwap;
+  }
+  const stop = P.smode === "meche" ? (long ? last.l - 0.25 * a0 : last.h + 0.25 * a0) : long ? last.c - P.stopAtr * a0 : last.c + P.stopAtr * a0;
+  if (long ? !(stop < last.c) : !(stop > last.c)) return noSig(c, "rebond : stop incohérent");
+  const what = long ? "chute" : "envolée";
+  return { side: long ? "long" : "short", reason: `rebond : ${what} anormale (${size.toFixed(1)} fois la bougie habituelle), retour ${P.tmode === "vwap" ? "vers le prix moyen du jour" : "partiel"} attendu`,
+    price: last.c, atr: a0, stop, target, candleTime: last.t, score: size / need };
 }
 
 /** Signal d'une famille, avec les filtres communs (volatilité extrême, heures creuses). */
@@ -378,7 +411,9 @@ export function describeSetup(family: SetupFamily, P: SetupParams, kind: "spot" 
     case "vwap": { const p = P as VwapParams; return `retour au VWAP : écart ≥ ${p.dev} ATR du prix moyen du jour, objectif le VWAP, stop ${p.stopAtr} ATR, seulement si force < ${p.maxTrend} ATR${both}${h}`; }
     case "squeeze": { const p = P as SqueezeParams; return `cassure de compression : bandes (${p.bbPeriod}, ${p.bbK}) parmi les ${Math.round(p.pct * 100)} % les plus serrées des ${p.lookback} dernières bougies, stop suiveur ${p.trailAtr} ATR${both}${h}`; }
     case "volume": { const p = P as VolumeParams; return `momentum de volume : volume ≥ ×${p.volMult} la moyenne et bougie ≥ ${p.body} ATR, stop suiveur ${p.trailAtr} ATR${both}${h}`; }
-    case "rebond": { const p = P as RebondParams; return `rebond après excès : bougie ≥ ${p.drop} fois la bougie habituelle (ATR), objectif ${Math.round(p.target * 100)} % de retour, stop ${p.stopAtr} ATR, ${p.hold} bougies maximum${both}${h}`; }
+    case "rebond": { const p = P as RebondParams;
+      const extra = [p.dropShort ? `envolées ≥ ${p.dropShort} ATR` : "", p.wick ? "mèche de capitulation" : "", p.volMult ? `volume ≥ ×${p.volMult}` : "", p.knife ? `pas contre une tendance > ${p.knife} ATR` : ""].filter(Boolean).join(", ");
+      return `rebond après excès : bougie ≥ ${p.drop} fois la bougie habituelle (ATR)${extra ? ` (${extra})` : ""}, objectif ${p.tmode === "vwap" ? "prix moyen du jour" : `${Math.round(p.target * 100)} % de retour`}, stop ${p.smode === "meche" ? "sous la mèche" : `${p.stopAtr} ATR`}, ${p.hold} bougies maximum${both}${h}`; }
     case "funding": { const p = P as FundingParams; return `funding extrême ≥ ${(p.level * 24 * 365 * 100).toFixed(0)} %/an : pari contre la foule si le prix confirme, stop ${p.stopAtr} ATR, objectif 2 × le risque, ${p.hold} bougies maximum`; }
   }
 }
