@@ -14,7 +14,8 @@ const STABLES = new Set([USDC_MINT, "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNY
 const WRAPPED_SOL = new Set([SOL_MINT, "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", "7dHbWXmci3dT8UFYWYZweBLXgycu7Y3iL6trKn1Y7ARj", "jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v"]);
 
 export interface JupToken {
-  id: string; symbol: string; name?: string; decimals: number; tokenProgram?: string; isVerified?: boolean; tags?: string[]; organicScore?: number;
+  id: string; symbol: string; name?: string; decimals: number; tokenProgram?: string; isVerified?: boolean; tags?: string[]; organicScore?: number; organicScoreLabel?: string; holderCount?: number;
+  stats1h?: { numOrganicBuyers?: number; numBuys?: number; numSells?: number };
   audit?: { mintAuthorityDisabled?: boolean; freezeAuthorityDisabled?: boolean; topHoldersPercentage?: number; isSus?: boolean; devBalancePercentage?: number; devMints?: number };
   rug?: RugReport;           // second avis RugCheck (gratuit), ajouté par l'agent nouveaux tokens
   firstPool?: { id?: string; createdAt?: string }; liquidity?: number; stats24h?: { buyVolume?: number; sellVolume?: number };
@@ -142,11 +143,21 @@ export const FRESH = {
   minChange1h: 5, maxChange1h: 60,      // élan, mais pas une fusée déjà partie
   // gestion d'une position : toute petite mise, sortie rapide
   stakePct: 0.05, minStakeUsd: 2, maxStakeUsd: 5, maxShareOfEquity: 0.2, stopPct: 0.2, targetPct: 0.4, maxHoldMs: 4 * 3_600_000, maxPerDay: 3,
+  // 29/11 : à l'objectif, la moitié est vendue et le reste court : stop à −25 % du plus haut, jamais sous +20 %, 12 h au plus
+  runnerTrail: 0.25, runnerLockPct: 0.2, runnerMaxMs: 12 * 3_600_000,
+  // 29/11 : filtres contre le faux volume et les copies (recherche : ~50 % de faux échanges sur les tokens très actifs,
+  // ~36 % des tokens Pump.fun copient le nom d'un token plus ancien)
+  minOrganicScore: 30,                  // note d'activité organique Jupiter (0-100) : « basse » refusée
+  minOrganicBuyers1h: 20,               // acheteurs organiques sur 1 h (Jupiter), quand l'information existe
+  maxVolToLiq: 20,                      // volume 1 h ≤ 20 × la liquidité (au-delà : frénésie ou faux volume)
+  minHolders: 300,                      // détenteurs (Jupiter)
+  // 29/11 : auto-évaluation : après `reviewTrades` achats, si le bilan est négatif, l'agent repasse en observation
+  reviewTrades: 10,
 };
 export interface Fresh { program?: "2022"; mint: string; symbol: string; decimals: number; pool: string; liquidity: number; volume1h: number; change1h: number; buys1h: number; sells1h: number; ageMin: number; topHolders?: number }
 
 /** Seuils assouplis du mode « extra souple » (les contrôles anti-arnaque restent les mêmes). */
-export const FRESH_SOFT = { minLiquidity: 25_000, minVolume1h: 10_000, minSells1h: 10, maxTopHolders: 40, minChange1h: 0, maxChange1h: 100 };
+export const FRESH_SOFT = { minVolume1h: 10_000, minSells1h: 10, maxTopHolders: 40, minChange1h: 0, maxChange1h: 100 }; // 29/11 : la liquidité minimale (50 k$) n'est plus assouplie
 /** Noms de marques et de grands tokens : un « nouveau » token qui les porte est presque toujours une imitation. */
 const FAMOUS = new Set(["metamask", "phantom", "solflare", "binance", "bnb", "coinbase", "kraken", "okx", "bybit", "jupiter", "jup", "raydium", "orca", "solana", "sol", "wsol",
   "bitcoin", "btc", "wbtc", "ethereum", "eth", "weth", "usdc", "usdt", "tether", "pyusd", "usd", "xrp", "ripple", "doge", "dogecoin", "bonk", "wif", "pump", "pumpfun",
@@ -210,11 +221,32 @@ export function freshRefusal(f: Fresh, j: JupToken | undefined, soft = false): s
   if (f.sells1h < F.minSells1h) return "presque aucune vente réussie (risque de piège à acheteurs)";
   if (f.change1h < F.minChange1h || f.change1h > F.maxChange1h) return `variation 1 h ${Math.round(f.change1h)} % hors de la zone ${F.minChange1h}-${F.maxChange1h} %`;
   if (!soft && f.buys1h <= f.sells1h) return "plus de vendeurs que d'acheteurs";
+  // 29/11 : faux volume, copies, trop peu de détenteurs
+  if (f.liquidity > 0 && f.volume1h / f.liquidity > FRESH.maxVolToLiq) return `volume ${Math.round(f.volume1h / f.liquidity)} × la liquidité (frénésie ou faux volume)`;
+  if (j.organicScore == null || j.organicScore < FRESH.minOrganicScore || j.organicScoreLabel === "low") return `activité organique trop faible (${j.organicScore == null ? "?" : Math.round(j.organicScore)}/100)`;
+  if (j.stats1h?.numOrganicBuyers != null && j.stats1h.numOrganicBuyers < FRESH.minOrganicBuyers1h) return `trop peu d'acheteurs organiques (${j.stats1h.numOrganicBuyers} en 1 h)`;
+  if (j.holderCount == null || j.holderCount < FRESH.minHolders) return `trop peu de détenteurs (${j.holderCount ?? "?"})`;
   // en dernier : le rapport RugCheck (demandé seulement pour les candidats qui passent tout le reste)
   if (!j.rug) return RC_NEEDED;
   if (j.rug.lockedPct == null) return "liquidité verrouillée inconnue";
   if (j.rug.lockedPct < FRESH.minLockedPct) return `liquidité retirable (${Math.round(j.rug.lockedPct)} % verrouillée seulement)`;
   return null;
+}
+/**
+ * 29/11 anti-copie : un autre token, plus ancien, porte déjà exactement ce nom ou ce ticker (≈ 36 % des lancements Pump.fun
+ * copient un token existant). Le plus ancien est presque toujours l'original ; la copie vit de la confusion.
+ */
+export function copiedFrom(mint: string, symbol: string, name: string | undefined, createdAt: string | undefined, others: JupToken[]): JupToken | null {
+  const norm = (x: string | undefined) => (x ?? "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const sym = norm(symbol), nm = norm(name), mine = Date.parse(createdAt ?? "") || Infinity;
+  if (!sym) return null;
+  return others.find((o) => o.id !== mint && (norm(o.symbol) === sym || (nm.length >= 3 && norm(o.name) === nm)) && (Date.parse(o.firstPool?.createdAt ?? "") || Infinity) < mine) ?? null;
+}
+export async function copycatCheck(mint: string, j: JupToken): Promise<string | null> {
+  const r = await fetchRetry(`${jupBase()}/tokens/v2/search?query=${encodeURIComponent(j.symbol)}`, { headers: jupHeaders() });
+  if (!r.ok) return "contrôle anti-copie indisponible";
+  const o = copiedFrom(mint, j.symbol, j.name, j.firstPool?.createdAt, (await r.json()) as JupToken[]);
+  return o ? `copie d'un token plus ancien (${o.symbol})` : null;
 }
 /** Raisons qui déclenchent la demande de rapport RugCheck (le reste du filtre est déjà passé). */
 export const RC_NEEDED = "vérification RugCheck manquante";
@@ -238,7 +270,7 @@ export async function freshCandidates(exclude: Set<string>, soft = false): Promi
       ageMin: (Date.now() - Date.parse(p.attributes.pool_created_at)) / 60_000 });
   }
   const F = soft ? FRESH_SOFT : FRESH;
-  const pre = list.filter((f) => f.ageMin >= FRESH.minAgeMin && f.ageMin <= FRESH.maxAgeH * 60 && f.liquidity >= F.minLiquidity && f.sells1h >= F.minSells1h).slice(0, 40);
+  const pre = list.filter((f) => f.ageMin >= FRESH.minAgeMin && f.ageMin <= FRESH.maxAgeH * 60 && f.liquidity >= FRESH.minLiquidity && f.sells1h >= F.minSells1h).slice(0, 40);
   const info = pre.length ? await jupTokens(pre.map((f) => f.mint)) : new Map<string, JupToken>();
   for (const f of pre) { const j = info.get(f.mint); if (j) { f.symbol = j.symbol; f.decimals = j.decimals; f.topHolders = j.audit?.topHoldersPercentage; if (j.tokenProgram === TOKEN_2022) f.program = "2022"; } }
   // Second avis RugCheck (gratuit, sans clé) pour les candidats qui passent tout le reste : part réelle du créateur et alertes « danger ».
@@ -306,3 +338,16 @@ export async function arbScan(tokens: { symbol: string; mint: string; decimals: 
   }
   return out;
 }
+
+// ---------------------------------------------------------------------------------------------------
+// 29/11 : bilan de l'agent nouveaux tokens (positions fermées, moitiés vendues comptées avec leur fermeture)
+// ---------------------------------------------------------------------------------------------------
+export interface FreshRecord { n: number; wins: number; losses: number; pnl: number; last: { symbol: string; pnl: number; at: string }[] }
+export function freshRecord(closes: { symbol?: string | null; pnl_usd?: number | null; created_at: string }[]): FreshRecord {
+  const xs = closes.filter((t) => typeof t.pnl_usd === "number");
+  return { n: xs.length, wins: xs.filter((t) => t.pnl_usd! > 0).length, losses: xs.filter((t) => t.pnl_usd! < 0).length,
+    pnl: Math.round(xs.reduce((a, t) => a + t.pnl_usd!, 0) * 1e4) / 1e4,
+    last: xs.slice(-8).reverse().map((t) => ({ symbol: t.symbol ?? "?", pnl: t.pnl_usd!, at: t.created_at })) };
+}
+/** Après FRESH.reviewTrades positions fermées depuis le dernier réarmement, un bilan négatif renvoie l'agent en observation. */
+export const freshShouldStop = (r: FreshRecord) => r.n >= FRESH.reviewTrades && r.pnl < 0;

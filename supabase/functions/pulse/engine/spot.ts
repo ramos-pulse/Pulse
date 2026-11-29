@@ -275,9 +275,27 @@ export async function runTick(admin: Admin): Promise<string> {
         const liq = (await tokenLiquidity([p.key]).catch(() => ({} as Record<string, number>)))[p.key];
         if (liq != null && liq < p.liqAtEntry * (isFresh ? FRESH.liqCollapse : LIQUIDITY.collapse)) liqOut = "liquidite_effondree";
       }
+      // 29/11 nouveaux tokens : objectif atteint → la moitié est vendue (si assez gros), le reste court avec un stop suiveur
+      // (−25 % du plus haut, jamais sous +20 % de l'entrée) ; sinon rien n'est vendu mais le stop verrouille +20 %
+      if (isFresh && !p.runner && p.target != null && livePrice >= p.target) {
+        p.runner = true; p.runnerSince = now; p.best = livePrice; p.target = undefined;
+        p.stop = Math.max(stop, entry * (1 + FRESH.runnerLockPct), livePrice * (1 - FRESH.runnerTrail));
+        const half = amount / 2n, halfUsd = (b.ui[p.key] ?? 0) * livePrice * 0.5;
+        if (half > 0n && halfUsd >= RISK.minOrderUsd) {
+          const { sig, expectedUsd } = await sell(p.key, half, address, keyPair, protectNow(mem, now));
+          mem.pending = { kind: "partial", sig, at: now, mint: p.key, usdcBefore: b.usdc, rawBefore: amount.toString(), reason: "prise_partielle", expectedUsd };
+          const r = (await waitForTx(sig)) === "pending" ? "pending" : await settle(admin, bot, mem, cfg, address, value);
+          await save(admin, mem, { ...patch, ...mirror(positions), last_value_usd: value, last_message: r === "pending" ? `${p.symbol} : objectif atteint, la moitié est vendue, le reste continue…` : r });
+          return "partial";
+        }
+        message = `${p.symbol} : objectif +${FRESH.targetPct * 100} % atteint : la position continue avec un stop qui garde au moins +${FRESH.runnerLockPct * 100} % (mise trop petite pour vendre la moitié)`;
+      } else if (isFresh && p.runner) {
+        p.best = Math.max(p.best ?? livePrice, livePrice);
+        p.stop = Math.max(p.stop ?? 0, entry * (1 + FRESH.runnerLockPct), p.best * (1 - FRESH.runnerTrail));
+      }
       const manual = admin.closeRequests?.has(p.key) ? "fermeture_manuelle" : null; // 29/11 : bouton « Fermer ce trade »
       const exit = manual ?? liqOut ?? (isFresh
-        ? (livePrice <= stop ? "stop_loss" : p.target != null && livePrice >= p.target ? "objectif" : now - (p.openedAt ?? now) >= FRESH.maxHoldMs ? "nouveau_temps" : null)
+        ? (livePrice <= (p.stop ?? stop) ? (p.runner ? "nouveau_suiveur" : "stop_loss") : now - (p.openedAt ?? now) >= (p.runner ? FRESH.runnerMaxMs : FRESH.maxHoldMs) ? "nouveau_temps" : null) // 29/11 : l'objectif ne vend plus tout (voir plus bas)
         : isRsi
         ? (livePrice <= stop ? "stop_loss" : rsiExit ? "rsi_exit" : null)
         : fixed
@@ -497,7 +515,7 @@ async function freshEntry(admin: Admin, bot: BotRow, mem: Memory, cfg: SpotConfi
   mem.pending = { kind: "buy", sig, at: now, mint: pick.mint, usdcBefore: b.usdc, expectedPrice: fillPrice, draft: {
     key: pick.mint, symbol: pick.symbol, side: "long", stop: fillPrice * (1 - FRESH.stopPct), target: fillPrice * (1 + FRESH.targetPct), best: fillPrice, initialRisk: fillPrice * FRESH.stopPct,
     openedAt: now, strategy: "nouveau", posInterval: "15m", source: "agent nouveaux tokens", ...(liqAtEntry ? { liqAtEntry, liqCheckedAt: now } : {}),
-    why: `token lancé récemment, garde-fous anti-arnaque passés (émission et gel désactivés, liquidité, vraies ventes, pas de concentration) · mise ${stake.toFixed(2)} $, stop −${FRESH.stopPct * 100} %, objectif +${FRESH.targetPct * 100} %, 4 h maximum`,
+    why: `token lancé récemment, garde-fous anti-arnaque passés (émission et gel désactivés, liquidité, vraies ventes, pas de concentration) · mise ${stake.toFixed(2)} $, stop −${FRESH.stopPct * 100} %, à +${FRESH.targetPct * 100} % la moitié vendue et le reste suit un stop, 4 h maximum (12 h pour le reste)`,
   } };
   const r = (await waitForTx(sig)) === "pending" ? "pending" : await settle(admin, bot, mem, cfg, address, value);
   return r === "pending" ? `Achat du nouveau token ${pick.symbol} envoyé (${stake.toFixed(2)} $)…` : r;
@@ -548,7 +566,7 @@ async function settle(admin: Admin, bot: BotRow, mem: Memory, cfg: SpotConfig, a
     mem.vault = addToVault(mem.vault, pnl, cfg.vaultPct);
     if (pos) { pos.costUsd = (pos.costUsd ?? cost) - cost; pos.partialDone = true; pos.partialPnl = (pos.partialPnl ?? 0) + pnl; pos.partialCost = (pos.partialCost ?? 0) + cost; if (pos.entry) pos.stop = Math.max(pos.stop ?? 0, pos.entry); }
     admin.addTrade("spot", { side: "sell", symbol: sym, mint, amount_usd: proceeds, price: pos?.live?.price ?? 0, pnl_usd: pnl, reason: "prise de bénéfices partielle", signature: p.sig, source: pos?.source,
-      detail: { pourquoi: `le prix a atteint +${String(PARTIAL.atR).replace(".", ",")} fois le risque initial : la moitié est vendue, le stop du reste remonte au prix d'entrée`, entree: pos?.entry, duree_h: pos?.openedAt ? Math.round((Date.now() - pos.openedAt) / 360_000) / 10 : null, coffre: mem.vault } });
+      detail: { pourquoi: pos?.strategy === "nouveau" ? `nouveau token : objectif +${FRESH.targetPct * 100} % atteint, la moitié est vendue, le reste suit un stop à −${FRESH.runnerTrail * 100} % du plus haut (au moins +${FRESH.runnerLockPct * 100} %)` : `le prix a atteint +${String(PARTIAL.atR).replace(".", ",")} fois le risque initial : la moitié est vendue, le stop du reste remonte au prix d'entrée`, entree: pos?.entry, duree_h: pos?.openedAt ? Math.round((Date.now() - pos.openedAt) / 360_000) / 10 : null, coffre: mem.vault } });
     return `Prise de bénéfices partielle ${sym} : ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} $ sécurisés, le reste ne peut plus perdre (stop au prix d'entrée).`;
   }
 
@@ -623,7 +641,7 @@ function label(reason?: string) {
   return reason === "rsi_exit" ? "RSI repassé au-dessus du seuil de sortie" : reason === "trailing_stop" ? "stop suiveur, gain protégé" : reason === "stop_loss" ? "stop loss"
     : reason === "time_stop" ? "position sans élan" : reason === "prise_partielle" ? "prise de bénéfices partielle"
     : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "objectif" ? "objectif atteint" : reason === "orb_temps" ? "ORB : objectif non atteint à temps" : reason === "vwap_atteint" ? "retour au prix moyen du jour (VWAP) atteint"
-    : reason === "nouveau_temps" ? "nouveau token : délai de 4 h écoulé" : reason === "vwap_temps" ? "VWAP : fin de journée sans retour" : reason === "liquidite_effondree" ? "sortie d'urgence : la liquidité du token s'est effondrée"
+    : reason === "nouveau_temps" ? "nouveau token : délai écoulé" : reason === "nouveau_suiveur" ? "nouveau token : stop suiveur touché, gain gardé" : reason === "vwap_temps" ? "VWAP : fin de journée sans retour" : reason === "liquidite_effondree" ? "sortie d'urgence : la liquidité du token s'est effondrée"
     : reason === "prise_totale" ? "prise de bénéfices (position trop petite pour être coupée en deux)" : reason ?? "sortie";
 }
 export type { TradeRow };

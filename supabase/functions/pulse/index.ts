@@ -14,7 +14,7 @@ import { currentValue, getWalletAddress, liquidate, runTick } from "./engine/spo
 import { SOL_MINT, USDC_MINT, tradable, formOf, AGGR_LEVELS, AGGRESSIVE, BREAKER_STEPS, dayKey, effectiveAggr, LEVERAGES, marketFilter, type Candle, migratePositions, NERVE_LEVELS, PARTIAL, VAULT_STEPS, backtest, backtestRsi, loadConfig, loadMemory, loadPerpsConfig, PERPS_ASSETS, PERPS_RULES, PRESETS, RISK, RULES, sanitizeRsi, sanitizeTrend, STRATEGY, TOKENS, researchSide, EXTRA_SOFT, allTokens, setExtraTokens, perpsMarkets, setPerpsMarkets, PERPS_PLANS_MAX, type PerpsMarket, type TokenInfo, type Memory, type Interval, type Params, type PerpsPlan, type RsiParams, type SpotPlan } from "./engine/strategy.ts";
 import { candidateKey, describe, evaluate, mutate, randomCandidate, seeded, simulate, tempo, type Candidate, type Market, pickMarket, recordCycle, familyWeights, mathShare, emptyStats, marketKey, type ResearchStats, FAMILIES, type Family, recordIdeas, ideaChance, MATH_GRID } from "./engine/research.ts";
 import { DbStore, notify, pushHook, type BotKind, type BotState } from "./store.ts";
-import { freshAffordable, jupTokens, arbScan, bestPools, FRESH, freshCandidates, freshRefusal, impersonates, rankSelection, SELECT, selectionCandidates } from "./engine/agents.ts";
+import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffordable, jupTokens, arbScan, bestPools, FRESH, freshCandidates, freshRefusal, impersonates, rankSelection, SELECT, selectionCandidates } from "./engine/agents.ts";
 import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webpush.ts";
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
@@ -1014,6 +1014,30 @@ function freshPaperStats(rows: { kind: string; data?: Record<string, unknown> | 
   return { retained: tracked.length, h1: stat("r1h"), h4: stat("r4h") };
 }
 
+/** 29/11 : bilan des achats de l'agent nouveaux tokens depuis son dernier réarmement (app_kv « fresh_review »). */
+async function readFreshRecord(): Promise<{ record: FreshRecord; since: string | null }> {
+  const { data: kv } = await db.from("app_kv").select("value").eq("key", "fresh_review").limit(1);
+  const since = ((kv?.[0] as { value?: { since?: string } } | undefined)?.value?.since) ?? null;
+  let q = db.from("trades").select("bot, source, symbol, reason, pnl_usd, created_at").eq("bot", "spot").eq("source", "agent nouveaux tokens").order("created_at", { ascending: true }).limit(500);
+  if (since) q = q.gt("created_at", since);
+  const { data } = await q;
+  return { record: freshRecord(mergePartials((data ?? []) as TradeRow[])), since };
+}
+const rearmFresh = () => db.from("app_kv").upsert({ key: "fresh_review", value: { since: new Date().toISOString() }, updated_at: new Date().toISOString() }, { onConflict: "key" });
+/** Auto-évaluation : bilan négatif après 10 positions → achats coupés (observation), Ramos prévenu. */
+async function reviewFresh(): Promise<string | null> {
+  const bots = await readBots(), sc = loadConfig(bots.spot.config);
+  if (!sc.newTokens) return null;
+  const { record } = await readFreshRecord();
+  if (!freshShouldStop(record)) return null;
+  await setBot("spot", { config: { ...sc, newTokens: false } });
+  await rearmFresh();
+  const text = `Agent nouveaux tokens repassé en observation : ${record.n} positions, ${record.wins} gagnante(s), ${record.losses} perdante(s), bilan ${record.pnl.toFixed(2)} $. Tu peux le réactiver dans les réglages (nouveau compteur à zéro).`;
+  await db.from("agent_log").insert({ agent: "nouveaux", wallet: "spot", action: "bilan", detail: text, usd: record.pnl });
+  await notify(text);
+  return text;
+}
+
 async function runFreshScout(): Promise<string> {
   const { data: cur } = await db.from("token_universe").select("mint, kind, active, added_at, symbol, data").limit(1000);
   const fresh0 = ((cur ?? []) as { mint: string; kind: string; data?: Record<string, unknown> | null }[]).filter((r) => r.kind === "nouveau");
@@ -1026,12 +1050,14 @@ async function runFreshScout(): Promise<string> {
   // un token déjà retenu qui imite une marque est retiré (filtre ajouté après coup)
   for (const r of ((cur ?? []) as (UniverseRow & { symbol?: string })[]).filter((x) => x.kind === "nouveau" && x.active && impersonates(x.symbol ?? "")))
     await db.from("token_universe").update({ active: false, removed_at: new Date().toISOString(), why: "imite le nom d'une marque ou d'un grand token" }).eq("mint", r.mint);
+  const review = await reviewFresh().catch(() => null); // 29/11 : auto-évaluation
   const soft = loadConfig((await readBots()).spot.config).extraSoft;
   const { list, info } = await freshCandidates(known, soft);
   const ok = [], refusals: Record<string, number> = {};
   for (const f of list) {
     let why = freshRefusal(f, info.get(f.mint), soft);
     if (!why && f.program === "2022") why = await token2022Danger(f.mint).catch(() => "contrôle Token-2022 indisponible"); // frais cachés, transferts bloquables…
+    if (!why) why = await copycatCheck(f.mint, info.get(f.mint)!).catch(() => "contrôle anti-copie indisponible"); // 29/11 : copie d'un token plus ancien
     if (why) { const k = why.split(" (")[0]!.split(" :")[0]!; refusals[k] = (refusals[k] ?? 0) + 1; continue; }
     if (!f.decimals) continue;
     ok.push(f);
@@ -1051,7 +1077,7 @@ async function runFreshScout(): Promise<string> {
   const sc = spotBot ? loadConfig(spotBot.config) : null;
   const eq = spotBot ? tradable(Number(spotBot.last_value_usd ?? 0), Infinity, loadMemory(spotBot.price_history).vault).equity : 0;
   const blocked = sc?.newTokens && spotBot && !freshAffordable(eq) ? ` · achat impossible : capital du bot 1 trop petit (${eq.toFixed(2)} $, il faut au moins 10 $)` : "";
-  const text = `${list.length} lancement(s) examiné(s), ${ok.length} retenu(s)${ok.length ? ` : ${ok.map((f) => f.symbol).join(", ")}` : ""}${top ? ` · refus : ${top}` : ""}${blocked}`;
+  const text = `${list.length} lancement(s) examiné(s), ${ok.length} retenu(s)${ok.length ? ` : ${ok.map((f) => f.symbol).join(", ")}` : ""}${top ? ` · refus : ${top}` : ""}${blocked}${review ? " · AUTO-ÉVALUATION : achats coupés" : ""}`;
   if (list.length) await db.from("agent_log").insert({ agent: "nouveaux", wallet: "spot", action: "scan", detail: text, usd: ok.length });
   await db.from("agent_log").delete().eq("agent", "nouveaux").lt("created_at", new Date(Date.now() - 3 * 86_400_000).toISOString());
   return text;
@@ -1303,7 +1329,7 @@ async function lot2Board() {
   return {
     selector: { tokens: U.filter((r) => r.kind === "selection" && r.active), removed: U.filter((r) => r.kind === "selection" && !r.active).slice(0, 10), last: L.find((x) => x.agent === "selecteur") ?? null, rules: SELECT },
     fresh: { on: loadConfig(bots.spot.config).newTokens, tokens: U.filter((r) => r.kind === "nouveau" && r.active), last: L.filter((x) => x.agent === "nouveaux").slice(0, 5), rules: FRESH,
-      paper: freshPaperStats(U as { kind: string; data?: Record<string, unknown> | null }[]) },
+      paper: freshPaperStats(U as { kind: string; data?: Record<string, unknown> | null }[]), record: await readFreshRecord().catch(() => null) },
     arb: { measures: A.length, positives: pos.length, best: [...A].sort((a, b) => b.net_pct - a.net_pct).slice(0, 5), since: A.at(-1)?.created_at ?? null },
     watchdog: { last: L.filter((x) => x.agent === "garde").slice(0, 5) },
     push: { subscribers: subs ?? 0 },
@@ -1565,6 +1591,7 @@ Deno.serve(async (req) => {
       const b = (await req.json().catch(() => ({}))) as { on?: boolean };
       const sc = loadConfig((await readBots()).spot.config);
       await setBot("spot", { config: { ...sc, newTokens: b.on === true } });
+      if (b.on === true && !sc.newTokens) await rearmFresh(); // 29/11 : réactivé → nouveau compteur pour l'auto-évaluation
       await notify(`Agent nouveaux tokens : ${b.on === true ? "ACTIVÉ (toute petite mise, garde-fous stricts)" : "désactivé"}`);
       return json({ ok: true, on: b.on === true });
     }

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { dexSpread, freshRefusal, freshStake, rankSelection, selectionRefusal, type JupToken, freshAffordable, impersonates, parseRugcheck, RC_NEEDED } from "../supabase/functions/pulse/engine/agents.ts";
 
 const TP = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
-const safe = (x: Partial<JupToken> = {}): JupToken => ({ id: "M", symbol: "OK", decimals: 6, tokenProgram: TP, isVerified: true, audit: { mintAuthorityDisabled: true, freezeAuthorityDisabled: true, topHoldersPercentage: 10, devBalancePercentage: 2 }, rug: { devPct: 2, rugged: false, dangers: [], score: 1, lockedPct: 100 }, ...x });
+const safe = (x: Partial<JupToken> = {}): JupToken => ({ id: "M", symbol: "OK", decimals: 6, tokenProgram: TP, isVerified: true, audit: { mintAuthorityDisabled: true, freezeAuthorityDisabled: true, topHoldersPercentage: 10, devBalancePercentage: 2 }, rug: { devPct: 2, rugged: false, dangers: [], score: 1, lockedPct: 100 }, organicScore: 70, organicScoreLabel: "medium", holderCount: 1500, ...x });
 const cand = { mint: "M", symbol: "OK", decimals: 6, pool: "P", liquidity: 2e6, volume24h: 3e6, ageDays: 90 };
 
 test("sélectionneur : filtres stricts (liquidité, volume, vérifié, âge, émission et gel désactivés)", () => {
@@ -46,9 +46,10 @@ test("arbitrage éclaireur : écart entre DEX, frais déduits", () => {
 });
 
 test("mode extra souple : nouveaux tokens moins exigeants, mais les contrôles anti-arnaque restent", () => {
-  const f = { mint: "N", symbol: "NEW", decimals: 6, pool: "P", liquidity: 3e4, volume1h: 1.2e4, change1h: 80, buys1h: 50, sells1h: 60, ageMin: 120 };
+  const f = { mint: "N", symbol: "NEW", decimals: 6, pool: "P", liquidity: 6e4, volume1h: 1.2e4, change1h: 80, buys1h: 50, sells1h: 60, ageMin: 120 };
   assert.ok(freshRefusal(f, safe()) !== null, "refusé en mode normal");
   assert.equal(freshRefusal(f, safe(), true), null, "accepté en extra souple");
+  assert.match(freshRefusal({ ...f, liquidity: 3e4 }, safe(), true)!, /liquidité/, "29/11 : la liquidité minimale n'est plus assouplie");
   assert.match(freshRefusal(f, safe({ audit: { mintAuthorityDisabled: true, freezeAuthorityDisabled: false, topHoldersPercentage: 5 } }), true)!, /gel/);
   assert.match(freshRefusal({ ...f, sells1h: 4 }, safe(), true)!, /vente/);
 });
@@ -108,4 +109,33 @@ test("nouveaux tokens : liquidité verrouillée exigée (≥ 70 %), rapport RugC
   // vrai rapport du 28/11 : pool pump.fun brûlé (83 k$) + pools Meteora DLMM non verrouillés (63 k$) sur 150 k$ → 55,4 %
   const r = parseRugcheck({ token: { supply: 1e9 }, creatorBalance: 0, totalMarketLiquidity: 150148.14, markets: [{ lp: { lpLockedUSD: 83178.48 } }, { lp: { lpLockedUSD: 0 } }, { lp: { lpLockedUSD: 0 } }] })!;
   assert.equal(r.lockedPct, 55.4);
+});
+
+test("29/11 nouveaux tokens : faux volume, activité organique, détenteurs", () => {
+  const f = { mint: "M", symbol: "OK", decimals: 6, pool: "P", liquidity: 80_000, volume1h: 30_000, change1h: 20, buys1h: 60, sells1h: 40, ageMin: 120 };
+  assert.match(freshRefusal({ ...f, liquidity: 60_000, volume1h: 4_400_000 }, safe())!, /× la liquidité/); // 凌龙 : 170 × la liquidité (avec 50 k$ de liquidité minimale)
+  assert.match(freshRefusal(f, safe({ organicScore: 12, organicScoreLabel: "low" }))!, /organique/);
+  assert.match(freshRefusal(f, safe({ organicScore: undefined }))!, /organique/);
+  assert.match(freshRefusal(f, safe({ stats1h: { numOrganicBuyers: 5 } }))!, /acheteurs organiques/);
+  assert.match(freshRefusal(f, safe({ holderCount: 120 }))!, /détenteurs/);
+  assert.equal(freshRefusal(f, safe({ stats1h: { numOrganicBuyers: 80 } })), null);
+});
+test("29/11 anti-copie : un token plus ancien porte déjà ce nom", async () => {
+  const { copiedFrom } = await import("../supabase/functions/pulse/engine/agents.ts");
+  const old = { id: "OLD", symbol: "MOONDOGE", name: "Moon Doge", decimals: 6, firstPool: { createdAt: "2026-10-01T00:00:00Z" } } as JupToken;
+  const newer = { id: "NEW2", symbol: "MoonDoge", decimals: 6, firstPool: { createdAt: "2026-11-29T12:00:00Z" } } as JupToken;
+  assert.equal(copiedFrom("M", "MoonDoge", "Moon Doge", "2026-11-29T10:00:00Z", [old])?.id, "OLD");
+  assert.equal(copiedFrom("M", "MoonDoge", "Moon Doge", "2026-11-29T10:00:00Z", [newer]), null, "un homonyme PLUS RÉCENT n'en fait pas une copie");
+  assert.equal(copiedFrom("M", "凌龙", undefined, "2026-11-29T10:00:00Z", [{ ...old, symbol: "凌龙" }])?.id, "OLD", "noms non latins comparés aussi");
+  assert.equal(copiedFrom("M", "ABC", undefined, "2026-11-29T10:00:00Z", [{ ...old, id: "M", symbol: "ABC" }]), null, "lui-même ignoré");
+});
+test("29/11 auto-évaluation de l'agent nouveaux tokens", async () => {
+  const { freshRecord, freshShouldStop } = await import("../supabase/functions/pulse/engine/agents.ts");
+  const t = (pnl: number, i: number) => ({ symbol: "T" + i, pnl_usd: pnl, created_at: `2026-11-${String(10 + i).padStart(2, "0")}T00:00:00Z` });
+  const r9 = freshRecord(Array.from({ length: 9 }, (_, i) => t(-0.3, i)));
+  assert.equal(freshShouldStop(r9), false, "pas avant 10 positions");
+  const r10 = freshRecord([...Array.from({ length: 9 }, (_, i) => t(-0.3, i)), t(1, 9)]);
+  assert.equal(r10.n, 10); assert.equal(r10.wins, 1); assert.equal(freshShouldStop(r10), true);
+  assert.equal(freshShouldStop(freshRecord([...Array.from({ length: 9 }, (_, i) => t(-0.3, i)), t(3, 9)])), false, "bilan positif : il continue");
+  assert.equal(r10.last[0]!.symbol, "T9");
 });
