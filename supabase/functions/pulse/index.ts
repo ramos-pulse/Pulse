@@ -129,6 +129,10 @@ async function tickBot(kind: BotKind): Promise<string> {
     return out;
   } catch (e) {
     store.update(kind, { last_tick_at: new Date().toISOString(), last_message: `Erreur inattendue : ${(e as Error).message}`.slice(0, 280) + " — je réessaie." });
+    // 29/11 : l'erreur est gardée (journal des agents + journaux Supabase) au lieu d'être effacée au passage suivant
+    const err = e as Error;
+    console.error(`[pulse] passage ${kind} en erreur : ${err.message}\n${(err.stack ?? "").slice(0, 1500)}`);
+    await db.from("agent_log").insert({ agent: "erreur", wallet: kind, action: "passage", detail: `${err.message}`.slice(0, 300) + ((err.stack ?? "").split("\n")[1] ? ` · ${(err.stack ?? "").split("\n")[1]!.trim().slice(0, 190)}` : "") }).then(() => null, () => null);
     return "error";
   } finally {
     await store.release();
