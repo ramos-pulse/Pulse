@@ -300,7 +300,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
         message = `${p.key} : gain de +${String(PARTIAL.atR).replace(".", ",")} fois le risque atteint, stop remonté au prix d'entrée.`;
       }
       // 29/11 : stratégie réglée « half » (validée par le chercheur) : la moitié vendue à 2 R, le reste continue avec le stop suiveur
-      if (cfg.partialTp && !isRangePos && !p.halfDone && (p.posParams as { half?: number } | undefined)?.half && r >= HALF.atR) {
+      if (cfg.partialTp && cfg.half && !isRangePos && !p.halfDone && (p.posParams as { half?: number } | undefined)?.half && r >= HALF.atR) {
         p.halfDone = true;
         const halfSz = o.size * HALF.fraction;
         if (halfSz * price >= HL_RULES.minNotionalUsd) {

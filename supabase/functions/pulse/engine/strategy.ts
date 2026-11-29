@@ -445,7 +445,7 @@ export function perpsSizing(equity: number, usdc: number, entry: number, stop: n
 export type PerpsMode = "normal" | "agressif";
 export interface PerpsConfig { mode: PerpsMode; aggr: number; maxLev: number; pilotAggressive: boolean; bias: number; trend: Params | null; source?: string; autopilot: boolean;
   plans: PerpsPlan[]; plan: PerpsPlan | null; // plans : une stratégie par marché (SOL, ETH, BTC) ; plan = la première (compatibilité)
-  maxPositions: number; vaultPct: number; partialTp: boolean; extraSoft: boolean; dailyStop: boolean; carousel: boolean } // bias : -100 = shorts seulement, 0 = équilibré, +100 = longs seulement
+  maxPositions: number; vaultPct: number; partialTp: boolean; extraSoft: boolean; dailyStop: boolean; carousel: boolean; half: boolean } // bias : -100 = shorts seulement, 0 = équilibré, +100 = longs seulement
 
 /** Mode agressif : risque doublé (plafond 3 %), levier jusqu'à x5, perte max 8 %/jour, trade même sans réglage validé. */
 export const AGGRESSIVE = { riskMult: 2, maxRisk: 0.03, maxLeverage: 5, dailyLoss: 0.08 };
@@ -484,7 +484,7 @@ export function loadPerpsConfig(raw: unknown): PerpsConfig {
   return { mode: aggr >= AGGR_AGGRESSIVE ? "agressif" : "normal", aggr, maxLev, pilotAggressive: o.pilotAggressive === true,
     bias: Number.isFinite(bias) ? Math.round(Math.min(100, Math.max(-100, bias))) : 0,
     trend: sanitizeTrend(o.trend), ...(typeof o.source === "string" ? { source: o.source.slice(0, 120) } : {}),
-    autopilot: o.autopilot === true, extraSoft: o.extraSoft === true, dailyStop: o.dailyStop === true, carousel: o.carousel !== false, ...plansOf(o), ...protections(o) };
+    autopilot: o.autopilot === true, extraSoft: o.extraSoft === true, dailyStop: o.dailyStop === true, carousel: o.carousel !== false, half: o.half !== false, ...plansOf(o), ...protections(o) };
 }
 
 /** Une stratégie par marché, PERPS_PLANS_MAX au maximum. Reprend l'ancien champ `plan` s'il n'y a pas encore de liste. */

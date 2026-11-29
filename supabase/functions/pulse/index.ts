@@ -580,7 +580,9 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   const { data } = A.soft ? await db.from("research").select("*").order("score", { ascending: false }).limit(600)
     : await db.from("research").select("*").neq("verdict", "rejetée").order("score", { ascending: false }).limit(300);
   const rows = (data ?? []) as ResearchRow[];
-  let good = rows.filter((r) => qualifies(r, AK[r.kind])).sort(pilotRank(A0, await liveRegimes()));
+  // 29/11 : option « moitié à 2 R » coupée par Ramos : le bot 2 ne prend plus les stratégies réglées avec (elle tradent comme testées, ou pas du tout)
+  const noHalf = (r: ResearchRow) => !(r.kind === "perps" && !perpsCfg.half && (r.params as { half?: number } | null)?.half);
+  let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r)).sort(pilotRank(A0, await liveRegimes()));
   if (A.soft) { // extra souple : si un bot n'a rien, il prend quand même la meilleure stratégie positive sur la période jamais vue
     for (const kind of ["spot", "perps"] as const) {
       if (!AK[kind].soft || good.some((r) => r.kind === kind)) continue;
@@ -1536,6 +1538,13 @@ Deno.serve(async (req) => {
       await updateCloseRequests((r) => { r[kind][key] = new Date().toISOString(); });
       await notify(`Fermeture demandée : ${pos.symbol ?? key} (${kind === "spot" ? "bot 1" : "bot 2"}), au prochain passage du bot`);
       return json({ ok: true });
+    }
+    if (req.method === "POST" && route === "/api/perps/half") {
+      const b = (await req.json().catch(() => ({}))) as { on?: boolean };
+      const bots = await readBots(), on = b.on === true;
+      await setBot("perps", { config: { ...loadPerpsConfig(bots.perps.config), half: on } });
+      await notify(on ? "Bot 2 : « moitié vendue à 2 R » activée" : "Bot 2 : « moitié vendue à 2 R » coupée (positions ouvertes : plus de demi-vente ; stratégies réglées avec : plus choisies)");
+      return json({ ok: true, on });
     }
     if (req.method === "POST" && route === "/api/carousel") {
       const b = (await req.json().catch(() => ({}))) as { on?: boolean };
