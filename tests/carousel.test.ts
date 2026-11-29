@@ -134,3 +134,13 @@ test("suivi : après 3 jours, il reste en essai si les trades sur prix nouveaux 
   const t = stepTrack({ ...newTrack<typeof P>(), params: P, status: "essai", firstValidAt: new Date(145).toISOString() }, res, null, 1, 145 + CAROUSEL.paperDays * D);
   assert.equal(t.status, "essai"); assert.match(t.why, /prolongé/);
 });
+
+import { coolAggr, SAME_SIDE } from "../supabase/functions/pulse/engine/strategy.ts";
+test("29/11 bot 2 : « Agressif » redescend à « Normal » après 3 pertes d'affilée, revient au prochain gain", () => {
+  assert.deepEqual(coolAggr(3, -3), { level: 1, cooled: true });
+  assert.deepEqual(coolAggr(3, -2), { level: 3, cooled: false });
+  assert.deepEqual(coolAggr(3, 1), { level: 3, cooled: false });
+  assert.deepEqual(coolAggr(1, -5), { level: 1, cooled: false }, "déjà Normal : rien ne change");
+  assert.deepEqual(coolAggr(0, -5), { level: 0, cooled: false }, "Calme reste Calme");
+  assert.equal(SAME_SIDE.max, 2);
+});

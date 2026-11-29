@@ -901,6 +901,15 @@ export const PARTIAL = { atR: 1.5, fraction: 0.5 };
 export const HALF = { atR: 2, fraction: 0.5 };
 /** Risque total ouvert (toutes positions d'un bot) : la perte si TOUS les stops sont touchés ne dépasse pas ce plafond. */
 export const TOTAL_RISK = { spot: 0.03, perpsMult: 1.5 };
+/** 29/11 bot 2 : au plus 2 positions dans le même sens (3 shorts ensemble perdent ensemble si le marché se retourne). */
+export const SAME_SIDE = { max: 2 };
+/** 29/11 bot 2 : après 3 pertes d'affilée, « Agressif » (ou plus) redescend à « Normal » jusqu'au prochain gain. */
+export const COOL_DOWN = { losses: 3 };
+/** Niveau d'agressivité réellement appliqué : réglage (et plafond du pilote), ramené à « Normal » après une série de pertes. */
+export function coolAggr(level: number, streak: number | undefined): { level: number; cooled: boolean } {
+  const cooled = level > AGGR_NORMAL && (streak ?? 0) <= -COOL_DOWN.losses;
+  return { level: cooled ? AGGR_NORMAL : level, cooled };
+}
 /** Disjoncteur global : les deux bots s'arrêtent si leur valeur totale baisse de plus de X % (0 = coupé). */
 export const BREAKER_STEPS = [0, 10, 15, 20, 30] as const;
 export const BREAKER_DEFAULT = 15;

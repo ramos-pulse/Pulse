@@ -275,7 +275,7 @@ type ResearchRow = { id: number; created_at: string; market: string; product: st
 
 // ------------------------------------------------------------------ apprentissage croisé : le chercheur apprend des vrais trades des bots
 // 6 trades réels minimum avant de confirmer ou d'abandonner une stratégie (4, c'était trop peu : la chance pouvait trancher)
-const LIVE = { minTrades: 6, failPF: 0.8, confirmPF: 1.2, boost: 1.3, days: 45 };
+const LIVE = { minTrades: 6, failPF: 0.8, confirmPF: 1.2, boost: 1.3, days: 45, earlyTrades: 4, earlyFailPF: 0.3 }; // 29/11 : abandon dès 4 trades si gains/pertes < 0,3 (réel très loin du test)
 /** Score effectif : une stratégie confirmée en réel passe devant, une stratégie qui déçoit en réel est écartée par son verdict. */
 const effScore = (r: ResearchRow) => r.score * (r.live?.confirmed ? LIVE.boost : r.live?.failed ? 0 : 1);
 // le réel prime sur le backtest : confirmées d'abord, puis non testées, déçues en dernier
@@ -298,7 +298,7 @@ async function learnFromBots(): Promise<string[]> {
     const wins = e.pnl.filter((x) => x > 0), gw = wins.reduce((a, x) => a + x, 0), gl = -e.pnl.filter((x) => x <= 0).reduce((a, x) => a + x, 0);
     const pf = gl > 0 ? gw / gl : gw > 0 ? 99 : 0;
     const live: LiveStats = { trades: e.pnl.length, wins: wins.length, pnlUsd: Math.round((gw - gl) * 100) / 100, profitFactor: Math.round(pf * 100) / 100,
-      confirmed: e.pnl.length >= LIVE.minTrades && pf >= LIVE.confirmPF, failed: e.pnl.length >= LIVE.minTrades && pf < LIVE.failPF, lastAt: e.lastAt };
+      confirmed: e.pnl.length >= LIVE.minTrades && pf >= LIVE.confirmPF, failed: (e.pnl.length >= LIVE.minTrades && pf < LIVE.failPF) || (e.pnl.length >= LIVE.earlyTrades && pf < LIVE.earlyFailPF), lastAt: e.lastAt };
     const { data: rows } = await db.from("research").select("*").eq("id", id).limit(1);
     const row = rows?.[0] as ResearchRow | undefined;
     if (!row) continue;
@@ -755,6 +755,28 @@ function parisNow(d = new Date()) {
   const f = Object.fromEntries(new Intl.DateTimeFormat("fr-FR", { timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hour12: false })
     .formatToParts(d).map((x) => [x.type, x.value]));
   return { day: `${f.year}-${f.month}-${f.day}`, hour: Number(f.hour) % 24 };
+}
+/** 29/11 : bilan de la semaine, le dimanche à partir de 20 h (une fois par semaine). */
+async function weeklyReport(force = false): Promise<string> {
+  const { day, hour } = parisNow(), dow = new Date(`${day}T12:00:00Z`).getUTCDay();
+  if (!force && (dow !== 0 || hour < 20)) return "pas encore l'heure";
+  const { data: kv } = await db.from("app_kv").select("value").eq("key", "weekly_report").limit(1);
+  if (!force && ((kv?.[0] as { value?: { day?: string } } | undefined)?.value?.day) === day) return "déjà envoyé";
+  const { data } = await db.from("trades").select("bot, source, symbol, asset, reason, pnl_usd, created_at").gt("created_at", new Date(Date.now() - 7 * 86_400_000).toISOString()).limit(3000);
+  const closes = mergePartials((data ?? []) as TradeRow[]).filter((t) => typeof t.pnl_usd === "number") as (TradeRow & { bot: string })[];
+  const bots = await readBots();
+  const line = (k: "spot" | "perps") => {
+    const xs = closes.filter((t) => t.bot === k), pnl = xs.reduce((a, t) => a + t.pnl_usd!, 0), w = xs.filter((t) => t.pnl_usd! > 0).length;
+    return `${k === "spot" ? "Bot 1" : "Bot 2"} : ${xs.length} trade(s), ${w} gagnant(s), ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} $ · valeur ${Number(bots[k].last_value_usd ?? 0).toFixed(2)} $`;
+  };
+  const by = new Map<string, number>();
+  for (const t of closes) { const k = (t.source ?? "autre").replace(/^chercheur #\d+ · /, ""); by.set(k, (by.get(k) ?? 0) + t.pnl_usd!); }
+  const ranked = [...by].sort((a, b) => b[1] - a[1]);
+  const best = ranked[0], worst = ranked.at(-1);
+  const text = `Bilan de la semaine — ${line("spot")} — ${line("perps")}${best && best[1] > 0 ? ` — meilleure : ${best[0]} (+${best[1].toFixed(2)} $)` : ""}${worst && worst[1] < 0 ? ` — pire : ${worst[0]} (${worst[1].toFixed(2)} $)` : ""}`;
+  await notify(text);
+  await db.from("app_kv").upsert({ key: "weekly_report", value: { day, text }, updated_at: new Date().toISOString() }, { onConflict: "key" });
+  return text;
 }
 async function eveningReport(force = false): Promise<string> {
   const { day, hour } = parisNow();
@@ -1323,6 +1345,10 @@ async function lot2Board() {
     db.from("app_kv").select("value").eq("key", "bandit").limit(1),
   ]);
   const car = await readCarousel().catch(() => null), pcfg = loadPerpsConfig(bots.perps.config);
+  // 29/11 : « réel contre test » — stratégies qui ont de vrais trades : ce qu'elles font en réel face à ce que le chercheur avait mesuré
+  const { data: rvt } = await db.from("research").select("id, market, family, kind, verdict, test, live").not("live", "is", null).order("id", { ascending: false }).limit(60);
+  const realVsTest = ((rvt ?? []) as ResearchRow[]).filter((r) => (r.live?.trades ?? 0) >= 1).map((r) => ({ id: r.id, market: r.market, family: r.family, verdict: r.verdict,
+    testPF: Number(r.test.profitFactor ?? 0), testRet: Number(r.test.returnPct ?? 0), live: r.live })).sort((a, b) => (b.live!.trades - a.live!.trades) || (a.live!.pnlUsd - b.live!.pnlUsd)).slice(0, 20);
   const B = ((bkv?.[0] as { value?: BanditState } | undefined)?.value) ?? null;
   const U = (uni ?? []) as UniverseRow[], L = (logs ?? []) as { agent: string; created_at: string; detail: string }[], A = (arb ?? []) as { created_at: string; kind: string; token: string; detail: string; net_pct: number; gross_pct: number }[];
   const pos = A.filter((x) => x.net_pct > 0);
@@ -1333,6 +1359,7 @@ async function lot2Board() {
     arb: { measures: A.length, positives: pos.length, best: [...A].sort((a, b) => b.net_pct - a.net_pct).slice(0, 5), since: A.at(-1)?.created_at ?? null },
     watchdog: { last: L.filter((x) => x.agent === "garde").slice(0, 5) },
     push: { subscribers: subs ?? 0 },
+    realVsTest, live: LIVE,
     carousel: car ? { funding: car.funding, tokens: car.tokens, paper: { ...car.paper, trades: car.paper.trades.slice(-10).reverse() }, on: pcfg.carousel, autopilot: pcfg.autopilot } : null,
     bandit: B ? { seen: B.seen, skipped: B.skipped, taken: B.taken, recent: B.recent.slice(0, 8), avoid: toAvoid(B) } : null,
   };
@@ -1486,6 +1513,7 @@ Deno.serve(async (req) => {
       const research = await runResearch().catch(err);
       const swap = (await swapAgentDue().catch(() => false)) ? await runSwapAgent("auto").catch(err) : "pas encore l'heure";
       const bilan = await eveningReport().catch(err);
+      const semaine = await weeklyReport().catch(err);
       const selector = await runSelector().catch(err);
       const fresh = await runFreshScout().catch(err);
       const arb = await runArbScout().catch(err);
@@ -1493,7 +1521,7 @@ Deno.serve(async (req) => {
       const oi = onHl() ? await recordHlOi().catch(err) : undefined;
       const costs = await runCostScout().catch(err);
       const bandit = await runBandit().catch(err);
-      return json({ watchdog, research, swap, bilan, selector, fresh, arb, costs, bandit, ...(hl ? { hl } : {}), ...(oi ? { oi } : {}) });
+      return json({ watchdog, research, swap, bilan, semaine, selector, fresh, arb, costs, bandit, ...(hl ? { hl } : {}), ...(oi ? { oi } : {}) });
     }
     if (route === "/carousel" && req.method === "POST") {
       if (!TOKEN || !safeEqual(req.headers.get("x-cron-secret") ?? "", await cronSecret())) return json({ error: "interdit" }, 403);

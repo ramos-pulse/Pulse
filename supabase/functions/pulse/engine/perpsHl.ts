@@ -16,7 +16,7 @@ import {
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, expectedMove, runnerStop, RUNNER, type FundingParams } from "./setups.ts";
-import { addToVault, applyTransfer, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects } from "./strategy.ts";
+import { addToVault, applyTransfer, coolAggr, SAME_SIDE, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects } from "./strategy.ts";
 
 type Admin = Store;
 type PerpsRow = BotState;
@@ -154,7 +154,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
   if (!(bot.status === "running" || paused)) return "idle";
   const now = Date.now();
   const cfg = loadPerpsConfig(bot.config);
-  const level = effectiveAggr(cfg), L = AGGR_LEVELS[level]!;
+  const { level, cooled } = coolAggr(effectiveAggr(cfg), mem.brain?.streak), L = AGGR_LEVELS[level]!; // 29/11 : « Normal » après 3 pertes d'affilée
   const aggressive = level >= AGGR_AGGRESSIVE;
   const patch: Partial<PerpsRow> = {};
 
@@ -367,7 +367,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
     if (held.length >= cfg.maxPositions) return await hold(`${held.length} position(s) ouverte(s), maximum atteint`);
     const blocked = riskGate(mem, value, now, cfg.dailyStop ? L.dailyLoss : Infinity);
     if (blocked) return await hold(blocked, blocked);
-    const notes: string[] = [];
+    const notes: string[] = cooled ? [`agressivité ramenée à « Normal » après ${-(mem.brain?.streak ?? 0)} pertes d'affilée (retour au prochain gain)`] : [];
     for (const plan of plans as PerpsPlan[]) {
       const M = marketOf(plan.asset);
       if (!M || mine[plan.asset]) continue;
@@ -385,6 +385,9 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const sig = setup ? setupSignal(setup, c, sideMult(cfg.bias, "short") > 0, plan.params as SetupParams, extra) : trendSignal(c, sideMult(cfg.bias, "short") > 0, params);
       const mult = sig.side ? sideMult(cfg.bias, sig.side) : 0;
       if (!sig.side || mult === 0) { notes.push(sig.side ? `${plan.asset} : ${sig.side} désactivé par ta barre longs/shorts` : `${plan.asset} : ${sig.reason}`); continue; }
+      // 29/11 : au plus SAME_SIDE.max positions dans le même sens
+      const same = held.filter((h) => h.side === sig.side).length;
+      if (same >= SAME_SIDE.max) { notes.push(`${plan.asset} : ${sig.side} ignoré, déjà ${same} position(s) ${sig.side === "long" ? "longues" : "courtes"} (maximum ${SAME_SIDE.max} dans le même sens)`); continue; }
       const price = mids[plan.asset] ?? 0;
       if (!(price > 0)) { notes.push(`${plan.asset} : prix indisponible`); continue; }
       // 28/11 : rebond — l'objectif doit valoir 4 fois l'aller-retour Hyperliquid (même règle que le chercheur)

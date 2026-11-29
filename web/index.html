@@ -1165,6 +1165,13 @@ function lot2Cards() {
       <div class="agh">${avatar("arb", true)}<div><div class="v txt" style="font-weight:600">${arb.measures} mesure(s) · ${arb.positives} positive(s) après frais</div><div class="l2">agent coupé le 29/11 (trop peu d'écarts rentables) · mesures gardées pour mémoire</div></div></div>
       <p class="sub" style="margin:10px 0 0">Il compare les prix d'un même token entre les DEX et teste des allers-retours USDC → token → USDC, frais déduits. Il n'engage aucun argent : on ne passera au réel que si des gains se répètent.</p>
       ${arb.best.length ? fold("arb", `Meilleures mesures (${arb.best.length})`, arb.best.map(o => `<div class="row" style="padding:7px 0"><div class="l1" style="font-size:15px">${esc(o.token)} <span class="mut" style="font-weight:400;font-size:13px">${esc(o.kind)} · ${ago(o.created_at)}</span></div><div class="r ${cl(o.net_pct)}">${sg(o.net_pct)} %</div></div>`).join("")) : ""}</div>
+    ${(() => { const R = A.realVsTest; if (!R || !R.length) return ""; // 29/11 : réel contre test
+      const Lv = A.live || {};
+      const row = r => { const lp = r.live.profitFactor, gap = r.testPF > 0 ? lp / r.testPF : 0, bad = r.live.failed, good = r.live.confirmed;
+        return `<div class="row" style="padding:7px 0"><div class="l2" style="margin:0">#${r.id} ${esc(r.market)} <span class="mut">· ${esc(r.family)}</span><div class="sub2" style="font-size:12px">test ${nf(r.testPF)} → réel ${nf(lp)} sur ${r.live.trades} trade(s)${bad ? " · abandonnée" : good ? " · confirmée" : ""}</div></div><div class="r ${cl(r.live.pnlUsd)}">${sg(r.live.pnlUsd)} $<div class="sub2 ${gap >= 0.8 ? "up" : gap < 0.4 ? "down" : ""}">${nf(gap * 100, 0)} % du test</div></div></div>`; };
+      return `<div class="eyebrow">Réel contre test</div><div class="card">
+      <p class="sub" style="margin:0" data-tip="gains/pertes (profit factor) mesuré par le chercheur sur des prix jamais vus, puis en réel sur les trades des bots (45 derniers jours).">Ce que chaque stratégie gagne en vrai, face à ce que le chercheur avait mesuré. Abandon à ${Lv.minTrades ?? 6} trades si gains/pertes &lt; ${nf(Lv.failPF ?? 0.8, 1)}, ou dès ${Lv.earlyTrades ?? 4} trades si &lt; ${nf(Lv.earlyFailPF ?? 0.3, 1)} ; confirmée à ${nf(Lv.confirmPF ?? 1.2, 1)}.</p>
+      ${fold("rvt", `Stratégies avec de vrais trades (${R.length})`, R.map(row).join(""))}</div>`; })()}
     ${(() => { const C = A.carousel; if (!C) return ""; // 29/11 : carrousels
       const ST = {recherche: ["mid", "recherche"], essai: ["mid", "essai 3 j"], actif: ["ok", "actif"]};
       const pill = t => `<span class="pill ${ST[t.status][0]}">${ST[t.status][1]}</span>`;
