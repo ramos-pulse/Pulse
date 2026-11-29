@@ -166,3 +166,10 @@ test("29/11 stop « entrée + frais » et cliquet de journée", () => {
   assert.equal(dayLock(100, 103), 0.5);
   assert.equal(dayLock(undefined, 200), 1);
 });
+import { riskGate } from "../supabase/functions/pulse/engine/strategy.ts";
+test("29/11 pause après une perte : coupable depuis l'app", () => {
+  const now = Date.parse("2026-11-29T12:00:00Z");
+  const mem = () => ({ cooldownUntil: now + 30 * 60_000 }) as never;
+  assert.match(riskGate(mem(), 40, now, Infinity)!, /pause après une perte/);
+  assert.equal(riskGate(mem(), 40, now, Infinity, false), null);
+});

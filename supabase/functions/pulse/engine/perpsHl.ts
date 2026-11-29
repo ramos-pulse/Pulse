@@ -365,7 +365,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
     mem.signal = pruneSignal(mem.signal, plans.map((x) => x.asset));
     if (!plans.length) return await hold(cfg.autopilot ? "Pilote automatique : j'attends que le chercheur valide une stratégie perps." : "Aucune stratégie perps choisie.");
     if (held.length >= cfg.maxPositions) return await hold(`${held.length} position(s) ouverte(s), maximum atteint`);
-    const blocked = riskGate(mem, value, now, cfg.dailyStop ? L.dailyLoss : Infinity);
+    const blocked = riskGate(mem, value, now, cfg.dailyStop ? L.dailyLoss : Infinity, cfg.lossPause);
     if (blocked) return await hold(blocked, blocked);
     const notes: string[] = cooled ? [`agressivité ramenée à « Normal » après ${-(mem.brain?.streak ?? 0)} pertes d'affilée (retour au prochain gain)`] : [];
     for (const plan of plans as PerpsPlan[]) {

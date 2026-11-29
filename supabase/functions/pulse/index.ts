@@ -1607,6 +1607,14 @@ Deno.serve(async (req) => {
       await notify(on ? "Carrousel du funding allumé : le bot 2 l'utilisera dès qu'il aura passé ses 3 jours d'essai" : "Carrousel du funding coupé (les positions déjà ouvertes sont gérées normalement)");
       return json({ ok: true, on });
     }
+    if (req.method === "POST" && route === "/api/loss-pause") {
+      const b = (await req.json().catch(() => ({}))) as { on?: boolean };
+      const bots = await readBots(), on = b.on === true;
+      await setBot("spot", { config: { ...loadConfig(bots.spot.config), lossPause: on } });
+      await setBot("perps", { config: { ...loadPerpsConfig(bots.perps.config), lossPause: on } });
+      await notify(on ? "Pause après une perte activée : les bots attendent un peu avant de reprendre une position" : "Pause après une perte coupée : les bots peuvent reprendre une position aussitôt après une perte");
+      return json({ ok: true, on });
+    }
     if (req.method === "POST" && route === "/api/daily-stop") {
       const b = (await req.json().catch(() => ({}))) as { on?: boolean };
       const bots = await readBots(), on = b.on === true;
