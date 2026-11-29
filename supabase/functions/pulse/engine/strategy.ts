@@ -45,7 +45,8 @@ export const TOKENS = [
 
 /** Un token tradable : liste fixe ci-dessus + tokens choisis par le sélectionneur ou l'agent nouveaux tokens. */
 export interface TokenInfo { symbol: string; mint: string; decimals: number; candles: string; verify: boolean; extra?: "selection" | "nouveau"; seenAt?: number; active?: boolean;
-  program?: "2022" } // programme Token-2022 (beaucoup de nouveaux tokens) ; absent = programme classique
+  program?: "2022"; // programme Token-2022 (beaucoup de nouveaux tokens) ; absent = programme classique
+  p0?: number; t0?: number } // nouveaux tokens : prix et heure (ms) du premier repérage par l'agent
 let EXTRA: TokenInfo[] = [];
 /**
  * Tokens ajoutés par les agents (chargés depuis la base à chaque appel). Un token retiré de la sélection reste connu tant
@@ -939,6 +940,26 @@ export function exitRecord(p: { side?: Side; entry?: number; initialRisk?: numbe
   const pp = (p.posParams ?? {}) as Record<string, unknown>, keep: Record<string, unknown> = {};
   for (const k of ["trailAtr", "half", "hr", "hf", "tight", "tr", "tm"]) if (pp[k] != null) keep[k] = pp[k];
   return { sorties: { sens: p.side, entree: p.entry, risque: p.initialRisk ?? null, ouvert: p.openedAt ?? null, pic: p.peak ?? null, sortie: exitPx ?? null, famille: p.strategy ?? "tendance", iv: p.posInterval ?? "1h", reglages: keep } };
+}
+
+/**
+ * 29/11 VENT DU MARCHÉ (bot 2) : les altcoins suivent souvent le BTC. Quand le BTC a baissé d'au moins WIND.movePct %
+ * sur les WIND.hours dernières heures clôturées, pas de nouveau long sur un autre marché ; s'il a monté d'autant, pas de
+ * nouveau short. Le BTC lui-même et la famille « funding » (pari à contre-courant de la foule, voulu) ne sont pas filtrés.
+ */
+export const WIND = { hours: 4, movePct: 2, exempt: ["BTC"], exemptFamilies: ["funding"] };
+/** Variation du BTC en % sur les WIND.hours dernières bougies 1 h clôturées ; null si l'historique manque. */
+export function btcWind(c1h: Candle[]): number | null {
+  if (c1h.length < WIND.hours + 1) return null;
+  const last = c1h[c1h.length - 1]!.c, ref = c1h[c1h.length - 1 - WIND.hours]!.c;
+  return ref > 0 ? Math.round((last / ref - 1) * 10000) / 100 : null;
+}
+/** Raison de refuser l'entrée à cause du vent du marché, ou null si elle passe. */
+export function windBlocks(asset: string, side: "long" | "short", family: string | null | undefined, wind: number | null): string | null {
+  if (wind == null || WIND.exempt.includes(asset) || (family && WIND.exemptFamilies.includes(family))) return null;
+  if (side === "long" && wind <= -WIND.movePct) return `long ignoré : le BTC a baissé de ${Math.abs(wind).toFixed(1)} % en ${WIND.hours} h (vent contraire)`;
+  if (side === "short" && wind >= WIND.movePct) return `short ignoré : le BTC a monté de ${wind.toFixed(1)} % en ${WIND.hours} h (vent contraire)`;
+  return null;
 }
 /** 29/11 « stop à entrée + frais » : quand le stop remonte « au prix d'entrée », il couvre aussi l'aller-retour de frais. */
 export const beStop = (side: Side, stop: number, entry: number, feePct: number) => side === "long" ? Math.max(stop, entry * (1 + 2 * feePct)) : Math.min(stop, entry * (1 - 2 * feePct));

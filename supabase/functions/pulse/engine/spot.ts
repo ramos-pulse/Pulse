@@ -4,12 +4,12 @@
 // (la moitié vendue à +1,5 R, stop remonté au prix d'entrée), filtre de marché (pas d'achat quand le BTC chute fort).
 import type { BotState, Store, TradeRow } from "../store.ts";
 import { BRAIN, isBenched, learn, mindset, newBrain, optimize, riskPerTrade } from "./brain.ts";
-import { candles as getCandles, hourlyCandles, lastClosedCandle } from "./candles.ts";
+import { candles as getCandles, hourlyCandles, isStale, lastClosedCandle } from "./candles.ts";
 import { executeSwap, getPrices, getQuote, verifyToken } from "./jupiter.ts";
 import { getBalances, loadKeyPairFrom, txStatus, waitForTx, type Balances } from "./solana.ts";
 import { dexPrices, tokenLiquidity } from "./dex.ts";
 import { liveRegimeOf, regimeFitLabel } from "./math.ts";
-import { FRESH, freshAffordable, freshStake } from "./agents.ts";
+import { FRESH, freshAffordable, freshStake, pumpWait } from "./agents.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type SetupParams, extendOnTime, EDGE, expectedMove, FAMILY_NAMES } from "./setups.ts";
 import { COSTS, spotFee } from "./costs.ts";
 import { adviseSignal } from "./ai.ts";
@@ -388,6 +388,8 @@ export async function runTick(admin: Admin): Promise<string> {
         const setup = isSetup(plan.family) ? plan.family : null;
         const rp = plan.params as RsiParams;
         const c = await getCandles(token!.candles, plan.interval, rsi ? Math.max(rp.smaPeriod, rp.rsiPeriod * 6) + 40 : 400, now);
+        // 29/11 : historique pas à jour (source en panne ou qui refuse) → pas d'entrée ; bougie non marquée jugée, nouvel essai dans 1 min
+        if (isStale(c, plan.interval, now)) { notes.push(`${token!.symbol} : prix pas à jour (dernière bougie trop ancienne), pas d'entrée, nouvel essai dans 1 min`); continue; }
         const sig = rsi ? rsiSignal(c, rp) : setup ? setupSignal(setup, c, false, plan.params as SetupParams) : trendSignal(c, false, plan.params as Params);
         // stratégie non confirmée en réel : 75 % ; marché agité : taille réduite
         const raw = (rsi ? rp.riskPct / 100 : riskPerTrade(brain)) * riskFactor(plan.confidence) * volScale(c) * (cfg.extraSoft ? EXTRA_SOFT.riskMult : 1) * conviction(plan.score); // mise selon la confiance
@@ -492,14 +494,18 @@ async function freshEntry(admin: Admin, bot: BotRow, mem: Memory, cfg: SpotConfi
   const today = dayKey(now);
   mem.fresh ??= {};
   // valeur = jour de l'achat ; « skip:jour » = token examiné mais écarté (ne compte pas dans les 3 achats du jour)
-  for (const [k, d] of Object.entries(mem.fresh)) if (d.replace(/^skip:/, "") < dayKey(now - 7 * 86_400_000)) delete mem.fresh[k];
+  for (const [k, d] of Object.entries(mem.fresh)) if (d.startsWith("wait:") ? Number(d.slice(5)) < now - 86_400_000 : d.replace(/^skip:/, "") < dayKey(now - 7 * 86_400_000)) delete mem.fresh[k];
+  // 29/11 « wait:<ms> » = achat repoussé (anti-flambée) : le token redevient candidat à cette heure-là
+  const free = (mint: string) => { const d = mem.fresh![mint]; return !d || (d.startsWith("wait:") && Number(d.slice(5)) <= now); };
   if (Object.values(mem.fresh).filter((d) => d === today).length >= FRESH.maxPerDay) return null;
   const T = tradable(value, b.usdc, mem.vault);
   const stake = Math.min(freshStake(T.equity), T.usdc);
   if (!(stake >= RISK.minOrderUsd) || !freshAffordable(T.equity)) return null; // capital trop petit (< 10 $) : l'agent observe sans acheter
-  const pick = allTokens().find((t) => t.extra === "nouveau" && t.active !== false && t.seenAt && now - t.seenAt < (cfg.extraSoft ? 30 : 15) * 60_000 && !mem.fresh![t.mint] && !(b.raw[t.mint] ?? 0n));
+  const pick = allTokens().find((t) => t.extra === "nouveau" && t.active !== false && t.seenAt && now - t.seenAt < (cfg.extraSoft ? 30 : 15) * 60_000 && free(t.mint) && !(b.raw[t.mint] ?? 0n));
   if (!pick) return null;
-  mem.fresh[pick.mint] = `skip:${today}`; // jamais deux tentatives sur le même token
+  const early = pumpWait(pick, null, now); // anti-flambée, 1re partie : pas dans les premières minutes après le repérage
+  if (early) { mem.fresh[pick.mint] = `wait:${early.until}`; return `Nouveau token ${pick.symbol} : ${early.why}.`; }
+  mem.fresh[pick.mint] = `skip:${today}`; // jamais deux tentatives sur le même token (sauf achat seulement repoussé)
   const quote = await getQuote(USDC_MINT, pick.mint, BigInt(Math.floor(stake * 1e6)), 100).catch(() => null);
   if (!quote) return `Nouveau token ${pick.symbol} : pas de cotation Jupiter, ignoré.`;
   const impact = Number(quote.priceImpactPct) * 100;
@@ -510,6 +516,8 @@ async function freshEntry(admin: Admin, bot: BotRow, mem: Memory, cfg: SpotConfi
   if (roundTrip == null) return `Nouveau token ${pick.symbol} ignoré : impossible de coter la revente (piège à acheteurs possible).`;
   if (roundTrip > FRESH.maxRoundTripPct) return `Nouveau token ${pick.symbol} ignoré : revendre aussitôt coûterait ${roundTrip.toFixed(1)} % (max ${FRESH.maxRoundTripPct} %).`;
   const fillPrice = stake / (Number(quote.outAmount) / 10 ** pick.decimals);
+  const pump = pumpWait(pick, fillPrice, now); // anti-flambée, 2e partie : prix encore en train de s'envoler depuis le repérage
+  if (pump) { mem.fresh[pick.mint] = `wait:${pump.until}`; return `Nouveau token ${pick.symbol} : ${pump.why}.`; }
   const liqAtEntry = (await tokenLiquidity([pick.mint]).catch(() => ({} as Record<string, number>)))[pick.mint];
   const sig = await executeSwap(quote, address, keyPair, { protect: protectNow(mem, now) });
   mem.fresh[pick.mint] = today; // achat réellement envoyé : compte dans la limite du jour

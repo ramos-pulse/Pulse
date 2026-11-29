@@ -22,15 +22,18 @@ async function page(product: string, granSec: number, startMs: number, endMs: nu
 
 /**
  * 29/11 : GeckoTerminal refuse parfois (429, trop de demandes). Une même page n'est demandée qu'une fois tant que la
- * bougie n'a pas changé (mémoire de l'instance, 10 min max), et un refus 429 est réessayé une fois après 2,5 s.
+ * bougie n'a pas changé (mémoire de l'instance, 10 min max). Un refus 429 est réessayé deux fois, après 2,5 s puis 5 s.
+ * Si tout échoue, le dernier historique complet obtenu (30 min au plus) est rendu au lieu de perdre le tour : le chercheur
+ * peut s'en servir, et le bot 1 refuse d'ENTRER sur des données périmées (voir isStale).
  */
 const GT_CACHE = new Map<string, { at: number; rows: number[][] }>();
-export const GT_RULES = { cacheMs: 10 * 60_000, retryMs: 2_500, maxEntries: 200 };
+const GT_LAST = new Map<string, { at: number; candles: Candle[] }>();
+export const GT_RULES = { cacheMs: 10 * 60_000, retryMs: 2_500, retries: 2, lastMs: 30 * 60_000, maxEntries: 200 };
 async function geckoPage(url: string, wait = (ms: number) => new Promise((r) => setTimeout(r, ms))): Promise<number[][]> {
   const hit = GT_CACHE.get(url);
   if (hit && Date.now() - hit.at < GT_RULES.cacheMs) return hit.rows;
   let res = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(12_000) });
-  if (res.status === 429) { await res.body?.cancel(); await wait(GT_RULES.retryMs); res = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(12_000) }); }
+  for (let k = 1; res.status === 429 && k <= GT_RULES.retries; k++) { await res.body?.cancel(); await wait(GT_RULES.retryMs * k); res = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(12_000) }); }
   if (!res.ok) { await res.body?.cancel(); throw new Error(`Historique GeckoTerminal indisponible (${res.status})`); }
   const rows = ((await res.json()) as { data?: { attributes?: { ohlcv_list?: number[][] } } }).data?.attributes?.ohlcv_list ?? [];
   if (GT_CACHE.size >= GT_RULES.maxEntries) GT_CACHE.delete(GT_CACHE.keys().next().value!);
@@ -41,16 +44,38 @@ async function geckoPage(url: string, wait = (ms: number) => new Promise((r) => 
 /** GeckoTerminal : 1000 bougies maximum par appel, de la plus récente à la plus ancienne. */
 async function gecko(pool: string, interval: Interval, count: number, end: number): Promise<Candle[]> {
   const step = INTERVAL_MS[interval], tf = interval === "1h" ? "hour?aggregate=1" : "minute?aggregate=15";
-  const all = new Map<number, Candle>();
+  const all = new Map<number, Candle>(), lastKey = `${pool}|${interval}`;
   let before = end / 1000;
-  for (let k = 0; k < 8 && all.size < count; k++) {
-    const url = `https://api.geckoterminal.com/api/v2/networks/solana/pools/${pool}/ohlcv/${tf}&limit=1000&currency=usd&before_timestamp=${Math.floor(before)}`;
-    const rows = await geckoPage(url);
-    if (!rows.length) break;
-    for (const [t, o, h, l, c, v] of rows) all.set(t! * 1000, { t: t! * 1000, o: o!, h: h!, l: l!, c: c!, v: v ?? 0 });
-    before = Math.min(...rows.map((r) => r[0]!));
+  try {
+    for (let k = 0; k < 8 && all.size < count; k++) {
+      const url = `https://api.geckoterminal.com/api/v2/networks/solana/pools/${pool}/ohlcv/${tf}&limit=1000&currency=usd&before_timestamp=${Math.floor(before)}`;
+      const rows = await geckoPage(url);
+      if (!rows.length) break;
+      for (const [t, o, h, l, c, v] of rows) all.set(t! * 1000, { t: t! * 1000, o: o!, h: h!, l: l!, c: c!, v: v ?? 0 });
+      before = Math.min(...rows.map((r) => r[0]!));
+    }
+  } catch (e) { // refus persistant : dernier historique connu (marqué par son âge : la dernière bougie est ancienne)
+    const last = GT_LAST.get(lastKey);
+    if (last && Date.now() - last.at < GT_RULES.lastMs && last.candles.length >= count * 0.9) return last.candles.filter((c) => c.t >= end - count * step);
+    throw e;
   }
-  return [...all.values()].filter((c) => c.t + step <= end && c.t >= end - count * step).sort((a, b) => a.t - b.t);
+  const out = [...all.values()].filter((c) => c.t + step <= end && c.t >= end - count * step).sort((a, b) => a.t - b.t);
+  const prev = GT_LAST.get(lastKey);
+  if (out.length && (!prev || out.length >= prev.candles.length * 0.9 || Date.now() - prev.at > GT_RULES.lastMs)) {
+    if (GT_LAST.size >= GT_RULES.maxEntries) GT_LAST.delete(GT_LAST.keys().next().value!);
+    GT_LAST.set(lastKey, { at: Date.now(), candles: out });
+  }
+  return out;
+}
+
+/**
+ * 29/11 DONNÉES PÉRIMÉES : la dernière bougie clôturée doit être l'une des `maxBars` dernières attendues. Au-delà, les prix
+ * ne sont pas à jour (panne ou refus de la source) : le bot 1 n'entre pas et réessaie à la minute suivante.
+ */
+export const STALE = { maxBars: 2 };
+export function isStale(c: Candle[], interval: Interval, now = Date.now()): boolean {
+  const step = INTERVAL_MS[interval], end = Math.floor(now / step) * step, last = c[c.length - 1];
+  return !last || last.t < end - STALE.maxBars * step;
 }
 
 /** Birdeye : nécessite la clé BIRDEYE_API_KEY. */
