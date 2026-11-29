@@ -118,7 +118,8 @@ export async function realizedPnl(account: string, coin: string, since: number, 
 /** Pose (ou déplace) le stop chez Hyperliquid : le nouveau d'abord, l'ancien annulé ensuite (jamais sans stop). */
 async function syncStop(key: string, asset: HlAsset, p: Position, real: HlPosition): Promise<string | null> {
   if (p.stop == null) return null;
-  const moved = p.stopPx == null || Math.abs(p.stop - p.stopPx) / p.stop > 0.001 || Math.abs((p.coinSize ?? 0) - real.size) / real.size > 0.001;
+  // 28/11 : seuil 0,02 % (0,1 % avant) : avec un levier x20, 0,1 % de prix = 2 % de la mise laissés en route
+  const moved = p.stopPx == null || Math.abs(p.stop - p.stopPx) / p.stop > 0.0002 || Math.abs((p.coinSize ?? 0) - real.size) / real.size > 0.001;
   if (p.stopOid && !moved) return null;
   const oid = await hlPlaceStop(key, asset, p.side, real.size, p.stop);
   const old = p.stopOid;
