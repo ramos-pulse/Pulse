@@ -361,13 +361,14 @@ export async function runHlTick(admin: Admin): Promise<string> {
     if (paused) return await hold("En pause : aucune nouvelle entrée.");
 
     // 6. Entrées : une par marché, sur les stratégies validées par le chercheur.
-    mem.signal = pruneSignal(mem.signal, cfg.plans.map((x) => x.asset));
-    if (!cfg.plans.length) return await hold(cfg.autopilot ? "Pilote automatique : j'attends que le chercheur valide une stratégie perps." : "Aucune stratégie perps choisie.");
+    const plans = [...cfg.plans, ...(admin.extraPlans ?? []).filter((x) => !cfg.plans.some((q) => q.asset === x.asset))]; // 29/11 : + carrousel du funding
+    mem.signal = pruneSignal(mem.signal, plans.map((x) => x.asset));
+    if (!plans.length) return await hold(cfg.autopilot ? "Pilote automatique : j'attends que le chercheur valide une stratégie perps." : "Aucune stratégie perps choisie.");
     if (held.length >= cfg.maxPositions) return await hold(`${held.length} position(s) ouverte(s), maximum atteint`);
     const blocked = riskGate(mem, value, now, cfg.dailyStop ? L.dailyLoss : Infinity);
     if (blocked) return await hold(blocked, blocked);
     const notes: string[] = [];
-    for (const plan of cfg.plans as PerpsPlan[]) {
+    for (const plan of plans as PerpsPlan[]) {
       const M = marketOf(plan.asset);
       if (!M || mine[plan.asset]) continue;
       const setup = plan.family && isSetup(plan.family) ? plan.family : null;
@@ -393,9 +394,9 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const dist = Math.abs(sig.price - sig.stop);
       const stop = sig.side === "long" ? price - dist : price + dist;
       const conv = conviction(plan.score);
-      const confidence = riskFactor(plan.confidence) * (cfg.extraSoft ? EXTRA_SOFT.riskMult : 1);
+      const confidence = riskFactor(plan.confidence) * (plan.form ?? 1) * (cfg.extraSoft ? EXTRA_SOFT.riskMult : 1); // 29/11 : × la forme en réel (carrousel de risque)
       const vol = volScale(c);
-      const wanted = Math.min(L.maxRisk, riskPerTrade(brain) * L.riskMult * conv) * mult * confidence * vol;
+      const wanted = Math.min(L.maxRisk, Math.min(L.maxRisk, riskPerTrade(brain) * L.riskMult * conv) * mult * confidence * vol); // 29/11 : la forme ne dépasse jamais le plafond par trade
       const room = L.maxRisk * TOTAL_RISK.perpsMult - openRisk(held, value);
       const risk = Math.min(wanted, room);
       if (risk < 0.002) { notes.push(`${plan.asset} : risque total des positions déjà au plafond`); continue; }

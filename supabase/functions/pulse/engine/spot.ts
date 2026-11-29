@@ -3,7 +3,7 @@
 // Protections : coffre à gains (une part de chaque gain n'est plus jamais retradée), prise de bénéfices partielle
 // (la moitié vendue à +1,5 R, stop remonté au prix d'entrée), filtre de marché (pas d'achat quand le BTC chute fort).
 import type { BotState, Store, TradeRow } from "../store.ts";
-import { isBenched, learn, mindset, newBrain, optimize, riskPerTrade } from "./brain.ts";
+import { BRAIN, isBenched, learn, mindset, newBrain, optimize, riskPerTrade } from "./brain.ts";
 import { candles as getCandles, hourlyCandles, lastClosedCandle } from "./candles.ts";
 import { executeSwap, getPrices, getQuote, verifyToken } from "./jupiter.ts";
 import { getBalances, loadKeyPairFrom, txStatus, waitForTx, type Balances } from "./solana.ts";
@@ -370,7 +370,9 @@ export async function runTick(admin: Admin): Promise<string> {
         const c = await getCandles(token!.candles, plan.interval, rsi ? Math.max(rp.smaPeriod, rp.rsiPeriod * 6) + 40 : 400, now);
         const sig = rsi ? rsiSignal(c, rp) : setup ? setupSignal(setup, c, false, plan.params as SetupParams) : trendSignal(c, false, plan.params as Params);
         // stratégie non confirmée en réel : 75 % ; marché agité : taille réduite
-        const risk = (rsi ? rp.riskPct / 100 : riskPerTrade(brain)) * riskFactor(plan.confidence) * volScale(c) * (cfg.extraSoft ? EXTRA_SOFT.riskMult : 1) * conviction(plan.score); // mise selon la confiance
+        const raw = (rsi ? rp.riskPct / 100 : riskPerTrade(brain)) * riskFactor(plan.confidence) * volScale(c) * (cfg.extraSoft ? EXTRA_SOFT.riskMult : 1) * conviction(plan.score); // mise selon la confiance
+        // 29/11 carrousel de risque : × la forme en réel ; à la hausse, jamais au-delà du plafond absolu par trade (2 %)
+        const form = plan.form ?? 1, risk = form > 1 ? Math.min(raw * form, Math.max(raw, rsi ? rp.riskPct / 100 : RISK.perTrade * BRAIN.maxMult)) : raw * form;
         // 28/11 « ça vaut les frais » : même règle que le chercheur — le mouvement visé doit valoir 4 fois l'aller-retour du token
         const edgeMin = EDGE.mult * 2 * spotFee(token!.symbol, token!.extra === "selection" ? COSTS.defaultSelected : 0.003); // même coût que le chercheur
         if (sig.side === "long" && setup && expectedMove(sig) < edgeMin) { notes.push(`${token!.symbol} : signal ${FAMILY_NAMES[setup] ?? setup} ignoré, objectif à ${(expectedMove(sig) * 100).toFixed(2)} % < ${(edgeMin * 100).toFixed(2)} % (4 × les frais aller-retour)`); done(); continue; }

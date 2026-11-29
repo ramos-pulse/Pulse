@@ -11,7 +11,7 @@ import { currentPerpsValue, getPerpsWalletAddress, liquidatePerps, runPerpsTick 
 import { currentHlValue, getHlAddress, HL_RESEARCH_FEE, liquidateHl, runHlTick } from "./engine/perpsHl.ts";
 import { hlAccount, hlCredentials, hlMarkets, hlMids, hlOpenOrders, hlSpotBalances } from "./engine/hyperliquid.ts";
 import { currentValue, getWalletAddress, liquidate, runTick } from "./engine/spot.ts";
-import { SOL_MINT, USDC_MINT, tradable, AGGR_LEVELS, AGGRESSIVE, BREAKER_STEPS, dayKey, effectiveAggr, LEVERAGES, marketFilter, type Candle, migratePositions, NERVE_LEVELS, PARTIAL, VAULT_STEPS, backtest, backtestRsi, loadConfig, loadMemory, loadPerpsConfig, PERPS_ASSETS, PERPS_RULES, PRESETS, RISK, RULES, sanitizeRsi, sanitizeTrend, STRATEGY, TOKENS, researchSide, EXTRA_SOFT, allTokens, setExtraTokens, perpsMarkets, setPerpsMarkets, PERPS_PLANS_MAX, type PerpsMarket, type TokenInfo, type Memory, type Interval, type Params, type PerpsPlan, type RsiParams, type SpotPlan } from "./engine/strategy.ts";
+import { SOL_MINT, USDC_MINT, tradable, formOf, AGGR_LEVELS, AGGRESSIVE, BREAKER_STEPS, dayKey, effectiveAggr, LEVERAGES, marketFilter, type Candle, migratePositions, NERVE_LEVELS, PARTIAL, VAULT_STEPS, backtest, backtestRsi, loadConfig, loadMemory, loadPerpsConfig, PERPS_ASSETS, PERPS_RULES, PRESETS, RISK, RULES, sanitizeRsi, sanitizeTrend, STRATEGY, TOKENS, researchSide, EXTRA_SOFT, allTokens, setExtraTokens, perpsMarkets, setPerpsMarkets, PERPS_PLANS_MAX, type PerpsMarket, type TokenInfo, type Memory, type Interval, type Params, type PerpsPlan, type RsiParams, type SpotPlan } from "./engine/strategy.ts";
 import { candidateKey, describe, evaluate, mutate, randomCandidate, seeded, simulate, tempo, type Candidate, type Market, pickMarket, recordCycle, familyWeights, mathShare, emptyStats, marketKey, type ResearchStats, FAMILIES, type Family, recordIdeas, ideaChance, MATH_GRID } from "./engine/research.ts";
 import { DbStore, notify, pushHook, type BotKind, type BotState } from "./store.ts";
 import { freshAffordable, jupTokens, arbScan, bestPools, FRESH, freshCandidates, freshRefusal, impersonates, rankSelection, SELECT, selectionCandidates } from "./engine/agents.ts";
@@ -25,6 +25,7 @@ import { mergePartials, type TradeRow } from "./engine/trades.ts";
 import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engine/bandit.ts";
 import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams } from "./engine/setups.ts";
 import { fundingHistory } from "./engine/funding.ts";
+import { backtestFundingCarousel, backtestTokenCarousel, CAROUSEL, CAROUSEL_RUN_MS, carouselValid, loadCarouselState, shuffledGrid, stepPaper, stepTrack, TOKEN_CAROUSEL, type CarouselMarket, type CarouselResult, type CarouselState, type FundingCarousel, type TokenCarousel, type TokenSeries } from "./engine/carousel.ts";
 
 const SUPABASE_URL = env("SUPABASE_URL") ?? "";
 
@@ -92,6 +93,7 @@ async function tickBot(kind: BotKind): Promise<string> {
   const fresh = Date.now() - 15 * 60_000, done: string[] = [];
   store.closeRequests = new Set(Object.entries(reqs?.[kind] ?? {}).filter(([, at]) => Date.parse(at) >= fresh).map(([k]) => k));
   store.closeDone = (key) => { done.push(key); };
+  if (kind === "perps" && onHl()) store.extraPlans = await carouselPlans(store).catch(() => []);
   try {
     if (store.closeRequests.size) await updateCloseRequests(() => {}).catch(() => null); // purge des demandes périmées
     const out = kind === "spot" ? await runTick(store) : await perpsTick(store);
@@ -563,8 +565,8 @@ const spotFamily = (f: ResearchRow["family"]): SpotPlan["family"] => (f === "rsi
 const SPOT_PLANS = { max: 10, maxGecko: 3 }; // 28/11 : 10 surveillées (6 auparavant), 3 au plus sur la sélection
 const toSpotPlan = (r: ResearchRow): SpotPlan => ({ symbol: symbolOfRow(r), family: spotFamily(r.family),
   params: r.family === "rsi" ? sanitizeRsi({ ...(r.params as RsiParams), riskPct: 1, naive: false }) : isSetup(r.family) ? sanitizeSetup(r.family, r.params)! : sanitizeTrend(r.params)!,
-  interval: r.interval === "15m" ? "15m" : "1h", source: `chercheur #${r.id} · ${r.market}`, score: effScore(r), confidence: confidenceOf(r) });
-const toPerpsPlan = (r: ResearchRow): PerpsPlan => ({ asset: symbolOfRow(r), ...(isSetup(r.family) ? { family: r.family, params: sanitizeSetup(r.family, r.params as SetupParams)! } : { params: sanitizeTrend(r.params) as Params }), interval: r.interval === "15m" ? "15m" : "1h", source: `chercheur #${r.id} · ${r.market}`, score: effScore(r), confidence: confidenceOf(r) });
+  interval: r.interval === "15m" ? "15m" : "1h", source: `chercheur #${r.id} · ${r.market}`, score: effScore(r), confidence: confidenceOf(r), ...(formOf(r.live) !== 1 ? { form: formOf(r.live) } : {}) });
+const toPerpsPlan = (r: ResearchRow): PerpsPlan => ({ asset: symbolOfRow(r), ...(isSetup(r.family) ? { family: r.family, params: sanitizeSetup(r.family, r.params as SetupParams)! } : { params: sanitizeTrend(r.params) as Params }), interval: r.interval === "15m" ? "15m" : "1h", source: `chercheur #${r.id} · ${r.market}`, score: effScore(r), confidence: confidenceOf(r), ...(formOf(r.live) !== 1 ? { form: formOf(r.live) } : {}) });
 
 /** Choisit tout seul les tokens et stratégies des bots dont le pilote est activé. Renvoie un résumé des changements. */
 async function autopilot(fresh = false): Promise<string> { // fresh : refaire le choix de zéro (après un changement de réglages)
@@ -1168,6 +1170,120 @@ async function runBandit(): Promise<string> {
   return `${n} trade(s) appris, ${st.seen} au total`;
 }
 
+// ------------------------------------------------------------------ CARROUSELS (29/11)
+async function readCarousel(): Promise<CarouselState> {
+  const { data } = await db.from("app_kv").select("value").eq("key", "carousel").limit(1);
+  return loadCarouselState((data?.[0] as { value?: unknown } | undefined)?.value);
+}
+/** Paniers du carrousel de jetons : les jetons de base bon marché à trader, plus ceux mesurés à moins de 0,2 % l’aller-retour (hors GeckoTerminal, trop limité en requêtes). */
+const CAROUSEL_CORE = ["SOL", "WBTC", "WETH", "JUP"];
+const carouselBasket = () => allTokens().filter((t) => t.active !== false && !t.candles.startsWith("gt:") && !tooExpensive(t.symbol) && (CAROUSEL_CORE.includes(t.symbol) || isCheap(t.symbol))).slice(0, 10);
+
+/**
+ * Carrousel du funding (bot 2) : à chaque passage du bot perps, les marchés au funding le plus extrême du moment (parmi les 20
+ * suivis) reçoivent la stratégie « funding extrême » validée par le carrousel — seulement si elle est ACTIVE (essai de 3 jours
+ * passé), si le pilote automatique est allumé et si le réglage « Carrousel du funding » n'est pas coupé. Ces stratégies passent
+ * par le même chemin d'entrée que les autres (frais, banc, risque total, barre longs/shorts) avec 75 % du risque normal.
+ */
+async function carouselPlans(store: DbStore): Promise<PerpsPlan[]> {
+  const cfg = loadPerpsConfig(store.bot("perps").config);
+  if (!cfg.autopilot || !cfg.carousel) return [];
+  const st = await readCarousel();
+  const P = st.funding.status === "actif" ? st.funding.params : null;
+  if (!P) return [];
+  const held = new Set(cfg.plans.map((x) => x.asset)), names = new Set(perpsMarkets().map((m) => m.asset));
+  const live = (await hlMarkets()).filter((m) => names.has(m.name) && Math.abs(m.funding) >= P.level).sort((a, b) => Math.abs(b.funding) - Math.abs(a.funding)).slice(0, P.top);
+  return live.filter((m) => !held.has(m.name)).map((m): PerpsPlan => ({ asset: m.name, family: "funding", params: { level: P.level, stopAtr: P.stopAtr, hold: P.hold, ...(P.run ? { run: 1 as const } : {}) }, interval: "1h", source: "carrousel du funding", score: 1, confidence: "nouvelle" }));
+}
+
+type FundingCache = Record<string, { t: number; r: number }[]>;
+const FUND_KEEP_MS = 46 * 86_400_000;
+/** Cache du funding horaire des marchés suivis (app_kv « carousel_funding ») : seulement les nouveaux points à chaque passage. */
+async function updateFundingCache(now: number): Promise<FundingCache> {
+  const { data } = await db.from("app_kv").select("value").eq("key", "carousel_funding").limit(1);
+  const old = ((data?.[0] as { value?: FundingCache } | undefined)?.value) ?? {};
+  const names = perpsMarkets().map((m) => m.asset), out: FundingCache = {};
+  let fresh = 0;
+  const todo = names.filter((n) => old[n]?.length || fresh++ < 4); // marchés déjà en cache + 4 nouveaux au plus
+  for (let i = 0; i < todo.length; i += 5) {
+    if (i) await sleep(3_000);
+    await Promise.all(todo.slice(i, i + 5).map(async (n) => {
+      const prev = (old[n] ?? []).filter((x) => x.t > now - FUND_KEEP_MS);
+      const from = prev.length ? prev.at(-1)!.t + 1 : now - FUND_KEEP_MS;
+      const add = await fundingHistory(n, from, now).catch(() => null);
+      const merged = add ? [...prev, ...add.filter((x) => x.t > (prev.at(-1)?.t ?? 0))] : prev;
+      if (merged.length) out[n] = merged.map((x) => ({ t: x.t, r: Math.round(x.r * 1e9) / 1e9 }));
+    }));
+  }
+  await db.from("app_kv").upsert({ key: "carousel_funding", value: out, updated_at: new Date().toISOString() }, { onConflict: "key" });
+  return out;
+}
+const CAROUSEL_BUDGET_MS = 1300;
+async function inBatches<T, R>(xs: T[], size: number, f: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = [];
+  for (let i = 0; i < xs.length; i += size) out.push(...await Promise.all(xs.slice(i, i + size).map(f)));
+  return out;
+}
+/** Passage horaire : essai à blanc du carrousel de jetons ; toutes les 6 h, nouveaux réglages testés sur 45 jours de prix frais. */
+async function runCarousel(force = false): Promise<Record<string, string>> {
+  const st = await readCarousel(), now = Date.now(), out: Record<string, string> = {};
+  const isDue = (at?: string) => force || !at || now - Date.parse(at) >= CAROUSEL_RUN_MS - 120_000;
+  // temps de CALCUL seulement (compté après le chargement des prix) : jetons 0,5 s, funding 0,8 s, sous la limite de 2 s de Supabase
+  const timer = (ms: number) => { const t0 = performance.now(); return () => ms - (performance.now() - t0); };
+  const rnd = Math.random;
+  // --- jetons (bot 1) : prix horaires du panier
+  const basket = carouselBasket();
+  const tokens = (await inBatches(basket, 4, async (t): Promise<TokenSeries | null> => {
+    const c = await getCandles(t.candles, "1h", 1080, now).catch(() => [] as Candle[]);
+    return c.length >= 400 ? { symbol: t.symbol, candles: c, feePct: spotFee(t.symbol, COSTS.defaultSelected) } : null;
+  })).filter((x): x is TokenSeries => !!x);
+  if (tokens.length >= 3) {
+    if (isDue(st.tokens.testedAt)) {
+      const left = timer(CAROUSEL_BUDGET_MS * 0.4);
+      const cur = st.tokens.params ? backtestTokenCarousel(tokens, st.tokens.params) : null;
+      let best: { params: TokenCarousel; result: CarouselResult } | null = null, tried = 0;
+      for (const P of shuffledGrid<TokenCarousel>(TOKEN_CAROUSEL.grid, rnd)) {
+        if (left() < 0) break;
+        const r = backtestTokenCarousel(tokens, P); tried++;
+        if (carouselValid(r).ok && (!best || r.returnPct > best.result.returnPct)) best = { params: P, result: r };
+      }
+      const before = st.tokens.params;
+      st.tokens = stepTrack(st.tokens, cur, best, tried, now);
+      if (JSON.stringify(before) !== JSON.stringify(st.tokens.params)) st.paper = { pos: null, trades: [], equity: 1 }; // nouveau réglage : l'essai repart de zéro
+      out.jetons = `${st.tokens.status} — ${st.tokens.why}`;
+    }
+    if (st.tokens.params) { st.paper = stepPaper(st.paper, st.tokens.params, tokens, now); out.essai = st.paper.pos ? `tient ${st.paper.pos.symbol} (à blanc)` : "USDC (à blanc)"; }
+  } else out.jetons = `prix indisponibles (${tokens.length} jeton(s))`;
+  // --- funding (bot 2) : historique de funding gardé en cache et complété chaque heure (peu de requêtes Hyperliquid :
+  // 4 marchés nouveaux au plus par passage), puis toutes les 6 h : 45 jours de bougies 1 h des 20 marchés suivis, par paquets espacés
+  const fcache = onHl() ? await updateFundingCache(now).catch(() => null) : null;
+  if (fcache) out.cache = `${Object.keys(fcache).length} marché(s) en cache`;
+  if (onHl() && fcache && isDue(st.funding.testedAt)) {
+    const pool = [...perpsMarkets()].filter((m) => (fcache[m.asset]?.length ?? 0) >= 900);
+    const markets: CarouselMarket[] = [];
+    for (let i = 0; i < pool.length; i += 5) {
+      if (i) await sleep(12_000); // poids des requêtes Hyperliquid étalé sur la minute
+      const got = await Promise.all(pool.slice(i, i + 5).map(async (m) => { const c = await getCandles(m.candles, "1h", 1080, now).catch(() => [] as Candle[]); return c.length >= 400 ? { name: m.asset, candles: c, funding: fcache[m.asset]!, ...(m.feePct ? { feePct: m.feePct } : {}) } : null; }));
+      markets.push(...got.filter((x): x is CarouselMarket => !!x));
+    }
+    if (markets.length >= 8) {
+      const o = { feePct: HL_RESEARCH_FEE, hourlyCost: 0.00002, leverageCap: PERPS_RULES.maxLeverage };
+      const left = timer(CAROUSEL_BUDGET_MS * 0.6);
+      const cur = st.funding.params ? backtestFundingCarousel(markets, st.funding.params, o) : null;
+      let best: { params: FundingCarousel; result: CarouselResult } | null = null, tried = 0;
+      for (const P of shuffledGrid<FundingCarousel>(CAROUSEL.grid, rnd)) {
+        if (left() < 0) break;
+        const r = backtestFundingCarousel(markets, P, o); tried++;
+        if (carouselValid(r).ok && (!best || r.returnPct > best.result.returnPct)) best = { params: P, result: r };
+      }
+      st.funding = stepTrack(st.funding, cur, best, tried, now);
+      out.funding = `${st.funding.status} — ${st.funding.why}`;
+    } else out.funding = `données insuffisantes (${markets.length} marché(s))`;
+  }
+  await db.from("app_kv").upsert({ key: "carousel", value: st, updated_at: new Date().toISOString() }, { onConflict: "key" });
+  return out;
+}
+
 /** Tableau des nouveaux agents (onglet Agents). */
 async function lot2Board() {
   const [{ data: uni }, { data: logs }, { data: arb }, { count: subs }, bots, { data: bkv }] = await Promise.all([
@@ -1178,6 +1294,7 @@ async function lot2Board() {
     readBots(),
     db.from("app_kv").select("value").eq("key", "bandit").limit(1),
   ]);
+  const car = await readCarousel().catch(() => null), pcfg = loadPerpsConfig(bots.perps.config);
   const B = ((bkv?.[0] as { value?: BanditState } | undefined)?.value) ?? null;
   const U = (uni ?? []) as UniverseRow[], L = (logs ?? []) as { agent: string; created_at: string; detail: string }[], A = (arb ?? []) as { created_at: string; kind: string; token: string; detail: string; net_pct: number; gross_pct: number }[];
   const pos = A.filter((x) => x.net_pct > 0);
@@ -1188,6 +1305,7 @@ async function lot2Board() {
     arb: { measures: A.length, positives: pos.length, best: [...A].sort((a, b) => b.net_pct - a.net_pct).slice(0, 5), since: A.at(-1)?.created_at ?? null },
     watchdog: { last: L.filter((x) => x.agent === "garde").slice(0, 5) },
     push: { subscribers: subs ?? 0 },
+    carousel: car ? { funding: car.funding, tokens: car.tokens, paper: { ...car.paper, trades: car.paper.trades.slice(-10).reverse() }, on: pcfg.carousel, autopilot: pcfg.autopilot } : null,
     bandit: B ? { seen: B.seen, skipped: B.skipped, taken: B.taken, recent: B.recent.slice(0, 8), avoid: toAvoid(B) } : null,
   };
 }
@@ -1349,6 +1467,11 @@ Deno.serve(async (req) => {
       const bandit = await runBandit().catch(err);
       return json({ watchdog, research, swap, bilan, selector, fresh, arb, costs, bandit, ...(hl ? { hl } : {}), ...(oi ? { oi } : {}) });
     }
+    if (route === "/carousel" && req.method === "POST") {
+      if (!TOKEN || !safeEqual(req.headers.get("x-cron-secret") ?? "", await cronSecret())) return json({ error: "interdit" }, 403);
+      await loadUniverse().catch(() => null);
+      return json(await runCarousel().catch((e: unknown) => ({ erreur: (e as Error).message })));
+    }
     if (route === "/tick" && req.method === "POST") {
       if (!TOKEN || !safeEqual(req.headers.get("x-cron-secret") ?? "", await cronSecret())) return json({ error: "interdit" }, 403);
       // les deux bots tournent en parallèle et indépendamment : la panne de l'un ne bloque jamais l'autre
@@ -1413,6 +1536,13 @@ Deno.serve(async (req) => {
       await updateCloseRequests((r) => { r[kind][key] = new Date().toISOString(); });
       await notify(`Fermeture demandée : ${pos.symbol ?? key} (${kind === "spot" ? "bot 1" : "bot 2"}), au prochain passage du bot`);
       return json({ ok: true });
+    }
+    if (req.method === "POST" && route === "/api/carousel") {
+      const b = (await req.json().catch(() => ({}))) as { on?: boolean };
+      const bots = await readBots(), on = b.on === true;
+      await setBot("perps", { config: { ...loadPerpsConfig(bots.perps.config), carousel: on } });
+      await notify(on ? "Carrousel du funding allumé : le bot 2 l'utilisera dès qu'il aura passé ses 3 jours d'essai" : "Carrousel du funding coupé (les positions déjà ouvertes sont gérées normalement)");
+      return json({ ok: true, on });
     }
     if (req.method === "POST" && route === "/api/daily-stop") {
       const b = (await req.json().catch(() => ({}))) as { on?: boolean };

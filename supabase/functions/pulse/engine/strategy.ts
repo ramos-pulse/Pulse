@@ -64,8 +64,22 @@ export const asInterval = (v: unknown): Interval => (v === "15m" ? "15m" : "1h")
 /** Un « plan » choisi par le chercheur : quel token, quelle stratégie, quels réglages, quelle unité de temps. */
 export type Confidence = "nouvelle" | "confirmée";
 export type SpotFamily = "tendance" | "rsi" | Exclude<SetupFamily, "range" | "funding">;
-export interface SpotPlan { symbol: string; family: SpotFamily; params: Params | RsiParams | SetupParams; interval: Interval; source: string; score: number; confidence: Confidence }
-export interface PerpsPlan { asset: string; family?: "tendance" | SetupFamily; params: Params | SetupParams; interval: Interval; source: string; score: number; confidence: Confidence }
+export interface SpotPlan { symbol: string; family: SpotFamily; params: Params | RsiParams | SetupParams; interval: Interval; source: string; score: number; confidence: Confidence; form?: number }
+export interface PerpsPlan { asset: string; family?: "tendance" | SetupFamily; params: Params | SetupParams; interval: Interval; source: string; score: number; confidence: Confidence; form?: number }
+/**
+ * CARROUSEL DE RISQUE (29/11) : la mise d'une stratégie suit sa forme en RÉEL (au moins FORM.minTrades vrais trades) :
+ * gains / pertes ≥ 2 → ×1,5 ; ≤ 0,5 → ×0,5 ; entre les deux, progressif ; en perte nette, jamais plus de ×1. Le plafond du risque
+ * total ouvert (TOTAL_RISK) ne change pas : la mise passe des stratégies en méforme vers celles en forme.
+ */
+export const FORM = { minTrades: 6, min: 0.5, max: 1.5 }; // 6 trades : même seuil que « confirmée »
+export function formOf(live: { trades: number; profitFactor: number; pnlUsd: number } | null | undefined): number {
+  if (!live || live.trades < FORM.minTrades) return 1;
+  const pf = Math.max(0, live.profitFactor);
+  let m = pf >= 1 ? 1 + Math.min(0.5, (pf - 1) / 2) : 0.5 + pf / 2;
+  if (live.pnlUsd < 0) m = Math.min(1, m);
+  return Math.round(Math.min(FORM.max, Math.max(FORM.min, m)) * 100) / 100;
+}
+const asForm = (v: unknown) => { const n = Number(v); return Number.isFinite(n) && n !== 1 ? { form: Math.min(FORM.max, Math.max(FORM.min, n)) } : {}; };
 /** Les bots apprennent du chercheur : une stratégie pas encore confirmée en réel est tradée avec 75 % du risque normal. */
 export const PROBATION_RISK = 0.75;
 export const riskFactor = (c: Confidence | undefined) => (c === "confirmée" ? 1 : PROBATION_RISK);
@@ -431,7 +445,7 @@ export function perpsSizing(equity: number, usdc: number, entry: number, stop: n
 export type PerpsMode = "normal" | "agressif";
 export interface PerpsConfig { mode: PerpsMode; aggr: number; maxLev: number; pilotAggressive: boolean; bias: number; trend: Params | null; source?: string; autopilot: boolean;
   plans: PerpsPlan[]; plan: PerpsPlan | null; // plans : une stratégie par marché (SOL, ETH, BTC) ; plan = la première (compatibilité)
-  maxPositions: number; vaultPct: number; partialTp: boolean; extraSoft: boolean; dailyStop: boolean } // bias : -100 = shorts seulement, 0 = équilibré, +100 = longs seulement
+  maxPositions: number; vaultPct: number; partialTp: boolean; extraSoft: boolean; dailyStop: boolean; carousel: boolean } // bias : -100 = shorts seulement, 0 = équilibré, +100 = longs seulement
 
 /** Mode agressif : risque doublé (plafond 3 %), levier jusqu'à x5, perte max 8 %/jour, trade même sans réglage validé. */
 export const AGGRESSIVE = { riskMult: 2, maxRisk: 0.03, maxLeverage: 5, dailyLoss: 0.08 };
@@ -470,7 +484,7 @@ export function loadPerpsConfig(raw: unknown): PerpsConfig {
   return { mode: aggr >= AGGR_AGGRESSIVE ? "agressif" : "normal", aggr, maxLev, pilotAggressive: o.pilotAggressive === true,
     bias: Number.isFinite(bias) ? Math.round(Math.min(100, Math.max(-100, bias))) : 0,
     trend: sanitizeTrend(o.trend), ...(typeof o.source === "string" ? { source: o.source.slice(0, 120) } : {}),
-    autopilot: o.autopilot === true, extraSoft: o.extraSoft === true, dailyStop: o.dailyStop === true, ...plansOf(o), ...protections(o) };
+    autopilot: o.autopilot === true, extraSoft: o.extraSoft === true, dailyStop: o.dailyStop === true, carousel: o.carousel !== false, ...plansOf(o), ...protections(o) };
 }
 
 /** Une stratégie par marché, PERPS_PLANS_MAX au maximum. Reprend l'ancien champ `plan` s'il n'y a pas encore de liste. */
@@ -488,7 +502,7 @@ export function sanitizePerpsPlan(raw: unknown): PerpsPlan | null {
   const fam = isSetup(x.family) ? x.family : isRange(x.params) ? "range" : null;
   const params = fam ? sanitizeSetup(fam, x.params) : sanitizeTrend(x.params);
   if (!params) return null;
-  return { asset: String(x.asset), ...(fam ? { family: fam } : {}), params, interval: asInterval(x.interval), source: String(x.source ?? "").slice(0, 120), score: Number(x.score) || 0, confidence: asConfidence(x.confidence) };
+  return { asset: String(x.asset), ...(fam ? { family: fam } : {}), params, interval: asInterval(x.interval), source: String(x.source ?? "").slice(0, 120), score: Number(x.score) || 0, confidence: asConfidence(x.confidence), ...asForm(x.form) };
 }
 
 /** Part de la taille normale accordée à un côté (1 = 100 %, 0 = côté désactivé). Le côté favorisé garde 100 %. */
@@ -931,7 +945,7 @@ export function sanitizeSpotPlans(raw: unknown): SpotPlan[] {
     const family: SpotFamily = x.family === "rsi" ? "rsi" : isSetup(x.family) && !PERPS_ONLY.includes(x.family) ? x.family as SpotFamily : "tendance";
     const params = family === "rsi" ? sanitizeRsi(x.params as Partial<RsiParams>) : family === "tendance" ? sanitizeTrend(x.params) : sanitizeSetup(family, x.params);
     if (!params) continue;
-    out.push({ symbol: String(x.symbol), family, params, interval: asInterval(x.interval), source: String(x.source ?? "").slice(0, 120), score: Number(x.score) || 0, confidence: asConfidence(x.confidence) });
+    out.push({ symbol: String(x.symbol), family, params, interval: asInterval(x.interval), source: String(x.source ?? "").slice(0, 120), score: Number(x.score) || 0, confidence: asConfidence(x.confidence), ...asForm(x.form) });
   }
   return out;
 }

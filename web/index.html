@@ -754,7 +754,7 @@ const TIPS = {
   train: "Profit factor sur la première partie de l'historique, celle qui a servi à régler la stratégie. S'il est bien plus faible que sur la période jamais vue, le bon résultat récent tient peut-être de la chance.",
   dd: "Plus forte baisse du capital, d'un sommet au creux suivant, pendant la période jamais vue. Plus c'est bas, plus la stratégie est tranquille à vivre.",
   luck: "Probabilité, calculée par le mathématicien, que ce résultat soit dû au hasard : avec des milliers de stratégies essayées, certaines gagnent par pure chance. Sous 20 % : talent probable. Au-dessus de 50 % : probablement de la chance, le pilote l'écarte.",
-  conf: "Nouvelle : tradée avec 75 % du risque normal tant que les vrais trades ne l'ont pas confirmée. Confirmée : elle a gagné en réel (profit factor ≥ 1,2 sur au moins 6 trades), elle passe à 100 %. Chaque semaine, la stratégie est re-testée sur les données récentes : si elle ne tient plus, elle est « périmée » et retirée.",
+  conf: "Nouvelle : tradée avec 75 % du risque normal tant que les vrais trades ne l'ont pas confirmée. Confirmée : elle a gagné en réel (profit factor ≥ 1,2 sur au moins 6 trades), elle passe à 100 %. Chaque semaine, la stratégie est re-testée sur les données récentes : si elle ne tient plus, elle est « périmée » et retirée. Carrousel de risque : après 6 vrais trades, la mise suit aussi la forme réelle (↑ jusqu’à ×1,5 si elle gagne nettement, ↓ jusqu’à ×0,5 si elle perd) ; le risque total ouvert reste plafonné.",
 };
 const FAM = { tendance: "tendance", rsi: "RSI", range: "range", orb: "ORB", vwap: "VWAP", squeeze: "compression", volume: "volume", funding: "funding", rebond: "rebond" };
 /** Ce que fait une stratégie, en mots simples (bulle sur sa description). */
@@ -804,7 +804,7 @@ function renderAg() {
   const keepDraft = $("#chatIn")?.value || "";
   const sc = S?.bots.spot.config || {}, pc = S?.bots.perps.config || {};
   const planLine = p => `<div class="row"><div data-tip="${esc(explain({...p, kind: p.asset ? "perps" : "spot", family: p.family || "tendance"}))}"><div class="l1">${esc(p.symbol || p.asset)} <span class="mut" style="font-weight:400">${FAM[p.family || "tendance"] || ""} · ${p.interval === "15m" ? "15 min" : "1 h"}</span></div><div class="l2">${esc(p.source)}</div></div>
-    <div class="r" data-tip="${TIPS.conf}"><span class="pill ${p.confidence === "confirmée" ? "ok" : "mid"}">${(() => { const soft = S.bots[p.asset ? "perps" : "spot"].config?.extraSoft, base = p.confidence === "confirmée" ? 100 : 75; return `${p.confidence === "confirmée" ? "confirmée" : "nouvelle"} · ${soft ? nf(base / 2, base % 2 ? 1 : 0) : base} %`; })()}</span></div></div>`;
+    <div class="r" data-tip="${TIPS.conf}"><span class="pill ${p.confidence === "confirmée" ? "ok" : "mid"}">${(() => { const soft = S.bots[p.asset ? "perps" : "spot"].config?.extraSoft, pct = (p.confidence === "confirmée" ? 100 : 75) * (p.form ?? 1) * (soft ? 0.5 : 1); return `${p.confidence === "confirmée" ? "confirmée" : "nouvelle"} · ${nf(pct, pct % 1 ? 1 : 0)} %${p.form ? (p.form > 1 ? " ↑" : " ↓") : ""}`; })()}</span></div></div>`;
   const manual = (!sc.autopilot && sc.plans?.length) || (!pc.autopilot && pc.plans?.length) || sc.source || pc.source;
   const A = {...(AG?.settings || {aggressive: false, nerve: 1, levels: ["Calme", "Normal", "Nerveux", "Très nerveux"]}), ...(window.__agDraft || {})}; // brouillon non enregistré conservé
   const nerveTxt = n => ["Calme : seulement des stratégies lentes et posées (bougies 1 h, cassures longues). Moins de trades.",
@@ -1151,6 +1151,20 @@ function lot2Cards() {
       <div class="agh">${avatar("arb", true)}<div><div class="v txt" style="font-weight:600">${arb.measures} mesure(s) · ${arb.positives} positive(s) après frais</div><div class="l2">agent coupé le 29/11 (trop peu d'écarts rentables) · mesures gardées pour mémoire</div></div></div>
       <p class="sub" style="margin:10px 0 0">Il compare les prix d'un même token entre les DEX et teste des allers-retours USDC → token → USDC, frais déduits. Il n'engage aucun argent : on ne passera au réel que si des gains se répètent.</p>
       ${arb.best.length ? fold("arb", `Meilleures mesures (${arb.best.length})`, arb.best.map(o => `<div class="row" style="padding:7px 0"><div class="l1" style="font-size:15px">${esc(o.token)} <span class="mut" style="font-weight:400;font-size:13px">${esc(o.kind)} · ${ago(o.created_at)}</span></div><div class="r ${cl(o.net_pct)}">${sg(o.net_pct)} %</div></div>`).join("")) : ""}</div>
+    ${(() => { const C = A.carousel; if (!C) return ""; // 29/11 : carrousels
+      const ST = {recherche: ["mid", "recherche"], essai: ["mid", "essai 3 j"], actif: ["ok", "actif"]};
+      const pill = t => `<span class="pill ${ST[t.status][0]}">${ST[t.status][1]}</span>`;
+      const res = t => t.result ? `<div class="sub2" style="font-size:12px">${nf(t.result.trades, 0)} trades sur 45 j · ${sg(t.result.returnPct, 1)} % · gains/pertes ${nf(t.result.profitFactor)} · 3 périodes : ${t.result.thirds.map(x => nf(x.pf)).join(" / ")}</div>` : "";
+      const F = C.funding, T = C.tokens, P = C.paper, fp = F.params, tp = T.params;
+      const paperPnl = (P.equity - 1) * 100;
+      return `<div class="eyebrow">Carrousels</div><div class="card">
+      <div class="row" style="padding:6px 0"><div class="l2" style="margin:0"><b>Funding · bot 2</b> ${pill(F)}<div class="sub2" style="font-size:12px">${esc(F.why)}</div>${fp ? `<div class="sub2" style="font-size:12px">les ${fp.top} marché(s) au funding le plus extrême · seuil ${nf(fp.level * 100, 4)} %/h · stop ${nf(fp.stopAtr, 1)} ATR · ${fp.hold} h${fp.run ? " · laisse courir" : ""}</div>` : ""}${res(F)}</div>
+      <div class="r"><button class="tg ${C.on ? "on" : ""}" data-qcar="1">${C.on ? "Allumé" : "Coupé"}</button></div></div>
+      ${F.status === "actif" && C.on && !C.autopilot ? `<p class="sub" style="margin:6px 0 0">Il attend le pilote automatique du bot 2 pour trader.</p>` : ""}
+      <div class="row" style="padding:6px 0"><div class="l2" style="margin:0"><b>Jetons · bot 1</b> ${pill(T)} <span class="mut">à blanc</span><div class="sub2" style="font-size:12px">${esc(T.why)}</div>${tp ? `<div class="sub2" style="font-size:12px">le jeton le plus fort sur ${tp.look} h au-dessus de sa moyenne ${tp.ema} h, sinon USDC · change si +${nf(tp.edge * 100, 0)} % d'écart, après ${tp.minHold} h</div>` : ""}${res(T)}</div>
+      <div class="r ${cl(paperPnl)}">${P.pos ? esc(P.pos.symbol) : "USDC"}<div class="sub2">${sg(paperPnl, 1)} % à blanc</div></div></div>
+      <p class="sub" style="margin:10px 0 0">Funding : chaque heure, seuls les marchés où la foule paie le plus cher peuvent ouvrir un trade « funding extrême », avec 75 % du risque normal. Il ne trade qu'après 3 jours d'essai validés, et il est retiré dès qu'il échoue sur les prix récents. Jetons : essai sans argent pour l'instant (on décidera du passage au réel au vu des résultats).</p>
+      ${P.trades.length ? fold("carjet", `Essai à blanc des jetons (${P.trades.length})`, P.trades.map(x => `<div class="row" style="padding:7px 0"><div class="l2" style="margin:0">${esc(x.symbol)} · ${x.reason === "rotation" ? "remplacé par plus fort" : x.reason === "sous_moyenne" ? "repassé sous sa moyenne" : esc(x.reason)}<div class="sub2" style="font-size:12px">tenu ${ago(x.t0)} → ${ago(x.t)}</div></div><div class="r ${cl(x.pnlPct)}">${sg(x.pnlPct, 1)} %</div></div>`).join("")) : ""}</div>`; })()}
     ${(() => { const B = A.bandit; if (!B) return ""; // 29/11 : bandit sur papier
       const net = -B.skipped.pnl, KEY = k => { const [bot, fam, reg, ses] = k.split("|"); return `${bot === "perps" ? "Bot 2" : "Bot 1"} · ${esc(fam)}${reg ? " · régime " + esc(reg) : ""}${ses ? " · " + esc(ses) : ""}`; };
       return `<div class="eyebrow">Apprentissage · bandit sur papier</div><div class="card">
@@ -1331,6 +1345,7 @@ async function quickApply(what, v) {
     if (what === "nerve") { await api("/api/research/settings", {method: "POST", body: JSON.stringify({nerve: v, aggressive: !!sc.researchAggressive})}); toast(`Nervosité : ${["Calme", "Normal", "Nerveux", "Très nerveux"][v]}`); }
     if (what === "agag") { await api("/api/research/settings", {method: "POST", body: JSON.stringify({aggressive: v, nerve: sc.nerve ?? 1})}); toast(v ? "Agents en mode agressif" : "Agents en mode normal"); }
     if (what.startsWith("soft-")) { const kind = what.slice(5), r = await api("/api/extra-soft", {method: "POST", body: JSON.stringify({on: v, kind})}); toast(`${kind === "spot" ? "Bot spot" : "Bot perps"} : extra souple ${v ? "activé" : "coupé"} · ${r.pilot}`); }
+    if (what === "car") { await api("/api/carousel", {method: "POST", body: JSON.stringify({on: v})}); if (AGS?.carousel) AGS.carousel.on = v; toast(v ? "Carrousel du funding allumé" : "Carrousel du funding coupé"); }
     if (what === "day") { await api("/api/daily-stop", {method: "POST", body: JSON.stringify({on: v})}); toast(v ? "Stop du jour activé" : "Stop du jour coupé : les bots continuent de trader"); }
     if (what === "fresh") { await api("/api/agents/fresh", {method: "POST", body: JSON.stringify({on: v})}); toast(v ? "Agent nouveaux tokens : achats activés" : "Agent nouveaux tokens : observation seulement"); }
   } catch (e) {}
@@ -1365,6 +1380,7 @@ document.addEventListener("click", async e => {
   if (t.dataset.qag) { const on = !S.bots.spot.config?.researchAggressive; return on ? quickConfirm("agag", 1, "Mode agressif des agents : critères de validation assouplis et agressivité perps appliquée même en pilote automatique. Plus de trades, moins sûrs.") : quickApply("agag", false); }
   if (t.dataset.qsoft) { const k = t.dataset.qsoft === "perps" ? "perps" : "spot", on = !S.bots[k].config?.extraSoft;
     return on ? quickConfirm("soft-" + k, 1, `Mode EXTRA SOUPLE pour le ${k === "spot" ? "bot spot" : "bot perps"} : le chercheur accepte presque toutes les stratégies positives (≥ 3 trades, PF ≥ 1), et si rien ne passe le pilote prend quand même la meilleure. Chaque trade prend la moitié du risque normal. ${k === "spot" ? "L'agent nouveaux tokens devient moins exigeant (les contrôles anti-arnaque restent). " : ""}Plus de trades, mais moins prouvés : attends-toi à des pertes.`) : quickApply("soft-" + k, false); }
+  if (t.dataset.qcar) { const on = !AGS?.carousel?.on; return quickApply("car", on); }
   if (t.dataset.qday) { const on = !S.bots.spot.config?.dailyStop; return quickApply("day", on); }
   if (t.dataset.qfresh) { const on = !S.bots.spot.config?.newTokens; return on ? quickConfirm("fresh", 1, "Agent nouveaux tokens : il achètera (2 à 5 $ par token) des tokens lancés depuis moins de 24 h qui passent les garde-fous. Terrain très risqué.") : quickApply("fresh", false); }
   if (t.dataset.qok) { closeSheet(); const v = t.dataset.qv; return quickApply(t.dataset.qok, v === "1" && ["agag", "fresh", "soft-spot", "soft-perps"].includes(t.dataset.qok) ? true : +v); }

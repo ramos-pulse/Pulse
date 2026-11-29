@@ -3,6 +3,7 @@
 // - Seuls les champs modifiés par le moteur sont réécrits : une pause demandée depuis l'app pendant un tick n'est jamais écrasée.
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { env } from "./engine/solana.ts";
+import type { PerpsPlan } from "./engine/strategy.ts";
 
 export type BotKind = "spot" | "perps";
 export type BotStatus = "stopped" | "running" | "paused" | "success" | "destroyed";
@@ -43,6 +44,8 @@ export interface Store {
   closeRequests?: Set<string>;
   /** La demande de fermeture a été traitée (position fermée, vente envoyée, ou position déjà absente). */
   closeDone?(key: string): void;
+  /** 29/11 : stratégies du carrousel du funding pour ce passage (marchés au funding le plus extrême du moment). */
+  extraPlans?: PerpsPlan[];
 }
 
 const LOCK_MS = 140_000;
@@ -50,6 +53,7 @@ const LOCK_MS = 140_000;
 export class DbStore implements Store {
   closeRequests?: Set<string>;
   closeDone?: (key: string) => void;
+  extraPlans?: PerpsPlan[];
   private dirty: Partial<BotState> = {};
   private inserts: (TradeRow & { bot: BotKind })[] = [];
   private messages: string[] = [];
