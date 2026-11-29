@@ -16,7 +16,7 @@ import {
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, expectedMove, runnerStop, RUNNER, type FundingParams } from "./setups.ts";
-import { addToVault, applyTransfer, beStop, coolAggr, dayLock, SAME_SIDE, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects } from "./strategy.ts";
+import { addToVault, applyTransfer, beStop, coolAggr, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects } from "./strategy.ts";
 
 type Admin = Store;
 type PerpsRow = BotState;
@@ -385,9 +385,9 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const sig = setup ? setupSignal(setup, c, sideMult(cfg.bias, "short") > 0, plan.params as SetupParams, extra) : trendSignal(c, sideMult(cfg.bias, "short") > 0, params);
       const mult = sig.side ? sideMult(cfg.bias, sig.side) : 0;
       if (!sig.side || mult === 0) { notes.push(sig.side ? `${plan.asset} : ${sig.side} désactivé par ta barre longs/shorts` : `${plan.asset} : ${sig.reason}`); continue; }
-      // 29/11 : au plus SAME_SIDE.max positions dans le même sens
-      const same = held.filter((h) => h.side === sig.side).length;
-      if (same >= SAME_SIDE.max) { notes.push(`${plan.asset} : ${sig.side} ignoré, déjà ${same} position(s) ${sig.side === "long" ? "longues" : "courtes"} (maximum ${SAME_SIDE.max} dans le même sens)`); continue; }
+      // 29/11 : positions dans le même sens — les protégées (stop à l'entrée ou mieux) ne comptent pas ; la 3e prend la moitié du risque
+      const ss = sameSideRisk(held, sig.side), sideTxt = sig.side === "long" ? "longues" : "courtes";
+      if (ss.mult === 0) { notes.push(`${plan.asset} : ${sig.side} ignoré, déjà ${ss.open} position(s) ${sideTxt} non protégées (maximum ${SAME_SIDE.hardMax})`); continue; }
       const price = mids[plan.asset] ?? 0;
       if (!(price > 0)) { notes.push(`${plan.asset} : prix indisponible`); continue; }
       // 28/11 : rebond — l'objectif doit valoir 4 fois l'aller-retour Hyperliquid (même règle que le chercheur)
@@ -399,7 +399,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const conv = conviction(plan.score);
       const confidence = riskFactor(plan.confidence) * (plan.form ?? 1) * (cfg.extraSoft ? EXTRA_SOFT.riskMult : 1); // 29/11 : × la forme en réel (carrousel de risque)
       const vol = volScale(c);
-      const wanted = Math.min(L.maxRisk, Math.min(L.maxRisk, riskPerTrade(brain) * L.riskMult * conv) * mult * confidence * vol) * dayLock(mem.dayStartValue, value); // 29/11 : × cliquet de journée // 29/11 : la forme ne dépasse jamais le plafond par trade
+      const wanted = Math.min(L.maxRisk, Math.min(L.maxRisk, riskPerTrade(brain) * L.riskMult * conv) * mult * confidence * vol) * dayLock(mem.dayStartValue, value) * ss.mult; // 29/11 : × cliquet de journée × 3e position du même sens (moitié) // 29/11 : la forme ne dépasse jamais le plafond par trade
       const room = L.maxRisk * TOTAL_RISK.perpsMult - openRisk(held, value);
       const risk = Math.min(wanted, room);
       if (risk < 0.002) { notes.push(`${plan.asset} : risque total des positions déjà au plafond`); continue; }
@@ -419,7 +419,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
         posParams: plan.params, posInterval: iv, source, ...(setup ? { strategy: setup } : {}),
         ...((): Partial<Position> => { const regime = liveRegimeOf(c); return regime ? { regime, regimeFit: regimeFitLabel(setup ?? plan.family ?? "tendance", regime) } : {}; })(), ...("target" in sig && sig.target != null ? { target: (sig.target as number) + (fill.avgPx - sig.price) } : {}),
         collateralUsd: (fill.size * fill.avgPx) / lev, sizeUsd: fill.size * fill.avgPx, coinSize: fill.size,
-        why: `${sig.reason} · stratégie : ${source} · ${L.name.toLowerCase()}, risque ${(size.risk * 100).toFixed(1)} %, levier x${lev} (marge isolée)${conv !== 1 ? `, confiance ×${conv}` : ""}${vol < 1 ? `, taille réduite (marché agité ×${vol})` : ""}${mem.vault ? ` (coffre de ${mem.vault.toFixed(2)} $ exclu)` : ""}`,
+        why: `${sig.reason} · stratégie : ${source}${ss.mult < 1 ? ` · 3e position ${sig.side === "long" ? "longue" : "courte"} non protégée : mise ÷2` : ""} · ${L.name.toLowerCase()}, risque ${(size.risk * 100).toFixed(1)} %, levier x${lev} (marge isolée)${conv !== 1 ? `, confiance ×${conv}` : ""}${vol < 1 ? `, taille réduite (marché agité ×${vol})` : ""}${mem.vault ? ` (coffre de ${mem.vault.toFixed(2)} $ exclu)` : ""}`,
       };
       try {
         pos.stopOid = await hlPlaceStop(creds.key, asset, sig.side, fill.size, fillStop);

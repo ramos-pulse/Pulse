@@ -142,7 +142,7 @@ test("29/11 bot 2 : « Agressif » redescend à « Normal » après 3 pertes d'a
   assert.deepEqual(coolAggr(3, 1), { level: 3, cooled: false });
   assert.deepEqual(coolAggr(1, -5), { level: 1, cooled: false }, "déjà Normal : rien ne change");
   assert.deepEqual(coolAggr(0, -5), { level: 0, cooled: false }, "Calme reste Calme");
-  assert.equal(SAME_SIDE.max, 2);
+  assert.equal(SAME_SIDE.max, 2); assert.equal(SAME_SIDE.hardMax, 3);
 });
 
 import { beStop, dayLock, tightMult, trailStop } from "../supabase/functions/pulse/engine/strategy.ts";
@@ -172,4 +172,17 @@ test("29/11 pause après une perte : coupable depuis l'app", () => {
   const mem = () => ({ cooldownUntil: now + 30 * 60_000 }) as never;
   assert.match(riskGate(mem(), 40, now, Infinity)!, /pause après une perte/);
   assert.equal(riskGate(mem(), 40, now, Infinity, false), null);
+});
+
+import { isProtected, sameSideRisk } from "../supabase/functions/pulse/engine/strategy.ts";
+test("même sens : les positions protégées ne comptent pas, la 3e prend la moitié du risque", () => {
+  const L = (entry: number, stop: number) => ({ side: "long" as const, entry, stop });
+  const S = (entry: number, stop: number) => ({ side: "short" as const, entry, stop });
+  assert.equal(isProtected(L(100, 100.2)), true); assert.equal(isProtected(L(100, 98)), false);
+  assert.equal(isProtected(S(100, 99.8)), true); assert.equal(isProtected(S(100, 101)), false);
+  assert.deepEqual(sameSideRisk([L(100, 98)], "long"), { mult: 1, open: 1 });
+  assert.deepEqual(sameSideRisk([L(100, 98), L(50, 49)], "long"), { mult: 0.5, open: 2 });
+  assert.deepEqual(sameSideRisk([L(100, 98), L(50, 49), L(10, 9)], "long"), { mult: 0, open: 3 });
+  assert.deepEqual(sameSideRisk([L(100, 100.2), L(50, 49), L(10, 9)], "long"), { mult: 0.5, open: 2 });
+  assert.deepEqual(sameSideRisk([L(100, 98), L(50, 49), L(10, 9)], "short"), { mult: 1, open: 0 });
 });
