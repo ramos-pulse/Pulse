@@ -13,7 +13,7 @@ import { FRESH, freshAffordable, freshStake, pumpWait } from "./agents.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type SetupParams, extendOnTime, EDGE, expectedMove, FAMILY_NAMES } from "./setups.ts";
 import { COSTS, spotFee } from "./costs.ts";
 import { adviseSignal } from "./ai.ts";
-import { addToVault, applyTransfer, beStop, dayLock, exitRecord, trackPeak, conviction, pruneSignal, atr, detectTransfer, DEFAULT_PARAMS, dayKey, exitCheck, loadConfig, loadMemory, marketFilter, migratePositions, missionEnd, PARTIAL, PRESETS, RISK, riskFactor, riskGate, EXTRA_SOFT, cooldownMs, exitSlippageBps, floorOf, solReserveAlert, volScale, groupOf, LIQUIDITY, type SpotFamily, rsiExitSignal, rsiSignal, RULES, sampleCurve, SOL_MINT, TOKENS, allTokens, type TokenInfo, TOTAL_RISK, tradable, trailStop, trendSignal, USDC_MINT, type Interval, type Memory, type Params, type Position, type RsiParams, type Signal, type SpotConfig, type SpotStrategy, lossPause, stopProtects, spotOrderSize } from "./strategy.ts";
+import { addToVault, applyTransfer, beStop, dayLock, exitRecord, trackPeak, trackTrough, conviction, pruneSignal, atr, detectTransfer, DEFAULT_PARAMS, dayKey, exitCheck, loadConfig, loadMemory, marketFilter, migratePositions, missionEnd, PARTIAL, PRESETS, RISK, riskFactor, riskGate, EXTRA_SOFT, cooldownMs, exitSlippageBps, floorOf, solReserveAlert, volScale, groupOf, LIQUIDITY, type SpotFamily, rsiExitSignal, rsiSignal, RULES, sampleCurve, SOL_MINT, TOKENS, allTokens, type TokenInfo, TOTAL_RISK, tradable, trailStop, trendSignal, USDC_MINT, type Interval, type Memory, type Params, type Position, type RsiParams, type Signal, type SpotConfig, type SpotStrategy, lossPause, stopProtects, spotOrderSize } from "./strategy.ts";
 
 type Admin = Store;
 type BotRow = BotState;
@@ -270,6 +270,7 @@ export async function runTick(admin: Admin): Promise<string> {
       const pnlPct = p.costUsd ? (((b.ui[p.key] ?? 0) * livePrice) / p.costUsd - 1) * 100 : (livePrice / entry - 1) * 100;
       p.live = { price: livePrice, pnlPct, at: now };
       p.peak = trackPeak("long", p.peak, entry, livePrice); // 29/11 : gain maximal atteint (apprentissage des sorties)
+      p.trough = trackTrough("long", p.trough, entry, livePrice); // 29/11 : pire prix atteint (le creux)
       // Sortie d'urgence : la liquidité du token s'effondre (souvent le début d'une arnaque) — vérifiée toutes les 10 minutes
       let liqOut: string | null = null;
       if (p.liqAtEntry && now - (p.liqCheckedAt ?? 0) >= (isFresh ? 55_000 : LIQUIDITY.checkMs)) { // nouveaux tokens : à chaque minute

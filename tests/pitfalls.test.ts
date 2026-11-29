@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PUMP, pumpWait } from "../supabase/functions/pulse/engine/agents.ts";
-import { btcWind, windBlocks, WIND, type Candle } from "../supabase/functions/pulse/engine/strategy.ts";
+import { btcWind, windBlocks, WIND, trackPeak, trackTrough, type Candle } from "../supabase/functions/pulse/engine/strategy.ts";
 import { isStale, STALE } from "../supabase/functions/pulse/engine/candles.ts";
 import { settingChanges } from "../supabase/functions/pulse/engine/settingslog.ts";
 
@@ -64,4 +64,13 @@ test("journal des réglages : avant → après, en mots, sans les choix du pilot
   assert.deepEqual(settingChanges({ status: "running", config: { a: 1 } }, { status: "running", config: { a: 1 } }), []);
   assert.deepEqual(settingChanges({ config: { nouveauReglage: 1 } }, { config: {} }), ["nouveauReglage : 1 → —"]);
   assert.deepEqual(settingChanges({ config: { breakerTrippedAt: null } }, { config: { breakerTrippedAt: 1, breakerBase: 20 } }), []); // coupe-circuit : interne
+});
+
+test("meilleur et pire prix d'une position : long et short", () => {
+  let peak: number | undefined, trough: number | undefined;
+  for (const px of [100, 97, 104, 99]) { peak = trackPeak("long", peak, 100, px); trough = trackTrough("long", trough, 100, px); }
+  assert.equal(peak, 104); assert.equal(trough, 97);
+  peak = trough = undefined;
+  for (const px of [70.7, 71.5, 69.8, 70.4]) { peak = trackPeak("short", peak, 70.7, px); trough = trackTrough("short", trough, 70.7, px); }
+  assert.equal(peak, 69.8); assert.equal(trough, 71.5); // short : le meilleur est le plus bas, le pire le plus haut
 });

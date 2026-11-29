@@ -378,6 +378,7 @@ function missionCard(kind, title) {
           <div><div class="k">Vaut maintenant</div><div class="v ${cl(now != null ? now - stake : null)}">${now != null ? nf(now) + " $" : "—"}</div></div>
           <div><div class="k">${kind === "perps" ? "Taille" : "Gain"}</div><div class="v ${kind === "perps" ? "" : cl(now != null ? now - stake : null)}">${kind === "perps" ? (p.sizeUsd ? nf(p.sizeUsd) + " $" : "—") : now != null ? sg(now - stake) + " $" : "—"}</div></div></div>`; })()}
       ${realBlock(p, kind, usd)}
+      ${extremesBlock(p)}
       ${posBar(p)}
       <button class="btn sm" style="width:100%;margin-top:10px" data-chart="${kind}|${esc(p.symbol)}|${p.interval === "15m" ? "15m" : "1h"}">📈 Graphique et trades</button>
       <button class="btn sm" style="width:100%;margin-top:8px;border-color:var(--red);color:var(--red)" data-close="${kind}|${esc(p.key)}|${esc(p.symbol)}">✕ Fermer ce trade</button></details>`;
@@ -1097,6 +1098,16 @@ function realNet(p, kind, usd) {
   }
   const qty = p.costUsd ? p.costUsd / entry : null; if (!qty) return null;
   return { now: usd, atStop: stop ? (stop - entry) * qty : null, fees: null, approx: !!p.quoteErr };
+}
+/** 29/11 : meilleur prix (« ATH » de la position) et pire prix (« creux ») atteints depuis l'entrée, relevés à chaque passage. */
+function extremesBlock(p) {
+  const e = p.entry; if (!e || (p.peak == null && p.trough == null)) return "";
+  const pct = (x) => x == null ? null : (p.side === "short" ? (e - x) / e : (x - e) / e) * 100; // en % dans le sens de la position
+  const cell = (k, tip, x) => `<div data-tip="${tip}"><div class="k">${k}</div><div class="v">${x == null ? "—" : `${px(x)} $ <span class="${cl(pct(x))}" style="font-size:.8em">${sg(pct(x), 1)} %</span>`}</div></div>`;
+  return `<div class="grid g3" style="margin-top:8px">
+    ${cell("Meilleur (ATH)", `Meilleur prix atteint depuis l'entrée (le plus ${p.side === "short" ? "bas pour un short" : "haut"}), relevé à chaque passage du bot (toutes les minutes).`, p.peak)}
+    ${cell("Pire (creux)", `Pire prix atteint depuis l'entrée (le plus ${p.side === "short" ? "haut pour un short" : "bas"}), relevé à chaque passage du bot. Suivi depuis le 29/11 au soir : « — » pour les positions plus anciennes tant qu'il n'a pas été relevé.`, p.trough)}
+    <div></div></div>`;
 }
 function realBlock(p, kind, usd) {
   const r = realNet(p, kind, usd); if (!r) return "";

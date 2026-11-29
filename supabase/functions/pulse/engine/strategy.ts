@@ -562,6 +562,7 @@ export interface Position {
   halfPnl?: number;
   iaP?: number;              // 29/11 : avis de l'IA prédictive à l'entrée (probabilité, sur papier)
   peak?: number;             // 29/11 : meilleur prix atteint depuis l'entrée (apprentissage des sorties)
+  trough?: number;           // 29/11 : pire prix atteint depuis l'entrée (relevé à chaque passage)
   runnerSince?: number;
   stopPx?: number;           // Hyperliquid : niveau de ce stop
   coinSize?: number;         // Hyperliquid : taille en unités du marché
@@ -934,6 +935,8 @@ export function sameSideRisk(held: { side?: Side; entry?: number; stop?: number 
 }
 /** 29/11 : meilleur prix atteint dans le sens de la position (gain maximal), suivi à chaque passage. */
 export const trackPeak = (side: Side, peak: number | undefined, entry: number, price: number) => side === "long" ? Math.max(peak ?? entry, price) : Math.min(peak ?? entry, price);
+/** 29/11 : pire prix atteint depuis l'entrée (le « creux » de la position, affiché dans l'appli à côté du meilleur). */
+export const trackTrough = (side: Side, trough: number | undefined, entry: number, price: number) => side === "long" ? Math.min(trough ?? entry, price) : Math.max(trough ?? entry, price);
 /** 29/11 : ce que l'apprentissage des sorties garde d'une position fermée (dans le détail du trade). */
 export function exitRecord(p: { side?: Side; entry?: number; initialRisk?: number; openedAt?: number; peak?: number; strategy?: string; posInterval?: Interval; posParams?: unknown } | undefined, exitPx: number | undefined) {
   if (!p?.entry || !p.side) return {};
