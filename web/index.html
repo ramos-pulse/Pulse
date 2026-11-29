@@ -1027,14 +1027,15 @@ function posBar(p) {
   const target = p.target ?? (long ? entry + 2 * r0 : entry - 2 * r0);
   if (!(Math.abs(target - stop) > 0)) return "";
   const f = v => long ? (v - stop) / (target - stop) : (stop - v) / (stop - target); // 0 = stop, 1 = objectif
-  const lo = Math.min(0, f(cur)), hi = Math.max(1, f(cur)), at = v => (f(v) - lo) / (hi - lo) * 100;
+  // 29/11 : l'entrée compte aussi dans l'échelle (stop passé au-delà de l'entrée → l'entrée est à gauche du stop : avant, la barre sortait de la carte)
+  const lo = Math.min(0, f(cur), f(entry)), hi = Math.max(1, f(cur), f(entry)), at = v => Math.max(0, Math.min(100, (f(v) - lo) / (hi - lo) * 100));
   const S = at(stop), T = at(target), E = at(entry), C = at(cur), win = long ? cur >= entry : cur <= entry;
   const prog = Math.max(0, Math.min(100, f(cur) * 100));
   const locked = long ? stop >= entry : stop <= entry; // stop au prix d'entrée ou mieux : plus de perte possible (hors frais)
   return `<div class="pbar" data-tip="Progression de la position, du stop (à gauche) à l'objectif ${p.target ? "fixé par la stratégie" : "indicatif (2 fois le risque de départ)"} (à droite) : ${nf(prog, 0)} % du chemin.${locked ? " Le stop protège déjà l'entrée." : ""}"><div class="t" style="left:${S}%;right:${100 - T}%"></div>
     <div class="f" style="left:${Math.min(E, C)}%;width:${Math.abs(C - E)}%;background:${win ? "var(--green)" : "var(--red)"};opacity:.75"></div>
     <div class="m" style="left:${E}%"></div><div class="n" style="left:${C}%"></div></div>
-    <div class="pl">${locked ? `<span class="up">stop ${px(stop)} 🔒</span>` : `<span class="down">stop ${px(stop)}</span><span>entrée ${px(entry)}</span>`}<span class="up">${p.target ? "objectif" : "2R"} ${px(target)}</span></div>`;
+    <div class="pl">${locked ? (f(entry) < 0 ? `<span>entrée ${px(entry)}</span><span class="up">stop ${px(stop)} 🔒</span>` : `<span class="up">stop ${px(stop)} 🔒</span>`) : `<span class="down">stop ${px(stop)}</span><span>entrée ${px(entry)}</span>`}<span class="up">${p.target ? "objectif" : "2R"} ${px(target)}</span></div>`;
 }
 
 /** Graphique de prix d'une position : bougies, entrée, stop, objectif et trades passés. */
