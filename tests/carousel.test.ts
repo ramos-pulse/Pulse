@@ -142,7 +142,7 @@ test("29/11 bot 2 : « Agressif » redescend à « Normal » après 3 pertes d'a
   assert.deepEqual(coolAggr(3, 1), { level: 3, cooled: false });
   assert.deepEqual(coolAggr(1, -5), { level: 1, cooled: false }, "déjà Normal : rien ne change");
   assert.deepEqual(coolAggr(0, -5), { level: 0, cooled: false }, "Calme reste Calme");
-  assert.equal(SAME_SIDE.max, 2);
+  assert.equal(SAME_SIDE.max, 2); assert.equal(SAME_SIDE.hardMax, 3);
 });
 
 import { beStop, dayLock, tightMult, trailStop } from "../supabase/functions/pulse/engine/strategy.ts";

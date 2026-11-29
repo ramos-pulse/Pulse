@@ -72,3 +72,16 @@ test("IA : AUC et bilan sur papier", () => {
   assert.deepEqual(s, { n: 3, passed: 2, lossesAvoided: 1, winsMissed: 1, net: -1 });
   assert.equal(AI.threshold, 0.5);
 });
+
+import { isProtected, sameSideRisk } from "../supabase/functions/pulse/engine/strategy.ts";
+test("même sens : les positions protégées ne comptent pas, la 3e prend la moitié du risque", () => {
+  const L = (entry: number, stop: number) => ({ side: "long" as const, entry, stop });
+  const S = (entry: number, stop: number) => ({ side: "short" as const, entry, stop });
+  assert.equal(isProtected(L(100, 100.2)), true); assert.equal(isProtected(L(100, 98)), false);
+  assert.equal(isProtected(S(100, 99.8)), true); assert.equal(isProtected(S(100, 101)), false);
+  assert.deepEqual(sameSideRisk([L(100, 98)], "long"), { mult: 1, open: 1 });
+  assert.deepEqual(sameSideRisk([L(100, 98), L(50, 49)], "long"), { mult: 0.5, open: 2 }, "3e longue : moitié");
+  assert.deepEqual(sameSideRisk([L(100, 98), L(50, 49), L(10, 9)], "long"), { mult: 0, open: 3 }, "4e : refusée");
+  assert.deepEqual(sameSideRisk([L(100, 100.2), L(50, 49), L(10, 9)], "long"), { mult: 0.5, open: 2 }, "une protégée libère une place");
+  assert.deepEqual(sameSideRisk([L(100, 98), L(50, 49), L(10, 9)], "short"), { mult: 1, open: 0 }, "l'autre sens n'est pas concerné");
+});

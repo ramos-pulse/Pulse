@@ -921,7 +921,16 @@ export const HALF = { atR: 2, fraction: 0.5 };
 /** Risque total ouvert (toutes positions d'un bot) : la perte si TOUS les stops sont touchés ne dépasse pas ce plafond. */
 export const TOTAL_RISK = { spot: 0.03, perpsMult: 1.5 };
 /** 29/11 bot 2 : au plus 2 positions dans le même sens (3 shorts ensemble perdent ensemble si le marché se retourne). */
-export const SAME_SIDE = { max: 2 };
+/**
+ * 29/11 bot 2 : positions dans le même sens. Une position protégée (stop au prix d'entrée ou mieux : elle ne peut plus perdre)
+ * ne compte pas. Jusqu'à `max` positions non protégées : mise normale ; la suivante : mise × `extraRisk` ; au-delà : refusée.
+ */
+export const SAME_SIDE = { max: 2, extraRisk: 0.5, hardMax: 3 };
+export const isProtected = (p: { side?: Side; entry?: number; stop?: number }) => !!p.entry && p.stop != null && (p.side === "short" ? p.stop <= p.entry : p.stop >= p.entry);
+export function sameSideRisk(held: { side?: Side; entry?: number; stop?: number }[], side: Side): { mult: number; open: number } {
+  const open = held.filter((h) => h.side === side && !isProtected(h)).length;
+  return { mult: open < SAME_SIDE.max ? 1 : open < SAME_SIDE.hardMax ? SAME_SIDE.extraRisk : 0, open };
+}
 /** 29/11 : meilleur prix atteint dans le sens de la position (gain maximal), suivi à chaque passage. */
 export const trackPeak = (side: Side, peak: number | undefined, entry: number, price: number) => side === "long" ? Math.max(peak ?? entry, price) : Math.min(peak ?? entry, price);
 /** 29/11 : ce que l'apprentissage des sorties garde d'une position fermée (dans le détail du trade). */
