@@ -25,6 +25,8 @@ import { mergePartials, type TradeRow } from "./engine/trades.ts";
 import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engine/bandit.ts";
 import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams } from "./engine/setups.ts";
 import { fundingHistory } from "./engine/funding.ts";
+import { backtestGrid, type GridParams } from "./engine/grid.ts";
+import { AI, FEATURES as AI_FEATURES, loadModel, paperScore, samples as aiSamples, train as aiTrain, type AiModel, type Sample } from "./engine/ai.ts";
 import { addToLab, labBias, labView, loadLab, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState } from "./engine/exitlab.ts";
 import { backtestFundingCarousel, backtestTokenCarousel, CAROUSEL, CAROUSEL_RUN_MS, carouselValid, loadCarouselState, shuffledGrid, stepPaper, stepTrack, TOKEN_CAROUSEL, type CarouselMarket, type CarouselResult, type CarouselState, type FundingCarousel, type TokenCarousel, type TokenSeries } from "./engine/carousel.ts";
 
@@ -87,6 +89,28 @@ async function updateCloseRequests(fn: (r: CloseReqs) => void) {
   await db.from("app_kv").upsert({ key: "close_requests", value: r, updated_at: new Date().toISOString() }, { onConflict: "key" });
 }
 
+/**
+ * 29/11 VEILLE RAPIDE : tant qu'une position « nouveau token » est ouverte, le prix est relu toutes les 10 s pendant le
+ * passage (au lieu d'une fois par minute). S'il touche le stop, l'objectif ou le stop suiveur, le passage complet du bot est
+ * relancé aussitôt : c'est lui qui vérifie avec une vraie cotation et vend (mêmes règles, même journal).
+ */
+export const FRESH_WATCH = { everyMs: 10_000, maxMs: 45_000, margin: 0.01 };
+async function freshWatch(store: DbStore, out: string): Promise<string> {
+  const t0 = Date.now();
+  const watched = () => {
+    const bot = store.bot("spot"), mem = loadMemory(bot.price_history);
+    if (mem.pending || !(bot.status === "running" || bot.status === "paused")) return [];
+    return Object.values(mem.positions ?? {}).filter((p) => p.strategy === "nouveau" && p.stop);
+  };
+  let list = watched();
+  while (list.length && Date.now() - t0 < FRESH_WATCH.maxMs) {
+    await sleep(FRESH_WATCH.everyMs);
+    const px = await getPrices(list.map((p) => p.key)).catch(() => ({} as Record<string, number>));
+    const near = list.some((p) => { const v = px[p.key]; return v > 0 && (v <= p.stop! * (1 + FRESH_WATCH.margin) || (p.target != null && v >= p.target * (1 - FRESH_WATCH.margin))); });
+    if (near) { out = await runTick(store); list = watched(); }
+  }
+  return out;
+}
 async function tickBot(kind: BotKind): Promise<string> {
   const store = await DbStore.claim(db, kind);
   if (!store) return "occupé (tick précédent en cours)";
@@ -95,9 +119,11 @@ async function tickBot(kind: BotKind): Promise<string> {
   store.closeRequests = new Set(Object.entries(reqs?.[kind] ?? {}).filter(([, at]) => Date.parse(at) >= fresh).map(([k]) => k));
   store.closeDone = (key) => { done.push(key); };
   if (kind === "perps" && onHl()) store.extraPlans = await carouselPlans(store).catch(() => []);
+  store.iaModel = await iaModel().catch(() => null); // 29/11 : avis de l'IA sur papier
   try {
     if (store.closeRequests.size) await updateCloseRequests(() => {}).catch(() => null); // purge des demandes périmées
-    const out = kind === "spot" ? await runTick(store) : await perpsTick(store);
+    let out = kind === "spot" ? await runTick(store) : await perpsTick(store);
+    if (kind === "spot") out = await freshWatch(store, out).catch(() => out); // 29/11 : nouveaux tokens surveillés toutes les 10 s
     if (done.length) await updateCloseRequests((r) => { for (const k of done) delete r[kind][k]; }).catch(() => null);
     return out;
   } catch (e) {
@@ -512,6 +538,7 @@ const QUALIFY_AGGR = { minTestTrades: 4, minTestPF: 1.15, maxTestDD: 20, minTrai
 interface AgentSettings { aggressive: boolean; nerve: number; perps?: number; soft?: boolean }
 const agentSettings = (spotConfig: unknown): AgentSettings => { const c = loadConfig(spotConfig); return { aggressive: c.researchAggressive, nerve: c.nerve, perps: c.researchPerps, soft: c.extraSoft }; };
 function qualifies(r: ResearchRow, a: AgentSettings = { aggressive: false, nerve: 1 }): boolean {
+  if (r.family === "grille") return false; // 29/11 : la grille est suivie à blanc, jamais tradée en réel pour l'instant
   if (r.kind === "spot" && r.symbol && tooExpensive(r.symbol)) return false; // 29/11 : token trop cher à trader (aller-retour mesuré > 0,5 %)
   // « fraîche » = créée ou re-validée sur des données récentes depuis moins de 10 jours (re-validation chaque semaine)
   const young = Date.now() - Date.parse(r.validated_at ?? r.created_at) < QUALIFY.maxAgeDays * 86_400_000;
@@ -587,7 +614,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   if (A.soft) { // extra souple : si un bot n'a rien, il prend quand même la meilleure stratégie positive sur la période jamais vue
     for (const kind of ["spot", "perps"] as const) {
       if (!AK[kind].soft || good.some((r) => r.kind === kind)) continue;
-      const fallback = rows.filter((r) => r.kind === kind && r.verdict !== "déçue en réel" && r.verdict !== "périmée" && !r.live?.failed && (r.test.returnPct ?? 0) > 0 && (r.test.trades ?? 0) >= 2 && (kind === "spot" || (r.train.profitFactor ?? 0) >= EXTRA_SOFT.minTrainPF)).slice(0, 3);
+      const fallback = rows.filter((r) => r.kind === kind && r.family !== "grille" && r.verdict !== "déçue en réel" && r.verdict !== "périmée" && !r.live?.failed && (r.test.returnPct ?? 0) > 0 && (r.test.trades ?? 0) >= 2 && (kind === "spot" || (r.train.profitFactor ?? 0) >= EXTRA_SOFT.minTrainPF)).slice(0, 3);
       good = [...good, ...fallback];
     }
   }
@@ -1306,6 +1333,52 @@ async function updateFundingCache(now: number): Promise<FundingCache> {
   await db.from("app_kv").upsert({ key: "carousel_funding", value: out, updated_at: new Date().toISOString() }, { onConflict: "key" });
   return out;
 }
+/**
+ * 29/11 GRILLE À BLANC : la meilleure grille validée par le chercheur est rejouée chaque heure sur les VRAIS prix depuis
+ * qu'elle a été choisie (aucun ordre réel). Si elle change, l'essai repart de zéro.
+ */
+type GridPaper = { id: number; market: string; since: string; trades: number; pnlPct: number; wins: number; last: { t: number; pnlPct: number; reason: string }[] };
+async function runGridPaper(now: number): Promise<string> {
+  const { data: rows } = await db.from("research").select("id, market, product, interval, params, score, verdict").eq("family", "grille").in("verdict", ["prometteuse", "à surveiller"]).order("score", { ascending: false }).limit(1);
+  const r = (rows ?? [])[0] as { id: number; market: string; product: string; interval?: string | null; params: GridParams } | undefined;
+  const { data: kv } = await db.from("app_kv").select("value").eq("key", "grid_paper").limit(1);
+  let gp = ((kv?.[0] as { value?: GridPaper } | undefined)?.value ?? null);
+  if (!r) return "aucune grille validée pour l'instant";
+  if (!gp || gp.id !== r.id) gp = { id: r.id, market: r.market, since: new Date(now).toISOString(), trades: 0, pnlPct: 0, wins: 0, last: [] };
+  const iv = r.interval === "15m" ? "15m" : "1h", bar = iv === "15m" ? 900_000 : 3_600_000, since = Date.parse(gp.since);
+  const c = await getCandles(r.product, iv, Math.min(1500, Math.ceil((now - since) / bar) + r.params.look + 40), now);
+  const res = backtestGrid(c, r.params, { feePct: HL_RESEARCH_FEE, hourlyCost: 0.00002, barHours: iv === "15m" ? 0.25 : 1 });
+  const mine = res.log.filter((x) => (x.t0 ?? x.t) >= since);
+  let eq = 1; for (const x of mine) eq *= 1 + x.pnlPct / 100;
+  gp = { ...gp, trades: mine.length, wins: mine.filter((x) => x.pnlPct > 0).length, pnlPct: (eq - 1) * 100, last: mine.slice(-8).reverse().map((x) => ({ t: x.t, pnlPct: x.pnlPct, reason: x.reason })) };
+  await db.from("app_kv").upsert({ key: "grid_paper", value: gp, updated_at: new Date(now).toISOString() }, { onConflict: "key" });
+  return `${r.market} : ${gp.trades} aller-retour(s) à blanc, ${gp.pnlPct >= 0 ? "+" : ""}${gp.pnlPct.toFixed(2)} %`;
+}
+// ------------------------------------------------------------------ IA PRÉDICTIVE (29/11, sur papier)
+let IA_CACHE: { at: number; m: AiModel | null } | null = null;
+async function iaModel(): Promise<AiModel | null> {
+  if (IA_CACHE && Date.now() - IA_CACHE.at < 10 * 60_000) return IA_CACHE.m;
+  const { data } = await db.from("app_kv").select("value").eq("key", "ia_model").limit(1);
+  IA_CACHE = { at: Date.now(), m: loadModel((data?.[0] as { value?: unknown } | undefined)?.value) };
+  return IA_CACHE.m;
+}
+/** Une fois par jour : 45 jours de bougies 1 h des marchés perps suivis (+ leur funding), entraînement, jugement sur le dernier tiers. */
+async function trainIa(now: number, fcache: FundingCache): Promise<string> {
+  const { data } = await db.from("app_kv").select("value").eq("key", "ia_model").limit(1);
+  const prev = loadModel((data?.[0] as { value?: unknown } | undefined)?.value);
+  if (prev && now - Date.parse(prev.at) < 23 * 3_600_000) return "déjà entraînée aujourd'hui";
+  const pool = [...perpsMarkets()], all: Sample[] = [];
+  for (let i = 0; i < pool.length; i += 5) {
+    if (i) await sleep(12_000);
+    const got = await Promise.all(pool.slice(i, i + 5).map(async (m) => ({ m, c: await getCandles(m.candles, "1h", 1080, now).catch(() => [] as Candle[]) })));
+    for (const { m, c } of got) if (c.length > 300) all.push(...aiSamples(c, fcache[m.asset]));
+  }
+  const M = aiTrain(all, now);
+  if (!M) return `trop peu d'exemples (${all.length})`;
+  await db.from("app_kv").upsert({ key: "ia_model", value: M, updated_at: new Date(now).toISOString() }, { onConflict: "key" });
+  IA_CACHE = null;
+  return `entraînée sur ${M.n} exemples, jugée sur ${M.nTest} jamais vus : AUC ${M.auc}${M.ok ? "" : " (pas assez fiable)"}`;
+}
 const CAROUSEL_BUDGET_MS = 1300;
 async function inBatches<T, R>(xs: T[], size: number, f: (x: T) => Promise<R>): Promise<R[]> {
   const out: R[] = [];
@@ -1368,10 +1441,21 @@ async function runCarousel(force = false): Promise<Record<string, string>> {
       out.funding = `${st.funding.status} — ${st.funding.why}`;
     } else out.funding = `données insuffisantes (${markets.length} marché(s))`;
   }
+  out.grille = await runGridPaper(now).catch((e) => `erreur : ${(e as Error).message}`);
+  if (onHl() && fcache && !out.funding) out.ia = await trainIa(now, fcache).catch((e) => `erreur : ${(e as Error).message}`); // pas l'heure où le funding a déjà chargé 20 marchés
   await db.from("app_kv").upsert({ key: "carousel", value: st, updated_at: new Date().toISOString() }, { onConflict: "key" });
   return out;
 }
 
+/** 29/11 : IA prédictive — fiabilité du modèle et bilan sur papier (vrais trades fermés depuis son arrivée). */
+async function iaBoard() {
+  const M = await iaModel();
+  const { data } = await db.from("trades").select("pnl_usd, detail, created_at, symbol, asset, bot").not("pnl_usd", "is", null).gt("created_at", new Date(Date.now() - 30 * 86_400_000).toISOString()).limit(2000);
+  const rows = ((data ?? []) as { pnl_usd: number; detail?: { ia_p?: number } | null; created_at: string; symbol?: string | null; asset?: string | null; bot: string }[]).filter((t) => typeof t.detail?.ia_p === "number");
+  return { model: M ? { auc: M.auc, base: M.base, lift: M.lift, n: M.n, nTest: M.nTest, at: M.at, ok: M.ok } : null, threshold: AI.threshold, minAuc: AI.minAuc, features: AI_FEATURES,
+    paper: paperScore(rows.map((t) => ({ pnl: t.pnl_usd, p: t.detail!.ia_p! }))),
+    recent: rows.slice(-8).reverse().map((t) => ({ name: t.symbol ?? t.asset ?? "?", bot: t.bot, pnl: t.pnl_usd, p: t.detail!.ia_p!, at: t.created_at })) };
+}
 /** Tableau des nouveaux agents (onglet Agents). */
 async function lot2Board() {
   const [{ data: uni }, { data: logs }, { data: arb }, { count: subs }, bots, { data: bkv }] = await Promise.all([
@@ -1397,6 +1481,8 @@ async function lot2Board() {
     arb: { measures: A.length, positives: pos.length, best: [...A].sort((a, b) => b.net_pct - a.net_pct).slice(0, 5), since: A.at(-1)?.created_at ?? null },
     watchdog: { last: L.filter((x) => x.agent === "garde").slice(0, 5) },
     push: { subscribers: subs ?? 0 },
+    ia: await iaBoard().catch(() => null),
+    gridPaper: await db.from("app_kv").select("value").eq("key", "grid_paper").limit(1).then((q: { data: unknown[] | null }) => (q.data?.[0] as { value?: unknown } | undefined)?.value ?? null),
     realVsTest, live: LIVE, exitLab: await readLab().then((L) => ({ view: labView(L), bias: labBias(L), rules: EXIT_RULES.map((r) => ({ id: r.id, label: r.label })), min: EXIT_LAB.minTrades, at: L.at ?? null })).catch(() => null),
     carousel: car ? { funding: car.funding, tokens: car.tokens, paper: { ...car.paper, trades: car.paper.trades.slice(-10).reverse() }, on: pcfg.carousel, autopilot: pcfg.autopilot } : null,
     bandit: B ? { seen: B.seen, skipped: B.skipped, taken: B.taken, recent: B.recent.slice(0, 8), avoid: toAvoid(B) } : null,

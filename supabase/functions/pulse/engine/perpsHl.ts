@@ -11,6 +11,7 @@ import type { BotState, Store } from "../store.ts";
 import { isBenched, learn, mindset, newBrain, riskPerTrade } from "./brain.ts";
 import { candles as getCandles, lastClosedCandle } from "./candles.ts";
 import { fundingHistory } from "./funding.ts";
+import { adviseSignal } from "./ai.ts";
 import {
   hlAccount, hlAsset, hlCancel, hlCredentials, hlFills, hlMarketOrder, hlMids, hlOpenOrders, hlPlaceStop, hlSetLeverage, hlTransfers, HL_RULES,
   type HlAccount, type HlAsset, type HlPosition,
@@ -395,6 +396,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       // 28/11 : rebond — l'objectif doit valoir 4 fois l'aller-retour Hyperliquid (même règle que le chercheur)
       const fee = M.feePct ?? HL_RESEARCH_FEE; // même coût que le chercheur pour ce marché
       if (setup === "rebond" && expectedMove(sig) < EDGE.mult * 2 * fee) { notes.push(`${plan.asset} : rebond ignoré, objectif à ${(expectedMove(sig) * 100).toFixed(2)} % < ${(EDGE.mult * 2 * fee * 100).toFixed(2)} % (4 × les frais)`); continue; }
+      const iaP = adviseSignal(admin.iaModel, c, sig.side, (extra as { funding?: { t: number; r: number }[] }).funding); // 29/11 : avis de l'IA, sur papier
       const asset = await hlAsset(plan.asset);
       const dist = Math.abs(sig.price - sig.stop);
       const stop = sig.side === "long" ? price - dist : price + dist;
@@ -418,7 +420,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const source = plan.source || "réglages de l'app";
       const pos: Position = {
         key: plan.asset, symbol: plan.asset, side: sig.side, entry: fill.avgPx, stop: fillStop, best: fill.avgPx, initialRisk: dist, openedAt: now, stopCandle: closed,
-        posParams: plan.params, posInterval: iv, source, ...(setup ? { strategy: setup } : {}),
+        posParams: plan.params, posInterval: iv, source, ...(setup ? { strategy: setup } : {}), ...(iaP != null ? { iaP } : {}),
         ...((): Partial<Position> => { const regime = liveRegimeOf(c); return regime ? { regime, regimeFit: regimeFitLabel(setup ?? plan.family ?? "tendance", regime) } : {}; })(), ...("target" in sig && sig.target != null ? { target: (sig.target as number) + (fill.avgPx - sig.price) } : {}),
         collateralUsd: (fill.size * fill.avgPx) / lev, sizeUsd: fill.size * fill.avgPx, coinSize: fill.size,
         why: `${sig.reason} · stratégie : ${source} · ${L.name.toLowerCase()}, risque ${(size.risk * 100).toFixed(1)} %, levier x${lev} (marge isolée)${conv !== 1 ? `, confiance ×${conv}` : ""}${vol < 1 ? `, taille réduite (marché agité ×${vol})` : ""}${mem.vault ? ` (coffre de ${mem.vault.toFixed(2)} $ exclu)` : ""}`,
@@ -434,7 +436,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       }
       mine[plan.asset] = pos;
       admin.addTrade("perps", { action: "open", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: fill.avgPx, reason: sig.reason, source,
-        detail: { pourquoi: pos.why, stop: fillStop, strategie: source, levier: lev, plateforme: "Hyperliquid", entree_faiseur_pct: Math.round((fill.makerSize / fill.size) * 100) } });
+        detail: { pourquoi: pos.why, stop: fillStop, strategie: source, levier: lev, plateforme: "Hyperliquid", entree_faiseur_pct: Math.round((fill.makerSize / fill.size) * 100), ...(iaP != null ? { ia_p: iaP } : {}) } });
       mem.signal = `${plan.asset} : ${sig.reason}`;
       await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value,
         last_message: `${sig.side === "long" ? "Long" : "Short"} ${plan.asset} ouvert à ${fmt(fill.avgPx)} $ (${L.name.toLowerCase()}) : ${pos.sizeUsd!.toFixed(2)} $ x${lev}, risque ${(size.risk * 100).toFixed(1)} %, stop ${fmt(fillStop)} $ posé chez Hyperliquid.` });
@@ -462,7 +464,7 @@ function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, 
   admin.addTrade("perps", { action: "close", asset: coin, side: p?.side, collateral_usd: (p?.collateralUsd ?? 0) + pnl, price: p?.live?.price, pnl_usd: pnl, reason, source: p?.source,
     detail: { pourquoi: label(reason), entree: p?.entry, stop: p?.stop, strategie: p?.source, duree_h: p?.openedAt ? Math.round((Date.now() - p.openedAt) / 360_000) / 10 : null, entree_pourquoi: p?.why, coffre: mem.vault, plateforme: "Hyperliquid", note: "résultat hors financement horaire (funding), qui s'ajoute ou se retire du compte à part",
       ...(pnlUsd == null ? { estimation: "résultat estimé (exécutions Hyperliquid illisibles)" } : {}),
-      ...(p?.regimeFit ? { regime: p.regime, regime_accord: p.regimeFit } : {}), ...exitRecord(p, p?.live?.price) } });
+      ...(p?.regimeFit ? { regime: p.regime, regime_accord: p.regimeFit } : {}), ...exitRecord(p, p?.live?.price), ...(p?.iaP != null ? { ia_p: p.iaP } : {}) } });
   learn(mem.brain ?? newBrain(value), coin, value > 0 ? (whole / value) * 100 : pnlPct, value, Date.now(), stopProtects(p) && /stop/.test(String(reason ?? "")));
   if (lossPause(whole, stopProtects(p) && /stop/.test(String(reason ?? "")))) mem.cooldownUntil = Date.now() + cooldownMs(p?.posInterval); // sortie à l'équilibre par le stop : pas de pause
   if (mem.positions) delete mem.positions[coin];

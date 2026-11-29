@@ -4,6 +4,7 @@
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { env } from "./engine/solana.ts";
 import type { PerpsPlan } from "./engine/strategy.ts";
+import type { AiModel } from "./engine/ai.ts";
 
 export type BotKind = "spot" | "perps";
 export type BotStatus = "stopped" | "running" | "paused" | "success" | "destroyed";
@@ -46,6 +47,8 @@ export interface Store {
   closeDone?(key: string): void;
   /** 29/11 : stratégies du carrousel du funding pour ce passage (marchés au funding le plus extrême du moment). */
   extraPlans?: PerpsPlan[];
+  /** 29/11 : modèle de l'IA prédictive (avis sur papier à chaque entrée). */
+  iaModel?: AiModel | null;
 }
 
 const LOCK_MS = 140_000;
@@ -54,6 +57,7 @@ export class DbStore implements Store {
   closeRequests?: Set<string>;
   closeDone?: (key: string) => void;
   extraPlans?: PerpsPlan[];
+  iaModel?: AiModel | null;
   private dirty: Partial<BotState> = {};
   private inserts: (TradeRow & { bot: BotKind })[] = [];
   private messages: string[] = [];

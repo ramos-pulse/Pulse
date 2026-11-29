@@ -6,9 +6,10 @@
 // Une stratégie qui ne gagne que sur l'entraînement a appris le passé par cœur : elle est rejetée.
 // Les meilleures servent de parents : le chercheur les fait muter légèrement pour trouver mieux.
 import { backtest, backtestRsi, type BacktestResult, type Candle, type Interval, type Params, type RsiParams, type SimOpts, SPOT_COOLDOWN_MS, REBOND_COOLDOWN_MS, HALF } from "./strategy.ts";
+import { backtestGrid, describeGrid, type GridParams } from "./grid.ts";
 import { backtestSetup, describeSetup, EDGE, exitText, isSetup, type Extra, type SetupFamily, type SetupParams } from "./setups.ts";
 
-export type Family = "tendance" | "rsi" | SetupFamily;
+export type Family = "tendance" | "rsi" | SetupFamily | "grille"; // grille (29/11) : bot 2, testée et suivie à blanc seulement
 export type BotKind = "spot" | "perps";
 
 export interface Market { name: string; product: string; symbol: string; kind: BotKind; interval: Interval; feePct: number; hourlyCost: number; cap: number }
@@ -20,7 +21,7 @@ export interface Candidate {
   kind: BotKind;
   interval: Interval;        // 1 h, ou 15 min pour le scalping
   family: Family;
-  params: Params | RsiParams | SetupParams;
+  params: Params | RsiParams | SetupParams | GridParams;
 }
 
 export interface SegmentStats { trades: number; winRate: number; profitFactor: number; returnPct: number; maxDrawdownPct: number; meanPct?: number; sdPct?: number; luck?: number;
@@ -37,6 +38,7 @@ export const SPACE = {
   vwap: { dev: [1.5, 2, 2.5, 3], stopAtr: [1, 1.5, 2], maxTrend: [0.5, 1, 1.5, 3] },
   squeeze: { bbPeriod: [20], bbK: [2], lookback: [50, 100, 200], pct: [0.05, 0.1, 0.2], trailAtr: [1.5, 2, 2.5, 3] , half: [0, 1], tight: [0, 1], hr: [1.5, 2, 3], hf: [0.33, 0.5], tr: [1.5, 2, 3], tm: [0.5, 0.67] },
   volume: { volMult: [2, 2.5, 3, 4], body: [0.6, 0.8, 1.2], trailAtr: [1.5, 2, 2.5, 3] , half: [0, 1], tight: [0, 1], hr: [1.5, 2, 3], hf: [0.33, 0.5], tr: [1.5, 2, 3], tm: [0.5, 0.67] },
+  grille: { n: [2, 3], stepAtr: [0.4, 0.7, 1, 1.5], look: [24, 48, 96], maxDrift: [0.15, 0.3], stopAtr: [1, 2], holdH: [24, 72] }, // 29/11 : grille (perps)
   funding: { level: [0.00002, 0.00004, 0.00008], stopAtr: [1.5, 2, 3], hold: [8, 16, 32, 48], run: [0, 1] }, // 29/11 : run = laisser courir les gagnants
   // 29/11 : variantes rebond (0 / "bougie" / "atr" = sans la variante)
   rebond: { drop: [2, 2.5, 3, 4, 5], target: [0.3, 0.5, 0.7, 1], stopAtr: [1, 1.5, 2, 3], hold: [2, 4, 8, 12],
@@ -46,7 +48,7 @@ export const SPACE = {
 /** Familles proposées selon le bot : le spot n'achète que (pas de range ni de funding). */
 export const FAMILIES: Record<BotKind, Family[]> = {
   spot: ["tendance", "rsi", "orb", "vwap", "squeeze", "volume", "rebond"],
-  perps: ["tendance", "range", "orb", "vwap", "squeeze", "volume", "funding", "rebond"],
+  perps: ["tendance", "range", "orb", "vwap", "squeeze", "volume", "funding", "rebond", "grille"],
 };
 /** Part des stratégies testées avec le filtre « heures actives » (pas d'entrée la nuit ni le week-end). */
 export const HOURS_SHARE = 0; // 28/11 : Ramos veut des bots qui tradent 24 h/24, 7 j/7 — plus de variante « heures actives seulement »
@@ -276,6 +278,7 @@ function segment(log: BacktestResult["log"]): SegmentStats {
  */
 export interface EvalContext { blockedAt?: (t: number) => boolean; extra?: Extra }
 export function simulate(c: Candidate, candles: Candle[], m: Market, ctx: EvalContext = {}): BacktestResult {
+  if (c.family === "grille") return backtestGrid(candles, c.params as GridParams, { feePct: m.feePct, hourlyCost: m.hourlyCost, barHours: m.interval === "15m" ? 0.25 : 1 }); // 29/11
   const o: SimOpts = { allowShort: m.kind === "perps", feePct: m.feePct, hourlyCost: m.hourlyCost, leverageCap: m.cap,
     partial: m.kind === "spot" ? "half" : "breakeven", ...(m.kind === "spot" && ctx.blockedAt ? { blockedAt: ctx.blockedAt } : {}),
     ...(m.kind === "perps" && (c.params as { half?: number }).half ? { halfAtR: (c.params as { hr?: number }).hr ?? HALF.atR, halfFrac: (c.params as { hf?: number }).hf ?? HALF.fraction } : {}), // 29/11 : bot 2, vente partielle (niveau et part appris)
@@ -322,6 +325,7 @@ export function describe(c: Pick<Candidate, "family" | "params" | "kind"> & { in
     const p = c.params as RsiParams;
     return `${iv} · RSI(${p.rsiPeriod}) sous ${p.entry} au-dessus de la MM${p.smaPeriod}, sortie RSI > ${p.exit}, stop creux ${p.swingBars} bougies`;
   }
+  if (c.family === "grille") return `${iv} · ${describeGrid(c.params as GridParams)}`;
   if (isSetup(c.family)) return `${iv} · ${describeSetup(c.family, c.params as SetupParams, c.kind)}`;
   const p = c.params as Params;
   const h = p.hours === "actives" ? ", heures actives seulement" : "";

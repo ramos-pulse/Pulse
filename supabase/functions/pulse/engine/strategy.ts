@@ -559,6 +559,7 @@ export interface Position {
   runner?: boolean;          // 29/11 : trade funding gagnant laissé courir (stop suiveur)
   halfDone?: boolean;        // 29/11 : bot 2, moitié vendue à 2 R
   halfPnl?: number;
+  iaP?: number;              // 29/11 : avis de l'IA prédictive à l'entrée (probabilité, sur papier)
   peak?: number;             // 29/11 : meilleur prix atteint depuis l'entrée (apprentissage des sorties)
   runnerSince?: number;
   stopPx?: number;           // Hyperliquid : niveau de ce stop
