@@ -149,6 +149,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
   const bot = admin.bot("perps");
   const mem: Memory = loadMemory(bot.price_history);
   const mine = migratePositions(mem, bot);
+  for (const k of admin.closeRequests ?? []) if (!mine[k]) admin.closeDone?.(k); // demande pour une position déjà fermée
   const paused = bot.status === "paused";
   if (!(bot.status === "running" || paused)) return "idle";
   const now = Date.now();
@@ -322,15 +323,17 @@ export async function runHlTick(admin: Admin): Promise<string> {
       if (isRangePos) { const tpNote = await syncTarget(creds.key, asset, p, o, now).catch(() => null); if (tpNote && !message) message = tpNote; }
       p.live = { price, pnlPct: perpsChange(p.side, entry, price) * 100, at: now };
       const hitTarget = p.target != null && (p.side === "long" ? price >= p.target : price <= p.target);
-      const exit = isRangePos
+      const manual = admin.closeRequests?.has(p.key) ? "fermeture_manuelle" : null; // 29/11 : bouton « Fermer ce trade »
+      const exit = manual ?? (isRangePos
         ? ((p.side === "long" ? price <= (p.stop ?? 0) : price >= (p.stop ?? Infinity)) ? (p.runner ? "trailing_stop" : "stop_loss") : hitTarget ? "objectif" : rangeOut)
-        : exitCheck({ side: p.side, entry, price, stop: p.stop ?? entry, initialRisk: p.initialRisk ?? entry * 0.03, openedAt: p.openedAt ?? now, interval: iv }, now);
+        : exitCheck({ side: p.side, entry, price, stop: p.stop ?? entry, initialRisk: p.initialRisk ?? entry * 0.03, openedAt: p.openedAt ?? now, interval: iv }, now));
       if (exit) {
         if (p.tpOid) await hlCancel(creds.key, asset, p.tpOid).catch(() => null); // 29/11 : l'objectif faiseur d'abord (sinon il resterait seul)
         await hlMarketOrder(creds.key, asset, p.side === "short", o.size, price, true);
         if (p.stopOid) await hlCancel(creds.key, asset, p.stopOid).catch(() => null);
         const pnl = await realizedPnl(creds.account, p.key, p.openedAt ?? now - 86_400_000);
         message = recordClose(admin, mem, cfg, p.key, value, pnl, exit);
+        if (manual) admin.closeDone?.(p.key);
         await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value, last_message: message });
         return "close";
       }
@@ -498,7 +501,7 @@ function label(reason?: string) {
   return reason === "stop_hl" ? "stop posé chez Hyperliquid" : reason === "fermee_ailleurs" ? "fermée hors du bot (ou liquidée)" : reason === "objectif" ? "objectif atteint"
     : reason === "trailing_stop" ? "stop suiveur, gain protégé" : reason === "stop_loss" ? "stop loss" : reason === "time_stop" ? "position sans élan"
     : reason === "orb_temps" ? "ORB : objectif non atteint à temps" : reason === "vwap_atteint" ? "retour au prix moyen du jour (VWAP) atteint" : reason === "vwap_temps" ? "VWAP : fin de journée sans retour"
-    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "objectif_faiseur" ? "objectif atteint (ordre faiseur chez Hyperliquid)" : reason === "rebond_temps" ? "rebond : délai écoulé" : reason === "funding_suiveur_temps" ? "funding laissé courir : durée maximale" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason ?? "sortie";
+    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "objectif_faiseur" ? "objectif atteint (ordre faiseur chez Hyperliquid)" : reason === "rebond_temps" ? "rebond : délai écoulé" : reason === "funding_suiveur_temps" ? "funding laissé courir : durée maximale" : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason ?? "sortie";
 }
 function errStreak(admin: Admin, mem: Memory, who: string, msg: string) {
   mem.errStreak = (mem.errStreak ?? 0) + 1;

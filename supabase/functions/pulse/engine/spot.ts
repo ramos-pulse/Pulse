@@ -118,6 +118,7 @@ export async function runTick(admin: Admin): Promise<string> {
   const bot = admin.bot("spot");
   const mem: Memory = loadMemory(bot.price_history);
   const positions = migratePositions(mem, bot);
+  for (const k of admin.closeRequests ?? []) if (!positions[k]) admin.closeDone?.(k); // demande pour une position déjà fermée
   // En pause : plus aucune entrée, mais les positions ouvertes restent gérées (le spot n'a pas de stop on-chain).
   const paused = bot.status === "paused";
   // En pause sans position : on relit quand même le portefeuille (valeur à jour, dépôts et retraits détectés).
@@ -274,7 +275,8 @@ export async function runTick(admin: Admin): Promise<string> {
         const liq = (await tokenLiquidity([p.key]).catch(() => ({} as Record<string, number>)))[p.key];
         if (liq != null && liq < p.liqAtEntry * (isFresh ? FRESH.liqCollapse : LIQUIDITY.collapse)) liqOut = "liquidite_effondree";
       }
-      const exit = liqOut ?? (isFresh
+      const manual = admin.closeRequests?.has(p.key) ? "fermeture_manuelle" : null; // 29/11 : bouton « Fermer ce trade »
+      const exit = manual ?? liqOut ?? (isFresh
         ? (livePrice <= stop ? "stop_loss" : p.target != null && livePrice >= p.target ? "objectif" : now - (p.openedAt ?? now) >= FRESH.maxHoldMs ? "nouveau_temps" : null)
         : isRsi
         ? (livePrice <= stop ? "stop_loss" : rsiExit ? "rsi_exit" : null)
@@ -283,6 +285,7 @@ export async function runTick(admin: Admin): Promise<string> {
         : exitCheck({ side: "long", entry, price: livePrice, stop, initialRisk: p.initialRisk ?? entry * 0.05, openedAt: p.openedAt ?? now, interval: iv }, now));
       if (exit) {
         const { sig, expectedUsd } = await sell(p.key, amount, address, keyPair, protectNow(mem, now));
+        if (manual) admin.closeDone?.(p.key);
         mem.pending = { kind: "sell", sig, at: now, mint: p.key, usdcBefore: b.usdc, reason: exit, expectedUsd };
         const r = (await waitForTx(sig)) === "pending" ? "pending" : await settle(admin, bot, mem, cfg, address, value);
         await save(admin, mem, { ...patch, ...mirror(positions), last_value_usd: value, last_message: r === "pending" ? `Vente ${p.symbol} envoyée (${label(exit)}), confirmation en cours…` : r });
@@ -617,7 +620,7 @@ const fmt = (n: number) => (n >= 1 ? n.toFixed(n >= 100 ? 2 : 4) : n.toPrecision
 function label(reason?: string) {
   return reason === "rsi_exit" ? "RSI repassé au-dessus du seuil de sortie" : reason === "trailing_stop" ? "stop suiveur, gain protégé" : reason === "stop_loss" ? "stop loss"
     : reason === "time_stop" ? "position sans élan" : reason === "prise_partielle" ? "prise de bénéfices partielle"
-    : reason === "objectif" ? "objectif atteint" : reason === "orb_temps" ? "ORB : objectif non atteint à temps" : reason === "vwap_atteint" ? "retour au prix moyen du jour (VWAP) atteint"
+    : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "objectif" ? "objectif atteint" : reason === "orb_temps" ? "ORB : objectif non atteint à temps" : reason === "vwap_atteint" ? "retour au prix moyen du jour (VWAP) atteint"
     : reason === "nouveau_temps" ? "nouveau token : délai de 4 h écoulé" : reason === "vwap_temps" ? "VWAP : fin de journée sans retour" : reason === "liquidite_effondree" ? "sortie d'urgence : la liquidité du token s'est effondrée"
     : reason === "prise_totale" ? "prise de bénéfices (position trop petite pour être coupée en deux)" : reason ?? "sortie";
 }

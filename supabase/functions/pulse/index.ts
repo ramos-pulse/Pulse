@@ -71,11 +71,32 @@ const perpsAddress = () => (onHl() ? getHlAddress() : getPerpsWalletAddress());
 const perpsLiquidate = (s: DbStore, b: Parameters<typeof liquidatePerps>[1], o: Parameters<typeof liquidatePerps>[2], m: string) => (onHl() ? liquidateHl(s, b, o, m) : liquidatePerps(s, b, o, m));
 
 // ------------------------------------------------------------------ tick
+/** 29/11 : demandes de fermeture d'un trade précis (bouton « Fermer ce trade »), app_kv « close_requests », valables 15 min. */
+type CloseReqs = Record<BotKind, Record<string, string>>;
+async function readCloseRequests(): Promise<CloseReqs> {
+  const { data } = await db.from("app_kv").select("value").eq("key", "close_requests").limit(1);
+  const v = ((data?.[0] as { value?: Partial<CloseReqs> } | undefined)?.value) ?? {};
+  return { spot: v.spot ?? {}, perps: v.perps ?? {} };
+}
+async function updateCloseRequests(fn: (r: CloseReqs) => void) {
+  const r = await readCloseRequests(); fn(r);
+  const fresh = Date.now() - 15 * 60_000;
+  for (const k of ["spot", "perps"] as const) for (const [key, at] of Object.entries(r[k])) if (Date.parse(at) < fresh) delete r[k][key];
+  await db.from("app_kv").upsert({ key: "close_requests", value: r, updated_at: new Date().toISOString() }, { onConflict: "key" });
+}
+
 async function tickBot(kind: BotKind): Promise<string> {
   const store = await DbStore.claim(db, kind);
   if (!store) return "occupé (tick précédent en cours)";
+  const reqs = await readCloseRequests().catch(() => null);
+  const fresh = Date.now() - 15 * 60_000, done: string[] = [];
+  store.closeRequests = new Set(Object.entries(reqs?.[kind] ?? {}).filter(([, at]) => Date.parse(at) >= fresh).map(([k]) => k));
+  store.closeDone = (key) => { done.push(key); };
   try {
-    return kind === "spot" ? await runTick(store) : await perpsTick(store);
+    if (store.closeRequests.size) await updateCloseRequests(() => {}).catch(() => null); // purge des demandes périmées
+    const out = kind === "spot" ? await runTick(store) : await perpsTick(store);
+    if (done.length) await updateCloseRequests((r) => { for (const k of done) delete r[kind][k]; }).catch(() => null);
+    return out;
   } catch (e) {
     store.update(kind, { last_tick_at: new Date().toISOString(), last_message: `Erreur inattendue : ${(e as Error).message}`.slice(0, 280) + " — je réessaie." });
     return "error";
@@ -1381,6 +1402,17 @@ Deno.serve(async (req) => {
       const who = kinds.length === 2 ? "les deux bots" : kinds[0] === "spot" ? "le bot spot" : "le bot perps";
       await notify(on ? `Mode EXTRA SOUPLE activé pour ${who} : critères très assouplis, risque divisé par 2 sur chaque trade` : `Mode extra souple coupé pour ${who} : retour aux critères normaux`);
       return json({ ok: true, on, pilot: await autopilot(true).catch((e) => `pilote : ${(e as Error).message}`) });
+    }
+    if (req.method === "POST" && route === "/api/close-position") { // 29/11 : bouton « Fermer ce trade »
+      const b = (await req.json().catch(() => ({}))) as { kind?: string; key?: string };
+      const kind = b.kind === "spot" ? "spot" : b.kind === "perps" ? "perps" : null, key = String(b.key ?? "").slice(0, 80);
+      if (!kind || !key) return json({ error: "trade inconnu" }, 400);
+      const bots = await readBots();
+      const pos = (bots[kind] as { positions?: { key: string; symbol?: string }[] }).positions?.find((p) => p.key === key);
+      if (!pos) return json({ error: "cette position n'est plus ouverte" }, 400);
+      await updateCloseRequests((r) => { r[kind][key] = new Date().toISOString(); });
+      await notify(`Fermeture demandée : ${pos.symbol ?? key} (${kind === "spot" ? "bot 1" : "bot 2"}), au prochain passage du bot`);
+      return json({ ok: true });
     }
     if (req.method === "POST" && route === "/api/daily-stop") {
       const b = (await req.json().catch(() => ({}))) as { on?: boolean };

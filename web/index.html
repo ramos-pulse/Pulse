@@ -361,7 +361,8 @@ function missionCard(kind, title) {
           <div><div class="k">Vaut maintenant</div><div class="v ${cl(now != null ? now - stake : null)}">${now != null ? nf(now) + " $" : "—"}</div></div>
           <div><div class="k">${kind === "perps" ? "Taille" : "Gain"}</div><div class="v ${kind === "perps" ? "" : cl(now != null ? now - stake : null)}">${kind === "perps" ? (p.sizeUsd ? nf(p.sizeUsd) + " $" : "—") : now != null ? sg(now - stake) + " $" : "—"}</div></div></div>`; })()}
       ${posBar(p)}
-      <button class="btn sm" style="width:100%;margin-top:10px" data-chart="${kind}|${esc(p.symbol)}|${p.interval === "15m" ? "15m" : "1h"}">📈 Graphique et trades</button>`;
+      <button class="btn sm" style="width:100%;margin-top:10px" data-chart="${kind}|${esc(p.symbol)}|${p.interval === "15m" ? "15m" : "1h"}">📈 Graphique et trades</button>
+      <button class="btn sm" style="width:100%;margin-top:8px;border-color:var(--red);color:var(--red)" data-close="${kind}|${esc(p.key)}|${esc(p.symbol)}">✕ Fermer ce trade</button>`;
   };
   const pos = list.map(posBlock).join("");
   const running = b.status === "running", paused = b.status === "paused";
@@ -1351,6 +1352,14 @@ document.addEventListener("click", async e => {
   const t = e.target.closest("button"); if (!t) return;
   if (t.dataset.range) { RANGE = t.dataset.range; try { localStorage.setItem("pulse_range", RANGE); } catch (err) {} render(); return; }
   if (t.dataset.chart) { const [k, sym, iv] = t.dataset.chart.split("|"); return openChart(k, sym, iv); }
+  if (t.dataset.close) { // 29/11 : fermer une position précise — 2 appuis (le 1er arme le bouton 5 s)
+    const [k, key, sym] = t.dataset.close.split("|");
+    if (!t.dataset.armed) { t.dataset.armed = "1"; t.textContent = `Confirmer : fermer ${sym} au prix du marché ?`; setTimeout(() => { if (t.isConnected) { delete t.dataset.armed; t.textContent = "✕ Fermer ce trade"; } }, 5000); return; }
+    t.disabled = true; t.textContent = "Fermeture demandée…";
+    try { await api("/api/close-position", { method: "POST", body: JSON.stringify({ kind: k, key }) }); toast(`${sym} : le bot ferme la position au prochain passage (moins d'une minute)`); }
+    catch (err) { t.disabled = false; delete t.dataset.armed; t.textContent = "✕ Fermer ce trade"; }
+    return;
+  }
   if (t.dataset.sim) return openSim(t.dataset.sim);
   if (t.dataset.qlev) { const l = +t.dataset.qlev; return l >= 100 ? quickConfirm("lev", l, `Levier jusqu'à x${l} : une variation d'environ ${nf(100 / l, 1)} % contre toi suffirait à liquider. Le bot garde toujours son stop bien avant la liquidation, mais c'est très risqué.`) : quickApply("lev", l); }
   if (t.dataset.qag) { const on = !S.bots.spot.config?.researchAggressive; return on ? quickConfirm("agag", 1, "Mode agressif des agents : critères de validation assouplis et agressivité perps appliquée même en pilote automatique. Plus de trades, moins sûrs.") : quickApply("agag", false); }

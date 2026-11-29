@@ -39,11 +39,17 @@ export interface Store {
   addTrade(kind: BotKind, row: TradeRow): void;
   /** Alerte envoyée sur le téléphone (en plus des trades). */
   alert?(text: string): void;
+  /** 29/11 : positions dont Ramos a demandé la fermeture depuis l'app (clé de position). */
+  closeRequests?: Set<string>;
+  /** La demande de fermeture a été traitée (position fermée, vente envoyée, ou position déjà absente). */
+  closeDone?(key: string): void;
 }
 
 const LOCK_MS = 140_000;
 
 export class DbStore implements Store {
+  closeRequests?: Set<string>;
+  closeDone?: (key: string) => void;
   private dirty: Partial<BotState> = {};
   private inserts: (TradeRow & { bot: BotKind })[] = [];
   private messages: string[] = [];
