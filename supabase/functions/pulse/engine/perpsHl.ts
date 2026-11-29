@@ -16,7 +16,7 @@ import {
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, expectedMove, runnerStop, RUNNER, type FundingParams } from "./setups.ts";
-import { addToVault, applyTransfer, beStop, coolAggr, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects } from "./strategy.ts";
+import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, coolAggr, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects } from "./strategy.ts";
 
 type Admin = Store;
 type PerpsRow = BotState;
@@ -368,6 +368,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
     const blocked = riskGate(mem, value, now, cfg.dailyStop ? L.dailyLoss : Infinity, cfg.lossPause);
     if (blocked) return await hold(blocked, blocked);
     const notes: string[] = cooled ? [`agressivité ramenée à « Normal » après ${-(mem.brain?.streak ?? 0)} pertes d'affilée (retour au prochain gain)`] : [];
+    let wind: number | null | undefined; // variation du BTC sur 4 h, lue une seule fois par passage et seulement si un signal arrive
     for (const plan of plans as PerpsPlan[]) {
       const M = marketOf(plan.asset);
       if (!M || mine[plan.asset]) continue;
@@ -388,6 +389,10 @@ export async function runHlTick(admin: Admin): Promise<string> {
       // 29/11 : positions dans le même sens — les protégées (stop à l'entrée ou mieux) ne comptent pas ; la 3e prend la moitié du risque
       const ss = sameSideRisk(held, sig.side), sideTxt = sig.side === "long" ? "longues" : "courtes";
       if (ss.mult === 0) { notes.push(`${plan.asset} : ${sig.side} ignoré, déjà ${ss.open} position(s) ${sideTxt} non protégées (maximum ${SAME_SIDE.hardMax})`); continue; }
+      // 29/11 vent du marché : pas de long sur un altcoin quand le BTC chute franchement sur 4 h (et l'inverse pour les shorts)
+      if (wind === undefined) { const m = marketOf("BTC"); wind = btcWind(await getCandles(m?.candles ?? "hl:BTC", "1h", WIND.hours + 3, now).catch(() => [])); }
+      const windWhy = windBlocks(plan.asset, sig.side, plan.family, wind);
+      if (windWhy) { notes.push(`${plan.asset} : ${windWhy}`); continue; }
       const price = mids[plan.asset] ?? 0;
       if (!(price > 0)) { notes.push(`${plan.asset} : prix indisponible`); continue; }
       // 28/11 : rebond — l'objectif doit valoir 4 fois l'aller-retour Hyperliquid (même règle que le chercheur)

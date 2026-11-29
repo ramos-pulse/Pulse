@@ -25,6 +25,7 @@ import { mergePartials, type TradeRow } from "./engine/trades.ts";
 import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engine/bandit.ts";
 import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams } from "./engine/setups.ts";
 import { fundingHistory } from "./engine/funding.ts";
+import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
 import { backtestFundingCarousel, backtestTokenCarousel, CAROUSEL, CAROUSEL_RUN_MS, carouselValid, loadCarouselState, shuffledGrid, stepPaper, stepTrack, TOKEN_CAROUSEL, type CarouselMarket, type CarouselResult, type CarouselState, type FundingCarousel, type TokenCarousel, type TokenSeries } from "./engine/carousel.ts";
 
 const SUPABASE_URL = env("SUPABASE_URL") ?? "";
@@ -954,7 +955,9 @@ async function loadUniverse() {
   setExtraTokens(((data ?? []) as UniverseRow[]).filter((r) => r.pool && (!r.removed_at || Date.parse(r.removed_at) > since)).map((r): TokenInfo => ({
     ...((r.data as { program?: string } | null)?.program === "2022" ? { program: "2022" as const } : {}),
     symbol: r.symbol, mint: r.mint, decimals: r.decimals, candles: candleSource(r), verify: r.kind === "selection", extra: r.kind, active: r.active,
-    ...(r.seen_at ? { seenAt: Date.parse(r.seen_at) } : {}) })));
+    ...(r.seen_at ? { seenAt: Date.parse(r.seen_at) } : {}),
+    ...(r.kind === "nouveau" && Number((r.data as { p0?: number } | null)?.p0) > 0 && Number((r.data as { t0?: number } | null)?.t0) > 0 // 29/11 : prix et heure du repérage (anti-flambée)
+      ? { p0: Number((r.data as { p0: number }).p0), t0: Number((r.data as { t0: number }).t0) } : {}) })));
 }
 
 /** SÉLECTIONNEUR : une fois par jour, les 20 à 30 meilleurs tokens Solana ; ceux qui ne passent plus les filtres sont retirés. */
@@ -1383,7 +1386,12 @@ async function strategyReport() {
   const fam = new Map(((rs ?? []) as { id: number; family: string; interval: string }[]).map((r) => [r.id, r]));
   return { since, rows: [...by.values()].map((e) => { const id = Number(/chercheur #(\d+)/.exec(e.source)?.[1]); const r = fam.get(id);
     return { ...e, pnl: Math.round((e.gain - e.loss) * 100) / 100, winRate: Math.round((e.wins / e.trades) * 100), profitFactor: e.loss > 0 ? Math.round((e.gain / e.loss) * 100) / 100 : e.gain > 0 ? 99 : 0,
-      family: r?.family ?? null, interval: r?.interval ?? null }; }).sort((a, b) => b.pnl - a.pnl) };
+      family: r?.family ?? null, interval: r?.interval ?? null }; }).sort((a, b) => b.pnl - a.pnl), journal: await settingsJournal() };
+}
+/** 29/11 : les 40 derniers changements de réglages faits depuis l'appli (onglet Historique). */
+async function settingsJournal() {
+  const { data } = await db.from("agent_log").select("created_at, wallet, detail").eq("agent", "réglages").order("created_at", { ascending: false }).limit(40);
+  return ((data ?? []) as { created_at: string; wallet: string; detail: string }[]).map((x) => ({ at: x.created_at, bot: x.wallet, text: x.detail }));
 }
 
 // ------------------------------------------------------------------ graphiques (positions, mini-jeu) et backtest visuel
@@ -1498,7 +1506,7 @@ ${JSON.stringify(context)}`;
 }
 
 // ------------------------------------------------------------------ routeur
-Deno.serve(async (req) => {
+async function handle(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
   const url = new URL(req.url);
   const route = url.pathname.replace(/^.*?\/pulse/, "") || "/";
@@ -1720,4 +1728,28 @@ Deno.serve(async (req) => {
   } catch (e) {
     return json({ error: (e as Error).message }, 500);
   }
+}
+
+/**
+ * 29/11 JOURNAL DES RÉGLAGES : toute action de l'appli qui change un réglage ou l'état d'un bot est notée dans agent_log
+ * (agent « réglages »), avec l'heure et « avant → après ». Les choix du pilote automatique ne sont pas notés.
+ */
+async function snapshotBots(): Promise<Record<BotKind, BotSettings> | null> {
+  try { const b = await readBots(); return Object.fromEntries(KINDS.map((k) => [k, { status: b[k]?.status, config: (b[k]?.config ?? null) as Record<string, unknown> | null }])) as Record<BotKind, BotSettings>; }
+  catch { return null; }
+}
+Deno.serve(async (req) => {
+  const route = new URL(req.url).pathname.replace(/^.*?\/pulse/, "") || "/";
+  const fromApp = req.method === "POST" && route.startsWith("/api/") && !route.startsWith("/api/push") && route !== "/api/agent/chat" && !!db && !!TOKEN
+    && safeEqual((req.headers.get("x-token") ?? "").trim(), TOKEN);
+  const before = fromApp ? await snapshotBots() : null;
+  const res = await handle(req);
+  if (before && res.ok) {
+    const after = await snapshotBots();
+    if (after) {
+      const rows = KINDS.flatMap((k) => { const ch = settingChanges(before[k] ?? {}, after[k] ?? {}); return ch.length ? [{ agent: "réglages", wallet: k, action: route.replace("/api/", ""), detail: ch.join(" · ").slice(0, 500) }] : []; });
+      if (rows.length) await db.from("agent_log").insert(rows).then(() => null, () => null);
+    }
+  }
+  return res;
 });

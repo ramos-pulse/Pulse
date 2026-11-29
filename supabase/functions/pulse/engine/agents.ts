@@ -157,6 +157,20 @@ export const FRESH = {
 export interface Fresh { program?: "2022"; mint: string; symbol: string; decimals: number; pool: string; liquidity: number; volume1h: number; change1h: number; buys1h: number; sells1h: number; ageMin: number; topHolders?: number }
 
 /** Seuils assouplis du mode « extra souple » (les contrôles anti-arnaque restent les mêmes). */
+/**
+ * 29/11 ANTI-FLAMBÉE : ne pas acheter un nouveau token en plein envol (souvent le moment où les premiers acheteurs revendent).
+ * L'agent attend au moins PUMP.pauseMs après le premier repérage, puis n'achète que si le prix n'a pas encore monté de plus de
+ * PUMP.maxRunPct % depuis ce repérage (une pause ou un petit repli) ; sinon nouvel essai toutes les PUMP.retryMs tant que le
+ * token reste repéré. Repérage de plus de PUMP.refMaxMs : trop ancien pour servir de référence, seul l'âge compte.
+ */
+export const PUMP = { pauseMs: 5 * 60_000, maxRunPct: 8, refMaxMs: 2 * 3_600_000, retryMs: 2 * 60_000 };
+export function pumpWait(t: { p0?: number; t0?: number }, price: number | null, now: number): { until: number; why: string } | null {
+  if (!t.t0 || !(t.t0 > 0)) return null;
+  if (now - t.t0 < PUMP.pauseMs) return { until: t.t0 + PUMP.pauseMs, why: `repéré il y a ${Math.max(0, Math.round((now - t.t0) / 60_000))} min, j'attends ${PUMP.pauseMs / 60_000} min pour voir s'il se calme` };
+  if (price == null || !t.p0 || !(t.p0 > 0) || now - t.t0 > PUMP.refMaxMs) return null;
+  const run = Math.round((price / t.p0 - 1) * 10000) / 100; // arrondi au centième : pas d'effet de virgule au seuil
+  return run > PUMP.maxRunPct ? { until: now + PUMP.retryMs, why: `encore en pleine flambée (+${run.toFixed(1)} % depuis le repérage, max +${PUMP.maxRunPct} %), j'attends une pause` } : null;
+}
 export const FRESH_SOFT = { minVolume1h: 10_000, minSells1h: 10, maxTopHolders: 40, minChange1h: 0, maxChange1h: 100 }; // 29/11 : la liquidité minimale (50 k$) n'est plus assouplie
 /** Noms de marques et de grands tokens : un « nouveau » token qui les porte est presque toujours une imitation. */
 const FAMOUS = new Set(["metamask", "phantom", "solflare", "binance", "bnb", "coinbase", "kraken", "okx", "bybit", "jupiter", "jup", "raydium", "orca", "solana", "sol", "wsol",
