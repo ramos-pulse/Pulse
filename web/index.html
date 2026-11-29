@@ -1027,6 +1027,17 @@ function posBar(p) {
   const long = p.side !== "short", r0 = p.initialRisk > 0 ? p.initialRisk : Math.abs(entry - stop);
   const target = p.target ?? (long ? entry + 2 * r0 : entry - 2 * r0);
   if (!(Math.abs(target - stop) > 0)) return "";
+  // 29/11 : stop passé AU-DELÀ de l'objectif (stop suiveur) : l'objectif ne veut plus rien dire — barre de l'entrée au cours,
+  // avec le stop au milieu et le gain verrouillé (avant : stop et 2R presque au même prix, point collé à gauche, illisible)
+  const g = v => long ? v - entry : entry - v; // gain par unité, dans le sens de la position
+  if (g(stop) >= g(target)) {
+    const top = Math.max(g(cur), g(stop)) * 1.08 || 1, at2 = v => Math.max(0, Math.min(100, g(v) / top * 100));
+    const S2 = at2(stop), C2 = at2(cur), lockPct = g(stop) / entry * 100, lockUsd = p.sizeUsd ? p.sizeUsd * g(stop) / entry : null;
+    return `<div class="pbar" data-tip="Objectif dépassé : le stop suiveur est passé au-delà de l'objectif. Le gain jusqu'au stop est verrouillé (avant frais) ; le reste suit le cours tant que le stop n'est pas touché."><div class="t" style="left:0%;right:${100 - S2}%"></div>
+    <div class="f" style="left:0%;width:${C2}%;background:var(--green);opacity:.75"></div>
+    <div class="m" style="left:${S2}%"></div><div class="n" style="left:${C2}%"></div></div>
+    <div class="pl"><span>entrée ${px(entry)}</span><span class="up">stop ${px(stop)} 🔒 ${sg(lockPct, 2)} %${lockUsd != null ? ` (${sg(lockUsd)} $)` : ""}</span><span class="up">objectif dépassé</span></div>`;
+  }
   const f = v => long ? (v - stop) / (target - stop) : (stop - v) / (stop - target); // 0 = stop, 1 = objectif
   // 29/11 : l'entrée compte aussi dans l'échelle (stop passé au-delà de l'entrée → l'entrée est à gauche du stop : avant, la barre sortait de la carte)
   const lo = Math.min(0, f(cur), f(entry)), hi = Math.max(1, f(cur), f(entry)), at = v => Math.max(0, Math.min(100, (f(v) - lo) / (hi - lo) * 100));
