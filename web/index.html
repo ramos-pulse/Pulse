@@ -399,7 +399,7 @@ function missionCard(kind, title) {
     ${alerts(kind, b)}
     ${b.vault ? `<div class="l2" style="margin-top:8px" data-tip="Coffre à gains : une part de chaque gain est mise de côté et n'est plus jamais retradée. Elle reste dans le wallet du bot, tu peux la retirer quand tu veux.">🔐 Coffre : <b>${nf(b.vault)} $</b> mis de côté, jamais retradés</div>` : ""}
     <div class="sep"></div>
-    <div class="k">Dernière action</div>${lastAction(b.last_message)}
+    <div class="k">Dernière action</div>${lastAction(b.last_message, kind)}
     ${pos}
     ${m.mindset || (!inPos && m.signal) ? `<details data-d="think-${kind}"><summary>▸ CE QUE PENSE LE BOT</summary>
       ${m.mindset ? `<div class="think">${esc(m.mindset)}</div>` : ""}
@@ -734,7 +734,7 @@ const fold = (id, title, body) => `<details data-fold="${id}" ${FOLDS.has(id) ? 
 document.addEventListener("toggle", e => { const d = e.target; if (!d?.dataset?.fold) return; d.open ? FOLDS.add(d.dataset.fold) : FOLDS.delete(d.dataset.fold);
   const a = d.querySelector("summary .mut"); if (a) a.textContent = d.open ? "▴" : "▾"; try { localStorage.setItem("pulse_folds", JSON.stringify([...FOLDS])); } catch (x) {} }, true);
 /** « Dernière action » lisible (28/11) : une ligne par marché surveillé (ce que le bot attend), au lieu d'un seul bloc. */
-function lastAction(msg) {
+function lastAction(msg, kind = "") {
   const txt = String(msg || "");
   const parts = txt.split(" · ").map(x => x.trim()).filter(Boolean);
   const rows = [], other = [];
@@ -746,8 +746,9 @@ function lastAction(msg) {
     else other.push(p);
   }
   if (rows.length < 2) return `<div class="v txt">${esc(txt)}</div>`;
-  return `${other.length ? `<div class="v txt">${esc(other.join(" · "))}</div>` : `<div class="l2" style="margin:2px 0 4px">En attente d'un signal sur ${rows.length} marché(s) :</div>`}
-    ${rows.map(([k, v]) => `<div style="display:flex;gap:10px;padding:5px 0;border-bottom:1px solid rgba(255,255,255,.05)"><b style="min-width:62px;font-family:var(--mono);font-size:14px">${esc(k)}</b><span class="l2" style="margin:0">${esc(v)}</span></div>`).join("")}`;
+  // 29/11 : la liste des marchés surveillés se replie (touche pour la dérouler)
+  return `${other.length ? `<div class="v txt">${esc(other.join(" · "))}</div>` : ""}<details data-d="la-${kind}" style="margin:2px 0 0"><summary class="l2" style="margin:2px 0 4px;font:inherit;letter-spacing:0;text-transform:none;cursor:pointer">▸ En attente d'un signal sur ${rows.length} marché(s)</summary>
+    ${rows.map(([k, v]) => `<div style="display:flex;gap:10px;padding:5px 0;border-bottom:1px solid rgba(255,255,255,.05)"><b style="min-width:62px;font-family:var(--mono);font-size:14px">${esc(k)}</b><span class="l2" style="margin:0">${esc(v)}</span></div>`).join("")}</details>`;
 }
 function swapCard() {
   const w = AGS?.swap; if (!w) return "";
