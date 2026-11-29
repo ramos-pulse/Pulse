@@ -63,4 +63,5 @@ test("journal des réglages : avant → après, en mots, sans les choix du pilot
   assert.deepEqual(ch, ["état du bot : en marche → en pause", "agressivité : 2 → 3", "extra souple : coupé → activé"]);
   assert.deepEqual(settingChanges({ status: "running", config: { a: 1 } }, { status: "running", config: { a: 1 } }), []);
   assert.deepEqual(settingChanges({ config: { nouveauReglage: 1 } }, { config: {} }), ["nouveauReglage : 1 → —"]);
+  assert.deepEqual(settingChanges({ config: { breakerTrippedAt: null } }, { config: { breakerTrippedAt: 1, breakerBase: 20 } }), []); // coupe-circuit : interne
 });

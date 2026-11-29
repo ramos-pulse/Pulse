@@ -10,8 +10,8 @@ export const SETTING_NAMES: Record<string, string> = {
   bias: "barre longs/shorts", maxPositions: "positions maximum", riskLevel: "niveau de risque",
   researchPerps: "part de recherche perps", vaultPct: "part du coffre", strategy: "stratégie", rsi: "réglages RSI",
 };
-/** Choix du pilote (changent tout seuls) : pas des réglages de Ramos. */
-const IGNORED = new Set(["plans", "plan", "trend", "source"]);
+/** Choix du pilote et marqueurs internes du coupe-circuit (changent tout seuls) : pas des réglages de Ramos. */
+const IGNORED = new Set(["plans", "plan", "trend", "source", "breakerTrippedAt", "breakerBase"]);
 
 const show = (v: unknown): string => {
   if (v === true) return "activé";
