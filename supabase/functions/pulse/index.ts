@@ -1177,7 +1177,7 @@ async function runArbScout(): Promise<string> {
  *  - chercheur à l'arrêt depuis 30 min.
  */
 const WATCH = { pausedH: 2, noStopMin: 5, errStreak: 3, researchStaleMin: 30, repeatH: 6 };
-type WatchState = { pausedSince?: Partial<Record<string, number>>; moneyAt?: string; agents?: string[] };
+type WatchState = { pausedSince?: Partial<Record<string, number>>; moneyAt?: string; agents?: string[]; account?: string };
 async function securityWatch(st: WatchState): Promise<string[]> {
   const out: string[] = [], started = Date.now(), since = st.moneyAt ?? new Date(started - 10 * 60_000).toISOString();
   const { data } = await db.from("trades").select("id, created_at, bot, side, action, amount_usd, collateral_usd")
@@ -1192,6 +1192,7 @@ async function securityWatch(st: WatchState): Promise<string[]> {
   st.moneyAt = last && last.created_at > mark ? last.created_at : mark;
   if (onHl()) {
     const { account } = hlCredentials(), agents = await hlAgents(account);
+    st.account = account; // adresse PUBLIQUE du compte (pas une clé) : le diagnostic la lit ici au lieu de l'écrire dans un fichier du dépôt public
     const now = agents.map((a) => `${a.name}:${a.address}`).sort();
     if (st.agents && now.some((a) => !st.agents!.includes(a)))
       out.push(await alertOnce(`agents-${now.join("|").slice(-40)}`, `🔐 Bot 2 : nouvelle clé autorisée sur le compte Hyperliquid (${agents.map((a) => a.name || a.address.slice(0, 10)).join(", ")}). Si ce n'est pas toi, retire-la dans Hyperliquid (API) et préviens-moi.`, 24 * 365));
