@@ -377,6 +377,7 @@ function missionCard(kind, title) {
         return `<div class="grid g3" style="margin-top:8px"><div data-tip="${kind === "perps" ? "Collatéral engagé dans la position." : p.partialDone ? "Ce qui reste investi après la vente de la moitié." : "Montant investi dans ce token."}"><div class="k">${kind === "perps" ? "Collatéral" : "Investi"}</div><div class="v">${nf(stake)} $</div></div>
           <div><div class="k">Vaut maintenant</div><div class="v ${cl(now != null ? now - stake : null)}">${now != null ? nf(now) + " $" : "—"}</div></div>
           <div><div class="k">${kind === "perps" ? "Taille" : "Gain"}</div><div class="v ${kind === "perps" ? "" : cl(now != null ? now - stake : null)}">${kind === "perps" ? (p.sizeUsd ? nf(p.sizeUsd) + " $" : "—") : now != null ? sg(now - stake) + " $" : "—"}</div></div></div>`; })()}
+      ${realBlock(p, kind, usd)}
       ${posBar(p)}
       <button class="btn sm" style="width:100%;margin-top:10px" data-chart="${kind}|${esc(p.symbol)}|${p.interval === "15m" ? "15m" : "1h"}">📈 Graphique et trades</button>
       <button class="btn sm" style="width:100%;margin-top:8px;border-color:var(--red);color:var(--red)" data-close="${kind}|${esc(p.key)}|${esc(p.symbol)}">✕ Fermer ce trade</button></details>`;
@@ -1078,6 +1079,35 @@ function journal() {
     return `<div><b>${new Date(t.created_at).toLocaleTimeString("fr-FR", {hour: "2-digit", minute: "2-digit"})}</b>${t.k === "spot" ? "bot 1" : "bot 2"} · ${esc(t.symbol || t.asset || "")}${esc(side)} ${L[act] || esc(act.toLowerCase())}${t.pnl_usd != null ? ` <span class="${cl(t.pnl_usd)}">${sg(t.pnl_usd)} $</span>` : ""}</div>`; }).join("")}</div></div>`;
 }
 /** Barre stop → objectif d'une position, avec le prix actuel. */
+/**
+ * 29/11 RÉEL BÉNÉFICE : ce que la position rapporterait vraiment, frais compris.
+ * Bot 2 : résultat Hyperliquid − frais d'entrée et de sortie (0,045 % de la taille chacun, estimation haute).
+ * Bot 1 : le cours affiché est déjà le prix de revente réel (cotation Jupiter de toute la position), frais d'achat compris dans l'investi.
+ * « Au stop » : ce qui reste si le stop est touché (garanti s'il est au-delà de l'entrée ; sinon c'est la perte maximale).
+ */
+const HL_TAKER = 0.00045;
+function realNet(p, kind, usd) {
+  const entry = p.entry, stop = p.stop, cur = p.live?.price;
+  if (!entry || usd == null) return null;
+  if (kind === "perps") {
+    const qty = p.coinSize ?? (p.sizeUsd && cur ? p.sizeUsd / cur : null); if (!qty) return null;
+    const feeIn = qty * entry * HL_TAKER, now = usd - feeIn - (p.sizeUsd ?? qty * cur) * HL_TAKER;
+    const atStop = stop ? (p.side === "short" ? entry - stop : stop - entry) * qty - feeIn - qty * stop * HL_TAKER : null;
+    return { now, atStop, fees: feeIn + (p.sizeUsd ?? qty * cur) * HL_TAKER };
+  }
+  const qty = p.costUsd ? p.costUsd / entry : null; if (!qty) return null;
+  return { now: usd, atStop: stop ? (stop - entry) * qty : null, fees: null, approx: !!p.quoteErr };
+}
+function realBlock(p, kind, usd) {
+  const r = realNet(p, kind, usd); if (!r) return "";
+  const locked = r.atStop != null && r.atStop >= 0;
+  // bot 1 : « Gain » au-dessus est déjà le réel (prix de revente Jupiter) → seulement le cas du stop
+  return `<div class="grid g3" style="margin-top:8px">
+    ${kind === "spot" ? "" : `<div data-tip="${kind === "perps" ? "Ce que tu encaisserais en fermant maintenant, après les frais d'entrée et de sortie chez Hyperliquid (estimés à 0,045 % chacun)." : "Ce que tu encaisserais en vendant tout maintenant : prix de revente réel (cotation Jupiter), frais d'achat déjà comptés."}"><div class="k">Réel si fermé</div><div class="v ${cl(r.now)}">${r.approx ? "≈ " : ""}${sg(r.now)} $</div></div>`}
+    <div data-tip="${locked ? "Le stop est au-delà de l'entrée : au pire, la position finit avec ce gain (frais compris)." : "Si le stop est touché, la position finit avec cette perte (frais compris) : c'est la perte maximale prévue."}"><div class="k">${locked ? "Garanti au stop" : "Au stop (pire cas)"}</div><div class="v ${cl(r.atStop)}">${r.atStop != null ? (kind === "spot" ? "≈ " : "") + sg(r.atStop) + " $" : "—"}</div></div>
+    <div data-tip="Frais Hyperliquid estimés pour l'entrée et la sortie, déjà retirés des deux montants."><div class="k">${r.fees != null ? "Frais" : ""}</div><div class="v mut">${r.fees != null ? nf(r.fees) + " $" : ""}</div></div></div>`;
+}
+
 function posBar(p) {
   // 28/11 : toujours stop à gauche → objectif à droite (long ET short), objectif 2R calculé sur le risque de DÉPART
   // (avant : barre inversée pour les shorts, et l'objectif retombait sur le prix actuel quand le stop était remonté à l'entrée)
