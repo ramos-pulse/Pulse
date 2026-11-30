@@ -38,7 +38,7 @@ test("évaluation hors échantillon : un marché aléatoire ne produit pas de «
 });
 test("évaluation : temps de calcul compatible avec la limite Supabase", () => {
   const c = market(3, 0.002); const rnd = seeded(2); const t0 = performance.now();
-  for (let i = 0; i < 6; i++) evaluate(randomCandidate(rnd, perps), c, perps);
+  for (let i = 0; i < 6; i++) { const e = evaluate(randomCandidate(rnd, perps), c, perps); if (e.test.trades) assert.ok(Number.isFinite(e.test.movePct), "30/11 : mouvement de prix par trade mesuré"); }
   const ms = (performance.now() - t0) / 6;
   console.log(`   ~${ms.toFixed(0)} ms par stratégie testée (90 jours d'historique)`);
   assert.ok(ms < 400);

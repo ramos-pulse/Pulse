@@ -28,18 +28,28 @@ export const TRADER = {
 export function neighbors(r: TraderRow, all: TraderRow[]): number {
   return all.filter((x) => x.id !== r.id && x.market === r.market && x.family === r.family && x.verdict !== "rejetée" && x.verdict !== "périmée" && !x.live?.failed).length;
 }
-/** Gain moyen par trade sur la période jamais vue, en fraction du prix (meanPct si connu, sinon rendement / trades). */
+/** Gain moyen par trade sur la période jamais vue, sur le capital, frais déduits (meanPct si connu, sinon rendement / trades). */
 export function meanTrade(r: TraderRow): number | null {
   const t = r.test ?? {}, n = Number(t.trades) || 0;
   if (Number.isFinite(t.meanPct)) return t.meanPct! / 100;
   return n > 0 && Number.isFinite(t.returnPct) ? t.returnPct! / 100 / n : null;
 }
+/**
+ * 30/11 (correction) : mouvement moyen du PRIX par trade (fraction), dans le sens du trade — la même unité que les frais
+ * aller-retour. Les stratégies testées avant le 30/11 n'ont pas ce chiffre jusqu'à leur revérification : null.
+ */
+export function priceMove(r: TraderRow): number | null {
+  const m = Number(r.test?.movePct);
+  return Number.isFinite(m) ? m / 100 : null;
+}
 export interface TraderView { robust: number; edge: number; dd: number; fig: number; quality: number; sqn: number | null; total: number; why: string }
 /** Note de trader d'une stratégie (multiplie le classement du pilote), avec l'explication en clair. */
 export function traderView(r: TraderRow, all: TraderRow[], figFactor = 1): TraderView {
   const nb = Math.min(TRADER.maxNeighbors, neighbors(r, all)), robust = 1 + 0.1 * nb;
-  const m = meanTrade(r), cost = TRADER.roundTrip[r.kind];
-  const edge = m == null ? 1 : Math.min(1.5, Math.max(0.5, m / (3 * cost))); // gain moyen = 3 fois les frais → ×1
+  // 30/11 (correction) : marge sur les frais = mouvement moyen du prix / frais aller-retour, dans la même unité.
+  // Avant : gain sur le capital (frais déjà déduits) comparé aux frais sur le prix — deux unités différentes.
+  const mv = priceMove(r), cost = TRADER.roundTrip[r.kind];
+  const edge = mv == null ? 1 : Math.min(1.5, Math.max(0.5, mv / (3 * cost))); // mouvement = 3 fois les frais → ×1
   const ddPct = Number(r.test?.maxDrawdownPct) || 0, dd = 1 - Math.min(0.5, ddPct / 40);
   const fig = Math.min(2, Math.max(0.5, figFactor));
   const Q = strategySqn(r), quality = sqnRank(Q.sqn); // 30/11 : qualité du système (SQN de Van Tharp)
@@ -47,7 +57,7 @@ export function traderView(r: TraderRow, all: TraderRow[], figFactor = 1): Trade
   const parts = [
     Q.sqn == null ? "qualité inconnue (trop peu de trades)" : `qualité ${sqnLabel(Q.sqn)} (SQN ${Q.sqn.toFixed(1)}, ${Q.from})`,
     nb ? `${nb} variante(s) voisine(s) tiennent aussi` : "réglage isolé (aucune variante voisine)",
-    m == null ? "gain par trade inconnu" : `gain moyen ${(m * 100).toFixed(2)} % par trade, ${(m / cost).toFixed(1)} fois les frais`,
+    mv == null ? "marge sur les frais pas encore mesurée (à la prochaine revérification)" : `le prix bouge en moyenne de ${(mv * 100).toFixed(2)} % par trade, ${(mv / cost).toFixed(1)} fois les frais aller-retour`,
     `pire baisse ${ddPct.toFixed(1)} %`,
     fig !== 1 ? `figure ${fig > 1 ? "qui marche" : "qui échoue souvent"} sur ce marché (×${fig.toFixed(2)})` : "",
   ].filter(Boolean);

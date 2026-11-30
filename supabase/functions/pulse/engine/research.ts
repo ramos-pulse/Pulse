@@ -25,6 +25,7 @@ export interface Candidate {
 }
 
 export interface SegmentStats { trades: number; winRate: number; profitFactor: number; returnPct: number; maxDrawdownPct: number; meanPct?: number; sdPct?: number; luck?: number;
+  movePct?: number; // 30/11 : mouvement moyen du PRIX par trade, dans le sens du trade, en % (même unité que les frais)
   periodsWon?: number } // 28/11 : nombre de tiers de l'historique gagnés (sur 3, le dernier = période jamais vue)
 export interface Evaluation { train: SegmentStats; test: SegmentStats; score: number; verdict: "prometteuse" | "à surveiller" | "rejetée"; why: string }
 
@@ -273,7 +274,9 @@ function segment(log: BacktestResult["log"]): SegmentStats {
   const gw = wins.reduce((s, t) => s + t.pnlPct, 0), gl = -log.filter((t) => t.pnlPct <= 0).reduce((s, t) => s + t.pnlPct, 0);
   const mean = log.length ? log.reduce((a, t) => a + t.pnlPct, 0) / log.length : 0;
   const sd = log.length > 1 ? Math.sqrt(log.reduce((a, t) => a + (t.pnlPct - mean) ** 2, 0) / (log.length - 1)) : 0;
+  const moves = log.filter((t) => t.entry > 0 && Number.isFinite(t.exit)).map((t) => ((t.side === "short" ? t.entry - t.exit : t.exit - t.entry) / t.entry) * 100);
   return {
+    ...(moves.length ? { movePct: Math.round((moves.reduce((a, x) => a + x, 0) / moves.length) * 10000) / 10000 } : {}),
     trades: log.length, winRate: log.length ? (wins.length / log.length) * 100 : 0,
     profitFactor: gl > 0 ? gw / gl : gw > 0 ? 99 : 0, returnPct: (eq - 1) * 100, maxDrawdownPct: dd * 100,
     meanPct: Math.round(mean * 10000) / 10000, sdPct: Math.round(sd * 10000) / 10000,

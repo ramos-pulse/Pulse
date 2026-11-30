@@ -13,11 +13,14 @@ test("agent trader : robustesse, marge sur les frais, pire baisse, figure", () =
   const isolated = traderView(row(1), [row(1)]), robust = traderView(row(1), [row(1), ...[2, 3, 4, 5, 6, 7, 8].map((i) => row(i))]);
   assert.equal(isolated.robust, 1); assert.equal(robust.robust, 1 + 0.1 * TRADER.maxNeighbors, "plafonné à 5 variantes");
   assert.match(isolated.why, /réglage isolé/);
-  const thin = traderView(row(1, { test: { trades: 20, returnPct: 1, maxDrawdownPct: 4 } }), []); // 0,05 % par trade < 3 × 0,14 %
-  assert.equal(thin.edge, 0.5); assert.match(thin.why, /fois les frais/);
+  const thin = traderView(row(1, { test: { trades: 20, returnPct: 1, maxDrawdownPct: 4, movePct: 0.05 } }), []); // prix : 0,05 % par trade < 3 × 0,14 %
+  assert.equal(thin.edge, 0.5); assert.match(thin.why, /le prix bouge en moyenne de 0\.05 % par trade, 0\.4 fois les frais aller-retour/);
+  // 30/11 (correction) : sans mouvement de prix mesuré, pas de jugement sur les frais (avant : gain sur le capital comparé aux frais sur le prix)
+  const old = traderView(row(1, { test: { trades: 20, returnPct: 1, maxDrawdownPct: 4 } }), []);
+  assert.equal(old.edge, 1); assert.match(old.why, /pas encore mesurée/);
   assert.equal(traderView(row(1, { test: { trades: 2, returnPct: 40, maxDrawdownPct: 60 } }), []).dd, 0.5, "baisse très forte : ×0,5 au plus");
   assert.equal(traderView(row(1), [], 3).fig, 2); assert.equal(traderView(row(1), [], 0.1).fig, 0.5);
-  const spotThin = traderView(row(1, { kind: "spot", test: { trades: 10, returnPct: 10, maxDrawdownPct: 0 } }), []); // 1 % par trade, frais spot 0,6 %
+  const spotThin = traderView(row(1, { kind: "spot", test: { trades: 10, returnPct: 10, maxDrawdownPct: 0, movePct: 1 } }), []); // prix 1 % par trade, frais spot 0,6 %
   assert.ok(Math.abs(spotThin.edge - 0.01 / (3 * 0.006)) < 1e-9);
 });
 
