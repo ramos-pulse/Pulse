@@ -751,6 +751,8 @@ async function applyResearch(id: number) {
   if (error) throw new Error(error.message);
   const r = data?.[0] as ResearchRow | undefined;
   if (!r) throw new Error("stratégie introuvable");
+  // 30/11 : une grille n'est jamais appliquée en réel à la main (le bot ne sait pas encore trader une grille : elle est suivie à blanc)
+  if (r.family === "grille") throw new Error("une grille est d'abord suivie à blanc : elle ne peut pas encore être appliquée en réel");
   const bots = await readBots();
   const desc = describe({ ...r, interval: r.interval === "15m" ? "15m" : "1h" });
   if (r.kind === "spot") {
