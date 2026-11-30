@@ -21,7 +21,10 @@ jobs:
       - uses: supabase/setup-cli@v1
         with:
           version: 2.62.10
-      - run: supabase link --project-ref "$PROJECT_REF" --password "$PGPASSWORD" >/dev/null 2>&1 || true
+      - name: Liaison au projet
+        run: |
+          supabase link --project-ref "$PROJECT_REF" --password "$PGPASSWORD" > /tmp/link.txt 2>&1 && echo "liaison ok" || { echo "liaison en échec :"; sed "s/$PROJECT_REF/***/g" /tmp/link.txt | tail -5; }
+          ls supabase/.temp 2>/dev/null || echo "pas de dossier .temp"
       - name: Export chiffré
         run: |
           set -euo pipefail
