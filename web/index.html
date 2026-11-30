@@ -663,6 +663,15 @@ let AG = null, AGS = null, CHAT = [], AG_BUSY = false, SW_BUSY = false;
 try { CHAT = JSON.parse(localStorage.getItem("pulse_chat") || "[]"); } catch (e) {}
 async function loadAg() { try { [AG, AGS] = await Promise.all([api("/api/research"), api("/api/agents")]); } catch (e) {} if (PAGE === "ag") renderAg(); }
 /** 30/11 : statisticien des figures (méthode Bulkowski appliquée aux marchés de Pulse). */
+/** 30/11 : filtre de la courbe de capital, sur papier (Van Tharp / « equity curve trading ») : jamais appliqué en réel. */
+function eqCard() {
+  const E = AGS?.equityFilter; if (!E) return "";
+  const a = E.all || {}, diff = (a.pnlFiltered ?? 0) - (a.pnlAll ?? 0);
+  return `<div class="eyebrow">Filtre de courbe de capital · sur papier</div><div class="card">
+    <p class="sub" style="margin:0 0 8px">Sur les vrais trades de chaque stratégie : un trade aurait été sauté si, à son ouverture, les résultats de la stratégie étaient sous leur moyenne des ${E.window} derniers trades. Rien ne change en réel : on compare pendant 2 semaines avant de décider.</p>
+    ${a.trades ? `<div class="grid g3"><div><div class="k">Trades</div><div class="v">${a.trades}</div></div><div><div class="k">Sautés</div><div class="v">${a.skipped}</div><div class="l2" style="font-size:12px">${a.skippedWins} gagnant(s), ${a.skippedLosses} perdant(s)</div></div><div><div class="k">Avec filtre</div><div class="v ${cl(diff)}">${sg(diff)} $</div><div class="l2" style="font-size:12px">sans : ${sg(a.pnlAll)} $ · avec : ${sg(a.pnlFiltered)} $</div></div></div>
+      <p class="sub" style="margin:8px 0 0;font-size:12px">${E.strategies ? `${E.strategies} stratégie(s) ont assez de trades pour être jugées.` : `Aucune stratégie n'a encore plus de ${E.window} trades réels : le filtre ne saute rien pour l'instant.`} Mis à jour ${ago(E.at)}.</p>` : `<p class="sub" style="margin:0;font-size:12px">Pas encore de trade clôturé à analyser.</p>`}</div>`;
+}
 function figCard() {
   const F = AGS?.figstats; if (!F) return "";
   const done = F.figures.filter(x => x.all && x.all.n);
@@ -905,7 +914,7 @@ function renderAg() {
       ${r.verdict === "déçue en réel" || r.verdict === "périmée" ? `<p class="sub" style="margin:8px 0 0">${esc(r.why)}</p>` : ""}
       <button class="btn sm" style="width:100%;margin-top:14px" data-sim="${r.id}">📊 Voir le backtest</button>
       ${r.family === "grille" ? `<p class="sub" style="margin:8px 0 0">Grille : suivie à blanc sur les vrais prix (carte « Grille · bot 2 · à blanc »), pas encore tradée en réel.</p>` : `<button class="btn sm" style="width:100%;margin-top:8px" data-apply="${r.id}" data-desc="${esc(r.description)}" data-kind="${r.kind}">${r.kind === "spot" ? "Ajouter au bot spot" : "Appliquer au bot perps"}</button>`}</div>`).join("");
-  el.innerHTML = `${AG ? "" : `<div class="skel" style="height:180px;margin-top:20px"></div>`}${mathCard()}${figCard()}${swapCard()}${lot2Cards()}<div class="eyebrow">Le Chercheur</div>
+  el.innerHTML = `${AG ? "" : `<div class="skel" style="height:180px;margin-top:20px"></div>`}${mathCard()}${figCard()}${eqCard()}${swapCard()}${lot2Cards()}<div class="eyebrow">Le Chercheur</div>
     <div class="card"><div class="agh">${avatar("search", AG_BUSY || (AG?.lastAt && Date.now() - new Date(AG.lastAt) < 90000))}<div class="status run" style="font-size:12px;letter-spacing:.12em">Recherche en continu</div></div>
       <div class="big" style="font-size:40px">${AG ? nf(AG.tested, 0) : "…"}<small>stratégies testées</small></div>
       <div class="sub">Toutes les 5 minutes, il invente et teste de nouvelles stratégies (tendance, RSI, range, ORB, VWAP, compression, volume, funding), puis les juge sur une période qu'il n'a jamais vue, et re-teste chaque semaine celles qu'il garde.${AG?.lastAt ? ` Dernière recherche il y a ${ago(AG.lastAt)}.` : ""}</div>
@@ -929,7 +938,7 @@ function renderAg() {
  * les analyses, les agents d'appoint, et ce qui est sur papier ou coupé. Chaque bloc = un titre + ses cartes.
  */
 const AG_ORDER = ["Agent trader", "Chien de garde", "Le Chercheur", "Ses meilleures découvertes", "Réglages des agents", "Statisticien des figures", "Agent mathématicien",
-  "Agent sélectionneur", "Réel contre test", "Apprentissage des sorties", "Agent nouveaux tokens", "Carrousels", "IA prédictive · sur papier", "Grille · bot 2 · à blanc",
+  "Agent sélectionneur", "Réel contre test", "Apprentissage des sorties", "Filtre de courbe de capital · sur papier", "Agent nouveaux tokens", "Carrousels", "IA prédictive · sur papier", "Grille · bot 2 · à blanc",
   "Apprentissage · bandit sur papier", "Agent swap", "Agent arbitrage · éclaireur", "Parler au chercheur"];
 function agOrder(el) {
   const groups = [], lead = [];

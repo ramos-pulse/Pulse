@@ -30,3 +30,31 @@ test("agent trader : diversification — au plus 40 % d'une famille, un par marc
   const out2 = diversify([{ asset: "K", family: "tendance" }, { asset: "P", family: "volume" }, { asset: "Q", family: "tendance" }], 10, (p) => p.asset, (p) => p.family, kept);
   assert.deepEqual(out2.map((p) => p.asset), ["K", "L", "M", "N", "O", "P", "Q"], "plans gardés conservés, doublon ignoré, autre famille d'abord");
 });
+
+import { equityFilter, mergeEq, sqnLabel, sqnOf, sqnOfList, sqnRank, sqnRisk, strategySqn } from "../supabase/functions/pulse/engine/trader.ts";
+
+test("qualité (SQN de Van Tharp) : calcul, source réel/test, échelle, classement et taille", () => {
+  assert.equal(sqnOf(1, 2, 4), null, "moins de 5 trades : inconnue");
+  assert.equal(sqnOf(1, 2, 16), 2); assert.equal(sqnOf(1, 2, 400), 5, "n plafonné à 100");
+  assert.equal(sqnOfList([1, 1, 1, 1]), null);
+  assert.ok(Math.abs(sqnOfList([2, -1, 2, -1, 2, -1])! - Math.sqrt(6) * 0.5 / Math.sqrt(2.7)) < 0.01);
+  assert.deepEqual(strategySqn({ test: { meanPct: 0.5, sdPct: 1, trades: 16 }, live: { trades: 12, sqn: 3.1 } }), { sqn: 3.1, from: "réel" });
+  assert.deepEqual(strategySqn({ test: { meanPct: 0.5, sdPct: 1, trades: 16 }, live: { trades: 4, sqn: 3.1 } }), { sqn: 2, from: "test" }, "moins de 10 trades réels : le test");
+  assert.equal(sqnRank(null), 1); assert.equal(sqnRank(-1), 0.6); assert.equal(sqnRank(1.6), 1); assert.equal(sqnRank(3), 1.2); assert.equal(sqnRank(6), 1.3); assert.equal(sqnRank(9), 0.9, "trop beau : suspect");
+  assert.equal(sqnRisk(null), 1); assert.equal(sqnRisk(0), 0.75); assert.equal(sqnRisk(1.6), 1); assert.equal(sqnRisk(4), 1.25); assert.equal(sqnRisk(6.5), 1.25); assert.equal(sqnRisk(8), 0.9);
+  assert.equal(sqnLabel(2.5), "bonne"); assert.equal(sqnLabel(8), "trop belle (suspecte)");
+  const v = traderView(row(1, { test: { trades: 16, returnPct: 8, meanPct: 0.5, sdPct: 1, maxDrawdownPct: 0 } }), []);
+  assert.equal(v.sqn, 2); assert.match(v.why, /qualité bonne \(SQN 2\.0, test\)/);
+});
+
+test("filtre de courbe de capital (papier) : saute les trades quand la courbe est sous sa moyenne", () => {
+  assert.equal(equityFilter([1, -1, 1]).skipped, 0, "pas assez d'historique : rien n'est sauté");
+  // 11 gains puis une série de pertes : la courbe passe sous sa moyenne → les trades suivants sont sautés
+  const pnls = [...Array(11).fill(1), -3, -3, -3, 2, -1];
+  const f = equityFilter(pnls);
+  assert.equal(f.trades, 16); assert.equal(f.pnlAll, 3);
+  // trace : les 2 premières pertes passent (courbe encore au-dessus de sa moyenne), les 3 trades suivants sont sautés
+  assert.deepEqual([f.skipped, f.skippedWins, f.skippedLosses, f.pnlFiltered], [3, 1, 2, 5]);
+  assert.equal(f.skippedWins + f.skippedLosses, f.skipped);
+  const m = mergeEq([f, f]); assert.equal(m.trades, 32); assert.equal(m.pnlAll, 6);
+});

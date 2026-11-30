@@ -14,7 +14,7 @@
 
 export interface TraderRow {
   id: number; market: string; kind: "spot" | "perps"; family: string; verdict: string;
-  test: Record<string, number>; live?: { confirmed?: boolean; failed?: boolean } | null;
+  test: Record<string, number>; live?: { confirmed?: boolean; failed?: boolean; trades?: number; sqn?: number } | null;
 }
 export const TRADER = {
   /** Variantes voisines comptées au plus (chacune +10 %), donc ×1 à ×1,5. */
@@ -34,7 +34,7 @@ export function meanTrade(r: TraderRow): number | null {
   if (Number.isFinite(t.meanPct)) return t.meanPct! / 100;
   return n > 0 && Number.isFinite(t.returnPct) ? t.returnPct! / 100 / n : null;
 }
-export interface TraderView { robust: number; edge: number; dd: number; fig: number; total: number; why: string }
+export interface TraderView { robust: number; edge: number; dd: number; fig: number; quality: number; sqn: number | null; total: number; why: string }
 /** Note de trader d'une stratégie (multiplie le classement du pilote), avec l'explication en clair. */
 export function traderView(r: TraderRow, all: TraderRow[], figFactor = 1): TraderView {
   const nb = Math.min(TRADER.maxNeighbors, neighbors(r, all)), robust = 1 + 0.1 * nb;
@@ -42,14 +42,16 @@ export function traderView(r: TraderRow, all: TraderRow[], figFactor = 1): Trade
   const edge = m == null ? 1 : Math.min(1.5, Math.max(0.5, m / (3 * cost))); // gain moyen = 3 fois les frais → ×1
   const ddPct = Number(r.test?.maxDrawdownPct) || 0, dd = 1 - Math.min(0.5, ddPct / 40);
   const fig = Math.min(2, Math.max(0.5, figFactor));
-  const total = robust * edge * dd * fig;
+  const Q = strategySqn(r), quality = sqnRank(Q.sqn); // 30/11 : qualité du système (SQN de Van Tharp)
+  const total = robust * edge * dd * fig * quality;
   const parts = [
+    Q.sqn == null ? "qualité inconnue (trop peu de trades)" : `qualité ${sqnLabel(Q.sqn)} (SQN ${Q.sqn.toFixed(1)}, ${Q.from})`,
     nb ? `${nb} variante(s) voisine(s) tiennent aussi` : "réglage isolé (aucune variante voisine)",
     m == null ? "gain par trade inconnu" : `gain moyen ${(m * 100).toFixed(2)} % par trade, ${(m / cost).toFixed(1)} fois les frais`,
     `pire baisse ${ddPct.toFixed(1)} %`,
     fig !== 1 ? `figure ${fig > 1 ? "qui marche" : "qui échoue souvent"} sur ce marché (×${fig.toFixed(2)})` : "",
   ].filter(Boolean);
-  return { robust, edge, dd, fig, total, why: parts.join(" · ") };
+  return { robust, edge, dd, fig, quality, sqn: Q.sqn, total, why: parts.join(" · ") };
 }
 /**
  * Remplissage diversifié : parcourt la liste déjà classée et garde au plus `max` stratégies, une par clé (token ou marché).
@@ -66,4 +68,68 @@ export function diversify<T>(ranked: T[], max: number, keyOf: (x: T) => string, 
     out.push(x);
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// 30/11 — QUALITÉ D'UN SYSTÈME (Van Tharp) : SQN = √n × gain moyen / écart-type des gains (n plafonné à 100).
+// Sans unité : avec un risque constant par trade, c'est la même chose en % ou en R. Échelle de Tharp :
+// < 1,6 faible · 1,6-2 moyen · 2-3 bon · 3-5 excellent · 5-7 superbe · > 7 trop beau (sur-optimisé ?).
+// ---------------------------------------------------------------------------------------------------
+export const SQN = { minTrades: 5, liveMin: 10, cap: 100, suspect: 7 };
+export function sqnOf(mean: number, sd: number, n: number): number | null {
+  if (!(n >= SQN.minTrades) || !(sd > 0) || !Number.isFinite(mean)) return null;
+  return Math.round((Math.sqrt(Math.min(n, SQN.cap)) * mean / sd) * 100) / 100;
+}
+/** SQN d'une liste de résultats (gains et pertes en $ ou en %). */
+export function sqnOfList(xs: number[]): number | null {
+  const n = xs.length; if (n < SQN.minTrades) return null;
+  const m = xs.reduce((a, x) => a + x, 0) / n, sd = Math.sqrt(xs.reduce((a, x) => a + (x - m) ** 2, 0) / (n - 1));
+  return sqnOf(m, sd, n);
+}
+/** SQN retenu : le réel dès 10 trades, sinon la période jamais vue du test. */
+export function strategySqn(r: { test?: Record<string, number>; live?: { trades?: number; sqn?: number } | null }): { sqn: number | null; from: "réel" | "test" } {
+  if (r.live && (r.live.trades ?? 0) >= SQN.liveMin && Number.isFinite(r.live.sqn)) return { sqn: r.live.sqn!, from: "réel" };
+  const t = r.test ?? {};
+  return { sqn: sqnOf(Number(t.meanPct), Number(t.sdPct), Number(t.trades) || 0), from: "test" };
+}
+const lerp = (x: number, x0: number, x1: number, y0: number, y1: number) => y0 + (Math.min(x1, Math.max(x0, x)) - x0) / (x1 - x0) * (y1 - y0);
+/** Coup de pouce au classement selon la qualité (×0,6 faible → ×1,3 superbe ; au-delà de 7 : suspect, ×0,9). */
+export function sqnRank(s: number | null): number {
+  if (s == null) return 1;
+  if (s > SQN.suspect) return 0.9;
+  if (s <= 0) return 0.6;
+  return s < 1.6 ? lerp(s, 0, 1.6, 0.6, 1) : s < 3 ? lerp(s, 1.6, 3, 1, 1.2) : lerp(s, 3, 5, 1.2, 1.3);
+}
+/** Taille du risque selon la qualité (Tharp : meilleur système = plus de place pour la taille) : ×0,75 à ×1,25. */
+export function sqnRisk(s: number | null): number {
+  if (s == null) return 1;
+  if (s > SQN.suspect) return 0.9;
+  if (s <= 0) return 0.75;
+  return s < 1.6 ? lerp(s, 0, 1.6, 0.75, 1) : lerp(s, 1.6, 4, 1, 1.25);
+}
+export const sqnLabel = (s: number | null) => s == null ? "qualité inconnue" : s > SQN.suspect ? "trop belle (suspecte)" : s >= 5 ? "superbe" : s >= 3 ? "excellente" : s >= 2 ? "bonne" : s >= 1.6 ? "moyenne" : "faible";
+
+// ---------------------------------------------------------------------------------------------------
+// 30/11 — FILTRE DE LA COURBE DE CAPITAL, SUR PAPIER : pour chaque stratégie, un trade aurait été « sauté » si, à son
+// ouverture, la courbe de ses résultats réels était sous sa moyenne des EQ.window derniers points. On compare ensuite
+// « avec filtre » et « sans filtre » sur les vrais trades, sans jamais rien changer en réel.
+// ---------------------------------------------------------------------------------------------------
+export const EQ = { window: 10 };
+export interface EqFilter { trades: number; skipped: number; skippedWins: number; skippedLosses: number; pnlAll: number; pnlFiltered: number }
+export function equityFilter(pnls: number[]): EqFilter {
+  const out: EqFilter = { trades: pnls.length, skipped: 0, skippedWins: 0, skippedLosses: 0, pnlAll: 0, pnlFiltered: 0 };
+  const curve: number[] = [0]; // résultat cumulé AVANT chaque trade
+  for (const p of pnls) {
+    const pts = curve.slice(-EQ.window), ma = pts.reduce((a, x) => a + x, 0) / pts.length, eq = curve.at(-1)!;
+    const skip = curve.length > EQ.window && eq < ma; // il faut assez d'historique pour juger
+    out.pnlAll += p;
+    if (skip) { out.skipped++; if (p > 0) out.skippedWins++; else out.skippedLosses++; } else out.pnlFiltered += p;
+    curve.push(eq + p);
+  }
+  out.pnlAll = Math.round(out.pnlAll * 100) / 100; out.pnlFiltered = Math.round(out.pnlFiltered * 100) / 100;
+  return out;
+}
+export function mergeEq(list: EqFilter[]): EqFilter {
+  const s = (k: keyof EqFilter) => Math.round(list.reduce((a, x) => a + x[k], 0) * 100) / 100;
+  return { trades: s("trades"), skipped: s("skipped"), skippedWins: s("skippedWins"), skippedLosses: s("skippedLosses"), pnlAll: s("pnlAll"), pnlFiltered: s("pnlFiltered") };
 }

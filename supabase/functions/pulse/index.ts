@@ -11,7 +11,7 @@ import { currentPerpsValue, getPerpsWalletAddress, liquidatePerps, runPerpsTick 
 import { currentHlValue, getHlAddress, HL_RESEARCH_FEE, liquidateHl, runHlTick } from "./engine/perpsHl.ts";
 import { hlAccount, hlAgents, hlCredentials, hlMarkets, hlMids, hlOpenOrders, hlSpotBalances } from "./engine/hyperliquid.ts";
 import { currentValue, getWalletAddress, liquidate, runTick } from "./engine/spot.ts";
-import { SOL_MINT, USDC_MINT, tradable, formOf, AGGR_LEVELS, AGGRESSIVE, BREAKER_STEPS, dayKey, effectiveAggr, LEVERAGES, marketFilter, type Candle, migratePositions, NERVE_LEVELS, PARTIAL, VAULT_STEPS, backtest, backtestRsi, loadConfig, loadMemory, loadPerpsConfig, PERPS_ASSETS, PERPS_RULES, PRESETS, RISK, RULES, sanitizeRsi, sanitizeTrend, STRATEGY, TOKENS, researchSide, EXTRA_SOFT, allTokens, setExtraTokens, perpsMarkets, setPerpsMarkets, PERPS_PLANS_MAX, type PerpsMarket, type TokenInfo, type Memory, type Interval, type Params, type PerpsPlan, type RsiParams, type SpotPlan } from "./engine/strategy.ts";
+import { SOL_MINT, USDC_MINT, tradable, formOf, FORM, AGGR_LEVELS, AGGRESSIVE, BREAKER_STEPS, dayKey, effectiveAggr, LEVERAGES, marketFilter, type Candle, migratePositions, NERVE_LEVELS, PARTIAL, VAULT_STEPS, backtest, backtestRsi, loadConfig, loadMemory, loadPerpsConfig, PERPS_ASSETS, PERPS_RULES, PRESETS, RISK, RULES, sanitizeRsi, sanitizeTrend, STRATEGY, TOKENS, researchSide, EXTRA_SOFT, allTokens, setExtraTokens, perpsMarkets, setPerpsMarkets, PERPS_PLANS_MAX, type PerpsMarket, type TokenInfo, type Memory, type Interval, type Params, type PerpsPlan, type RsiParams, type SpotPlan } from "./engine/strategy.ts";
 import { candidateKey, setExitBias, describe, evaluate, mutate, randomCandidate, seeded, simulate, tempo, type Candidate, type Market, pickMarket, recordCycle, familyWeights, mathShare, emptyStats, marketKey, type ResearchStats, FAMILIES, type Family, recordIdeas, ideaChance, MATH_GRID } from "./engine/research.ts";
 import { DbStore, notify, pushHook, type BotKind, type BotState } from "./store.ts";
 import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffordable, jupTokens, arbScan, bestPools, FRESH, freshCandidates, freshRefusal, impersonates, rankSelection, SELECT, selectionCandidates } from "./engine/agents.ts";
@@ -29,7 +29,7 @@ import { backtestGrid, type GridParams } from "./engine/grid.ts";
 import { AI, FEATURES as AI_FEATURES, loadModel, paperScore, samples as aiSamples, train as aiTrain, type AiModel, type Sample } from "./engine/ai.ts";
 import { addToLab, labBias, labView, loadLab, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState } from "./engine/exitlab.ts";
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
-import { diversify, traderView, TRADER } from "./engine/trader.ts";
+import { diversify, equityFilter, EQ, mergeEq, sqnOfList, sqnRisk, strategySqn, traderView, TRADER, type EqFilter } from "./engine/trader.ts";
 import { familyFactor, FIG, FIG_STD, merge as mergeFig, studyEvents, summarize as summarizeFig, type FigSummary } from "./engine/figstats.ts";
 import { backtestFundingCarousel, backtestTokenCarousel, CAROUSEL, CAROUSEL_RUN_MS, carouselValid, loadCarouselState, shuffledGrid, stepPaper, stepTrack, TOKEN_CAROUSEL, type CarouselMarket, type CarouselResult, type CarouselState, type FundingCarousel, type TokenCarousel, type TokenSeries } from "./engine/carousel.ts";
 
@@ -323,7 +323,7 @@ async function backtestMarket(i: number) {
 }
 
 // ------------------------------------------------------------------ agent chercheur
-type LiveStats = { trades: number; wins: number; pnlUsd: number; profitFactor: number; confirmed: boolean; failed: boolean; lastAt: string };
+type LiveStats = { trades: number; wins: number; pnlUsd: number; profitFactor: number; confirmed: boolean; failed: boolean; lastAt: string; sqn?: number }; // sqn (30/11) : qualité en réel (Van Tharp)
 type ResearchRow = { id: number; created_at: string; market: string; product: string; symbol?: string | null; interval?: string | null; kind: "spot" | "perps"; family: Candidate["family"]; params: Candidate["params"]; train: Record<string, number>; test: Record<string, number>; score: number; verdict: string; why: string; live?: LiveStats | null; origin?: string | null; rationale?: string | null; validated_at?: string | null };
 
 // ------------------------------------------------------------------ apprentissage croisé : le chercheur apprend des vrais trades des bots
@@ -339,19 +339,21 @@ async function learnFromBots(): Promise<string[]> {
   const since = new Date(Date.now() - LIVE.days * 86_400_000).toISOString();
   const { data } = await db.from("trades").select("*").gt("created_at", since).limit(5000);
   const by = new Map<number, { pnl: number[]; lastAt: string }>();
-  for (const t of mergePartials((data ?? []) as TradeRow[])) {
+  // 30/11 : dans l'ordre chronologique (qualité SQN et filtre de courbe de capital sur papier en dépendent)
+  for (const t of mergePartials((data ?? []) as TradeRow[]).sort((a, b) => a.created_at.localeCompare(b.created_at))) {
     const m = /chercheur #(\d+)/.exec(t.source ?? "");
     if (!m || typeof t.pnl_usd !== "number") continue; // seuls les trades clôturés comptent
     const e = by.get(+m[1]!) ?? { pnl: [], lastAt: t.created_at };
     e.pnl.push(t.pnl_usd); if (t.created_at > e.lastAt) e.lastAt = t.created_at;
     by.set(+m[1]!, e);
   }
-  const news: string[] = [];
+  const news: string[] = [], eqs: EqFilter[] = [];
   for (const [id, e] of by) {
+    eqs.push(equityFilter(e.pnl)); const sq = sqnOfList(e.pnl);
     const wins = e.pnl.filter((x) => x > 0), gw = wins.reduce((a, x) => a + x, 0), gl = -e.pnl.filter((x) => x <= 0).reduce((a, x) => a + x, 0);
     const pf = gl > 0 ? gw / gl : gw > 0 ? 99 : 0;
     const live: LiveStats = { trades: e.pnl.length, wins: wins.length, pnlUsd: Math.round((gw - gl) * 100) / 100, profitFactor: Math.round(pf * 100) / 100,
-      confirmed: e.pnl.length >= LIVE.minTrades && pf >= LIVE.confirmPF, failed: (e.pnl.length >= LIVE.minTrades && pf < LIVE.failPF) || (e.pnl.length >= LIVE.earlyTrades && pf < LIVE.earlyFailPF), lastAt: e.lastAt };
+      confirmed: e.pnl.length >= LIVE.minTrades && pf >= LIVE.confirmPF, failed: (e.pnl.length >= LIVE.minTrades && pf < LIVE.failPF) || (e.pnl.length >= LIVE.earlyTrades && pf < LIVE.earlyFailPF), lastAt: e.lastAt, ...(sq != null ? { sqn: sq } : {}) };
     const { data: rows } = await db.from("research").select("*").eq("id", id).limit(1);
     const row = rows?.[0] as ResearchRow | undefined;
     if (!row) continue;
@@ -363,6 +365,8 @@ async function learnFromBots(): Promise<string[]> {
     await db.from("research").update(patch).eq("id", id);
   }
   if (news.length) await notify(`Chercheur : ${news.join(" ; ")}`);
+  // 30/11 : filtre de la courbe de capital, sur papier seulement (comparaison « avec / sans » sur les vrais trades)
+  await db.from("app_kv").upsert({ key: "equity_filter", value: { at: new Date().toISOString(), window: EQ.window, all: mergeEq(eqs), strategies: eqs.filter((x) => x.trades > EQ.window).length }, updated_at: new Date().toISOString() }, { onConflict: "key" }).then(() => null, () => null);
   return news;
 }
 const INTERVALS: Interval[] = ["1h", "15m"];
@@ -640,10 +644,12 @@ const confidenceOf = (r: ResearchRow) => (r.live?.confirmed ? "confirmée" as co
 const spotFamily = (f: ResearchRow["family"]): SpotPlan["family"] => (f === "rsi" ? "rsi" : isSetup(f) && !PERPS_ONLY.includes(f) ? f as SpotPlan["family"] : "tendance");
 /** Bot 1 : stratégies surveillées (plus que de positions possibles : plus d'occasions, même risque). */
 const SPOT_PLANS = { max: 10, maxGecko: 3 }; // 28/11 : 10 surveillées (6 auparavant), 3 au plus sur la sélection
+/** 30/11 : risque d'une stratégie = forme en réel × qualité du système (SQN de Van Tharp, ×0,75 à ×1,25), entre FORM.min et FORM.max. */
+const riskForm = (r: ResearchRow) => Math.round(Math.min(FORM.max, Math.max(FORM.min, formOf(r.live) * sqnRisk(strategySqn(r).sqn))) * 100) / 100;
 const toSpotPlan = (r: ResearchRow): SpotPlan => ({ symbol: symbolOfRow(r), family: spotFamily(r.family),
   params: r.family === "rsi" ? sanitizeRsi({ ...(r.params as RsiParams), riskPct: 1, naive: false }) : isSetup(r.family) ? sanitizeSetup(r.family, r.params)! : sanitizeTrend(r.params)!,
-  interval: r.interval === "15m" ? "15m" : "1h", source: `chercheur #${r.id} · ${r.market}`, score: effScore(r), confidence: confidenceOf(r), ...(formOf(r.live) !== 1 ? { form: formOf(r.live) } : {}) });
-const toPerpsPlan = (r: ResearchRow): PerpsPlan => ({ asset: symbolOfRow(r), ...(isSetup(r.family) ? { family: r.family, params: sanitizeSetup(r.family, r.params as SetupParams)! } : { params: sanitizeTrend(r.params) as Params }), interval: r.interval === "15m" ? "15m" : "1h", source: `chercheur #${r.id} · ${r.market}`, score: effScore(r), confidence: confidenceOf(r), ...(formOf(r.live) !== 1 ? { form: formOf(r.live) } : {}) });
+  interval: r.interval === "15m" ? "15m" : "1h", source: `chercheur #${r.id} · ${r.market}`, score: effScore(r), confidence: confidenceOf(r), ...(riskForm(r) !== 1 ? { form: riskForm(r) } : {}) });
+const toPerpsPlan = (r: ResearchRow): PerpsPlan => ({ asset: symbolOfRow(r), ...(isSetup(r.family) ? { family: r.family, params: sanitizeSetup(r.family, r.params as SetupParams)! } : { params: sanitizeTrend(r.params) as Params }), interval: r.interval === "15m" ? "15m" : "1h", source: `chercheur #${r.id} · ${r.market}`, score: effScore(r), confidence: confidenceOf(r), ...(riskForm(r) !== 1 ? { form: riskForm(r) } : {}) });
 
 /** Choisit tout seul les tokens et stratégies des bots dont le pilote est activé. Renvoie un résumé des changements. */
 async function autopilot(fresh = false): Promise<string> { // fresh : refaire le choix de zéro (après un changement de réglages)
@@ -687,6 +693,8 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
       if (!plans.some((x) => x.symbol === pl.symbol) && geckoOk(plans, pl.symbol) && (!capped || plans.filter((x) => x.family === pl.family).length < famCap)) plans.push(pl); }
     const sig = (l: SpotPlan[]) => l.map((p) => `${p.source}:${p.confidence}`).join("|");
     const before = sig(spotCfg.plans), after = sig(plans);
+    const forms = (l: { form?: number }[]) => l.map((p) => p.form ?? 1).join("|"); // 30/11 : risque (forme × qualité) mis à jour sans notification
+    if (before === after && forms(plans) !== forms(spotCfg.plans)) await setBot("spot", { config: { ...spotCfg, plans } });
     if (before !== after) {
       await setBot("spot", { config: { ...spotCfg, plans } });
       changes.push(plans.length ? `spot → ${plans.map((p) => `${p.symbol} (${FAMILY_NAMES[p.family] ?? p.family}, ${p.interval === "15m" ? "15 min" : "1 h"})`).join(", ")}` : "spot → aucune stratégie validée, en attente");
@@ -702,6 +710,8 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
       plans.splice(0, plans.length, ...filled);
     }
     const sig = (l: PerpsPlan[]) => l.map((p) => `${p.source}:${p.confidence}`).join("|");
+    const forms = (l: { form?: number }[]) => l.map((p) => p.form ?? 1).join("|");
+    if (sig(plans) === sig(perpsCfg.plans) && forms(plans) !== forms(perpsCfg.plans)) await setBot("perps", { config: { ...perpsCfg, plans, plan: plans[0] ?? null } });
     if (sig(plans) !== sig(perpsCfg.plans)) {
       await setBot("perps", { config: { ...perpsCfg, plans, plan: plans[0] ?? null } });
       changes.push(plans.length ? `perps → ${plans.map((p) => `${p.asset} (${FAMILY_NAMES[p.family ?? "tendance"]}, ${p.interval === "15m" ? "15 min" : "1 h"})`).join(", ")}, agressivité ${AGGR_LEVELS[effectiveAggr(perpsCfg)]!.name.toLowerCase()}` : "perps → aucune stratégie validée, en attente");
@@ -969,6 +979,7 @@ async function agentsBoard() {
     },
     math,
     figstats: await figBoard().catch(() => null),
+    equityFilter: await db.from("app_kv").select("value").eq("key", "equity_filter").limit(1).then((x) => x.data?.[0]?.value ?? null, () => null), // 30/11 : sur papier
     ...(await lot2Board().catch(() => ({}))),
   };
 }
