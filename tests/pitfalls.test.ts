@@ -77,11 +77,12 @@ test("meilleur et pire prix d'une position : long et short", () => {
 
 test("dépôt repéré en retard : seules les valeurs relevées avant lui sont décalées", () => {
   const at = Date.parse("2026-11-29T23:47:16Z");
-  const mem = { day: "2026-11-30", dayStartValue: 77.7, curve: [{ t: at - 3_600_000, v: 38.6 }, { t: at + 600_000, v: 77.7 }],
+  // p1 figé avant le dépôt (p2 créé avant lui) ; p2 créé avant mais remis à jour APRÈS le dépôt (p3 créé après) ; p3 = dernier
+  const mem = { day: "2026-11-30", dayStartValue: 77.7, curve: [{ t: at - 7_200_000, v: 38.5 }, { t: at - 3_600_000, v: 77.7 }, { t: at + 600_000, v: 77.7 }],
     brain: { riskMult: 0.5, streak: 1, equityHigh: 40.77, trades: [{ asset: "LIT", pnlPct: 2, t: at - 2_000_000 }], benched: {}, preset: {}, disabled: {}, optimized: {} } } as never as Parameters<typeof applyTransfer>[0];
   applyTransfer(mem, 39.1, at);
   assert.equal(mem.dayStartValue, 77.7);            // journée commencée APRÈS le dépôt : déjà comprise
-  assert.deepEqual(mem.curve!.map((p) => p.v), [77.7, 77.7]); // point d'avant décalé, point d'après intact
+  assert.deepEqual(mem.curve!.map((p) => p.v), [77.6, 77.7, 77.7]); // seul le point figé avant le dépôt est décalé (pas de faux pic)
   assert.equal(Math.round(mem.brain!.equityHigh * 100) / 100, 79.87); // plus haut d'avant le dépôt, décalé
   const live = { day: "2026-11-30", dayStartValue: 40, curve: [], brain: { riskMult: 1, streak: 0, equityHigh: 41, trades: [], benched: {}, preset: {}, disabled: {}, optimized: {} } } as never as Parameters<typeof applyTransfer>[0];
   applyTransfer(live, 10, Date.parse("2026-11-30T10:00:00Z")); // repéré tout de suite : comme avant

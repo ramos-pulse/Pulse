@@ -10,7 +10,7 @@ const ranging = (i: number) => 100 * (1 + 0.01 * Math.sin(i / 3)) + noise[i]!;
 const mk = (f: (i: number) => number, n = 400, w = 0.004): Candle[] => Array.from({ length: n }, (_, i) => { const c = f(i), o = f(Math.max(0, i - 1)); return { t: i * 3_600_000, o, h: Math.max(o, c) * (1 + w), l: Math.min(o, c) * (1 - w), c }; });
 
 test("dépôts et retraits : un transfert n'est ni un gain ni une perte", () => {
-  const mem = loadMemory({ v: 3, dayStartValue: 28, curve: [{ t: 0, v: 28 }] });
+  const mem = loadMemory({ v: 3, dayStartValue: 28, curve: [{ t: 0, v: 28 }, { t: 1, v: 28 }] }); // 30/11 : le dernier point est remis à jour par sampleCurve
   assert.equal(detectTransfer(mem, 28, 0.05, 150, 28), 0, "pas de référence au premier tick");
   mem.lastUsdc = 28; mem.lastSol = 0.05;
   assert.equal(detectTransfer(mem, 27.9, 0.0499, 150, 28), 0, "frais et arrondis ignorés");
@@ -19,6 +19,7 @@ test("dépôts et retraits : un transfert n'est ni un gain ni une perte", () => 
   applyTransfer(mem, d);
   assert.equal(mem.dayStartValue, 8, "la perte du jour repart du nouveau solde (le bot n'est plus bloqué)");
   assert.equal(mem.curve![0]!.v, 8, "la courbe est décalée, pas cassée");
+  assert.equal(mem.curve![1]!.v, 28, "le point en cours n'est pas décalé : il prend la nouvelle valeur au prochain relevé");
   assert.equal(detectTransfer({ ...mem, lastUsdc: 26, lastSol: 0 } as never, 46, 0, 150, 46), 20, "dépôt de 20 $ détecté");
 });
 test("perps petit capital : position minimale de Jupiter acceptée si la perte au stop reste sous le plafond", () => {

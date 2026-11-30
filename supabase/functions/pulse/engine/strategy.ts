@@ -638,7 +638,11 @@ export function applyTransfer(mem: Memory, d: number, at = Date.now()) {
   // AVANT lui sont décalées : la valeur de début de journée si la journée a commencé avant, les points de courbe antérieurs,
   // et le « plus haut » du cerveau s'il n'a pas été remis à jour (trade clôturé) depuis le mouvement.
   if (mem.dayStartValue && !(mem.day && dayKey(at) < mem.day)) mem.dayStartValue = Math.max(0.01, mem.dayStartValue + d);
-  for (const pt of mem.curve ?? []) if (pt.t < at) pt.v = Math.round((pt.v + d) * 100) / 100;
+  // 30/11 : un point de courbe garde son heure de création mais sa valeur est remise à jour jusqu'à la création du point
+  // suivant (voir sampleCurve). Il n'est décalé que s'il était déjà figé avant le mouvement, sinon le dépôt y est déjà
+  // compris (c'est ce qui a créé le faux pic à 136 $ du 30/11 à 0 h).
+  const c = mem.curve ?? [];
+  for (let i = 0; i < c.length - 1; i++) if (c[i + 1]!.t <= at) c[i]!.v = Math.round((c[i]!.v + d) * 100) / 100;
   // 28/11 : le « plus haut » du cerveau se décale aussi, sinon un dépôt passe pour un nouveau record (risque augmenté à tort)
   const touchedAfter = (mem.brain?.trades ?? []).some((x) => x.t > at);
   if (mem.brain && mem.brain.equityHigh > 0 && !touchedAfter) mem.brain.equityHigh = Math.max(0.01, mem.brain.equityHigh + d);
