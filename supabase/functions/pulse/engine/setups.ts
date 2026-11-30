@@ -10,7 +10,7 @@
 // Deux types de gestion :
 //  - « à objectif » (range, orb, vwap, funding) : stop fixe, sortie à l'objectif ou après un délai ;
 //  - « suiveuses » (squeeze, volume) : gérées comme la tendance (stop suiveur chandelier, prise partielle, sortie si ça stagne).
-import { activeHour, atr, beStop, exitParams, barMsOf, bollinger, ema, HALF, PARTIAL, perpsChange, rangeExit, rangeSignal, RISK, sanitizeRange, STRATEGY, summarize, tfOf, trailStop, volScale, type BacktestResult, type Candle, type Params, type RangeParams, type Side, type Signal, type SimOpts, lossPause, stopProtects } from "./strategy.ts";
+import { isWeekendUtc, SESSION_RULES, activeHour, atr, beStop, exitParams, barMsOf, bollinger, ema, HALF, PARTIAL, perpsChange, rangeExit, rangeSignal, RISK, sanitizeRange, STRATEGY, summarize, tfOf, trailStop, volScale, type BacktestResult, type Candle, type Params, type RangeParams, type Side, type Signal, type SimOpts, lossPause, stopProtects } from "./strategy.ts";
 
 export type SetupFamily = "range" | "orb" | "vwap" | "squeeze" | "volume" | "funding" | "rebond" | "retournement" | "arrondi" | "tasse" | "bump";
 export const SETUP_FAMILIES: readonly SetupFamily[] = ["range", "orb", "vwap", "squeeze", "volume", "funding", "rebond", "retournement", "arrondi", "tasse", "bump"];
@@ -473,7 +473,7 @@ function bumpSignal(c: Candle[], allowShort: boolean, P: BumpParams): SetupSigna
 }
 
 /** Signal d'une famille, avec les filtres communs (volatilité extrême, heures creuses). */
-export function setupSignal(family: SetupFamily, c: Candle[], allowShort: boolean, P: SetupParams, extra?: Extra): SetupSignal {
+export function setupSignal(family: SetupFamily, c: Candle[], allowShort: boolean, P: SetupParams, extra?: Extra, venue: "spot" | "perps" = allowShort ? "perps" : "spot"): SetupSignal {
   const last = c.at(-1);
   if (!last || c.length < STRATEGY.emaSlow + 5) return noSig(c, `historique insuffisant (${c.length} bougies)`);
   if (family === "range") return rangeSignal(c, allowShort, P as RangeParams);
@@ -481,6 +481,12 @@ export function setupSignal(family: SetupFamily, c: Candle[], allowShort: boolea
   if (a / last.c > T.maxAtrPct && family !== "rebond" && family !== "retournement") return noSig(c, `marché trop agité (ATR ${((a / last.c) * 100).toFixed(2)} %)`);
   if (a / last.c < T.minAtrPct / 4) return noSig(c, `marché quasi immobile (ATR ${((a / last.c) * 100).toFixed(2)} %)`);
   if ((P as { hours?: string }).hours === "actives" && !activeHour(closeTime(c))) return noSig(c, "heures creuses (nuit ou week-end) : pas d'entrée");
+  if (venue === "perps") { // 30/11 calendrier des familles (voir SESSION_RULES)
+    const t = closeTime(c);
+    if (SESSION_RULES.weekendOff.includes(family) && isWeekendUtc(t)) return noSig(c, `${FAMILY_NAMES[family] ?? family} : pas d'entrée le week-end (marché trop vide pour suivre un élan)`);
+    const off = SESSION_RULES.usOpenOffMin[family], o = off ? sessionOpen("us", Math.floor(t / DAY) * DAY) : null;
+    if (off && o != null && t >= o && t < o + off * 60_000) return noSig(c, `${FAMILY_NAMES[family] ?? family} : pas d'entrée dans la 1re heure après l'ouverture de Wall Street`);
+  }
   switch (family) {
     case "orb": return orbSignal(c, allowShort, P as OrbParams);
     case "vwap": return vwapSignal(c, allowShort, P as VwapParams);

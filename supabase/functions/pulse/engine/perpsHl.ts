@@ -399,7 +399,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const c = await getCandles(M.candles, iv, 400, now);
       mem.lastCandleBy[plan.asset] = closed;
       const extra: Extra = needsFunding(setup, plan.params) ? { funding: await fundingHistory(plan.asset, now - 2 * 86_400_000, now).catch(() => []) } : {};
-      const sig = setup ? setupSignal(setup, c, sideMult(cfg.bias, "short") > 0, plan.params as SetupParams, extra) : trendSignal(c, sideMult(cfg.bias, "short") > 0, params);
+      const sig = setup ? setupSignal(setup, c, sideMult(cfg.bias, "short") > 0, plan.params as SetupParams, extra, "perps") : trendSignal(c, sideMult(cfg.bias, "short") > 0, params, "perps");
       const mult = sig.side ? sideMult(cfg.bias, sig.side) : 0;
       if (!sig.side || mult === 0) { notes.push(sig.side ? `${plan.asset} : ${sig.side} désactivé par ta barre longs/shorts` : `${plan.asset} : ${sig.reason}`); continue; }
       // 29/11 : positions dans le même sens — les protégées (stop à l'entrée ou mieux) ne comptent pas ; la 3e prend la moitié du risque

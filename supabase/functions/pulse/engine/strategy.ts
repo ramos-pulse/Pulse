@@ -232,11 +232,22 @@ export function atr(c: Candle[], period: number): number[] {
 export interface Signal { side: Side | null; reason: string; price: number; atr: number; stop: number; candleTime: number; score: number }
 
 /** Analyse les bougies CLÔTURÉES. Renvoie un signal d'entrée long/short (ou aucun) sur la dernière bougie. */
-export function trendSignal(candles: Candle[], allowShort: boolean, P: Params = DEFAULT_PARAMS): Signal {
+/**
+ * 30/11 CALENDRIER DES FAMILLES (bot 2) — étude sur 55 stratégies rejouées sur 60 à 90 jours de prix Hyperliquid, frais compris :
+ *  - le week-end (samedi et dimanche UTC), les stratégies qui suivent un élan perdent (funding : gains/pertes 0,73 sur 147
+ *    trades ; volume : 0,80 sur 97 ; tendance : 0,99 sur 102), alors qu'elles gagnent en semaine (2,11 ; 1,87 ; 1,62) :
+ *    marché vide, les « explosions » et cassures n'ont pas de suite. Range, compression, VWAP font l'inverse : inchangés ;
+ *  - VWAP perd dans la 1re heure après l'ouverture de Wall Street (0,70 sur 33 trades, contre 1,42 le reste de la semaine).
+ * Appliqué au même endroit en réel et dans les tests du chercheur (signaux), pour le bot 2 seulement (le bot 1 n'a pas été étudié).
+ */
+export const SESSION_RULES = { weekendOff: ["volume", "funding", "tendance"] as readonly string[], usOpenOffMin: { vwap: 60 } as Record<string, number> };
+export const isWeekendUtc = (t: number) => { const d = new Date(t).getUTCDay(); return d === 0 || d === 6; };
+export function trendSignal(candles: Candle[], allowShort: boolean, P: Params = DEFAULT_PARAMS, venue: "spot" | "perps" = allowShort ? "perps" : "spot"): Signal {
   const S = STRATEGY;
   const last = candles[candles.length - 1];
   const empty = (reason: string): Signal => ({ side: null, reason, price: last?.c ?? 0, atr: 0, stop: 0, candleTime: last?.t ?? 0, score: 0 });
   if (!last || candles.length < S.emaSlow + 5) return empty(`historique insuffisant (${candles.length} bougies)`);
+  if (venue === "perps" && SESSION_RULES.weekendOff.includes("tendance") && isWeekendUtc(last.t + barMsOf(candles))) return empty("tendance : pas d'entrée le week-end (marché trop vide pour suivre un élan)");
 
   const closes = candles.map((x) => x.c);
   const fast = ema(closes, S.emaFast).at(-1)!;

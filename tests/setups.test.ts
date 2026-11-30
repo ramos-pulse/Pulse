@@ -96,7 +96,7 @@ test("compression : bandes très resserrées puis cassure → entrée dans le se
 test("momentum de volume : volume ×3 et forte bougie haussière → achat ; sans données de volume → rien", () => {
   const closes: number[] = []; let p = 100;
   for (let i = 0; i < 260; i++) { p *= 1 + (rnd() - 0.5) * 0.004; closes.push(p); }
-  const c = fromCloses(closes, H, Date.UTC(2026, 9, 1), 0.001);
+  const c = fromCloses(closes, H, Date.UTC(2026, 9, 5), 0.001); // 30/11 : dernière bougie en semaine (le bot 2 ne prend pas « volume » le week-end)
   const l = c.at(-1)!; c[c.length - 1] = { ...l, o: l.o, c: l.o * 1.012, h: l.o * 1.013, l: l.o * 0.999, v: 400 };
   assert.equal(setupSignal("volume", c, true, { volMult: 3, body: 0.8, trailAtr: 2 }).side, "long");
   assert.equal(setupSignal("volume", c.map((x) => ({ ...x, v: 0 })), true, { volMult: 3, body: 0.8, trailAtr: 2 }).side, null);
@@ -106,7 +106,7 @@ test("funding extrême : la foule massivement à l'achat + le prix cède → sho
   const closes: number[] = []; let p = 100;
   for (let i = 0; i < 260; i++) { p *= 1 + (rnd() - 0.5) * 0.004; closes.push(p); }
   closes.push(p * 0.985);
-  const c = fromCloses(closes, H, Date.UTC(2026, 9, 1), 0.001);
+  const c = fromCloses(closes, H, Date.UTC(2026, 9, 5), 0.001); // 30/11 : en semaine (pas de funding le week-end sur le bot 2)
   const end = c.at(-1)!.t + H;
   const funding = Array.from({ length: 24 }, (_, k) => ({ t: end - (23 - k) * H, r: 0.0001 }));
   assert.ok(Math.abs(fundingAt(funding, end)! - 0.0001) < 1e-12);
@@ -163,4 +163,25 @@ test("barre du chercheur : répartition des cycles entre spot et perps", async (
   assert.equal(share(0), 0); assert.equal(share(100), 1);
   assert.ok(Math.abs(share(50) - 0.5) < 0.05, `50 % ⇒ ${share(50)}`);
   assert.ok(Math.abs(share(80) - 0.8) < 0.05, `80 % ⇒ ${share(80)}`);
+});
+
+test("calendrier des familles (30/11, bot 2) : volume, funding, tendance coupés le week-end ; VWAP coupé 1 h après l'ouverture de Wall Street", async () => {
+  const { trendSignal, isWeekendUtc, SESSION_RULES } = await import("../supabase/functions/pulse/engine/strategy.ts");
+  const closes: number[] = []; let p = 100;
+  for (let i = 0; i < 260; i++) { p *= 1 + (rnd() - 0.5) * 0.004; closes.push(p); }
+  // décalage pour que la DERNIÈRE bougie se termine un samedi
+  const sat = Date.UTC(2026, 9, 10, 12), c0 = fromCloses(closes, H, sat - 260 * H, 0.001);
+  const l = c0.at(-1)!; c0[c0.length - 1] = { ...l, c: l.o * 1.012, h: l.o * 1.013, l: l.o * 0.999, v: 400 };
+  assert.ok(isWeekendUtc(c0.at(-1)!.t + H));
+  const P = { volMult: 3, body: 0.8, trailAtr: 2 };
+  assert.match(setupSignal("volume", c0, true, P).reason, /pas d'entrée le week-end/);
+  assert.equal(setupSignal("volume", c0, false, P, undefined, "spot").reason.includes("week-end"), false, "bot 1 : non concerné");
+  assert.match(trendSignal(c0, true, { breakout: 24, trailAtr: 3, minTrend: 0.3 }).reason, /tendance : pas d'entrée le week-end/);
+  assert.equal(trendSignal(c0, false, { breakout: 24, trailAtr: 3, minTrend: 0.3 }).reason.includes("week-end"), false);
+  assert.deepEqual([...SESSION_RULES.weekendOff], ["volume", "funding", "tendance"]);
+  // VWAP : lundi 2 novembre 2026, Wall Street ouvre à 14 h 30 UTC (heure d'hiver) ; bougie close à 15 h 00 → coupé
+  const mon = fromCloses(closes, H, Date.UTC(2026, 10, 2, 15) - 260 * H, 0.001);
+  assert.match(setupSignal("vwap", mon, true, { dev: 1.5, stopAtr: 1.5, maxTrend: 3 }).reason, /1re heure après l'ouverture de Wall Street/);
+  const later = fromCloses(closes, H, Date.UTC(2026, 10, 2, 17) - 260 * H, 0.001);
+  assert.equal(setupSignal("vwap", later, true, { dev: 1.5, stopAtr: 1.5, maxTrend: 3 }).reason.includes("Wall Street"), false);
 });

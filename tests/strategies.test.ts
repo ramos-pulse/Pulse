@@ -36,10 +36,10 @@ test("achat sur repli : entre quand le prix touche la moyenne 20 puis repart, en
   c[399] = { ...c[399]!, c: c[398]!.c * 1.02, h: c[398]!.c * 1.025 };
   const p = sanitizeTrend({ breakout: 24, trailAtr: 3, minTrend: 0.3, entry: "repli" })!;
   assert.equal(p.entry, "repli");
-  const sig = trendSignal(c, true, p);
+  const sig = trendSignal(c, true, p, "spot"); // 30/11 : logique du signal seule (les bougies de test tombent un week-end, filtre du bot 2 testé à part)
   assert.equal(sig.side, "long", sig.reason);
   assert.match(sig.reason, /repli/);
-  assert.equal(trendSignal(c, true, { ...p, entry: undefined }).side, null, "la même bougie n'est pas une cassure");
+  assert.equal(trendSignal(c, true, { ...p, entry: undefined }, "spot").side, null, "la même bougie n'est pas une cassure");
 });
 test("range : achète sous la bande basse, vend au-dessus de la bande haute, sort au retour à la moyenne", () => {
   const P = { bbPeriod: 20, bbK: 2, stopAtr: 1.5, maxTrend: 1.5 };
