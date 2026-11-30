@@ -518,11 +518,11 @@ function renderHist() {
       <div><div class="k">Résultat net</div><div class="v ${cl(net)}">${sg(net)} $</div></div>
       <div><div class="k">Profit factor</div><div class="v ${pf >= 1 ? "up" : "down"}">${closes.length ? (pf === Infinity ? "∞" : nf(pf)) : "—"}</div></div>
     </div></div>
-    <div class="card">${rows.map(t => { const act = (t.side || t.action || "").toUpperCase(), sell = act === "SELL" || act === "CLOSE";
+    <div class="card">${rows.map(t => { const act = ((t.k === "perps" ? t.action || t.side : t.side || t.action) || "").toUpperCase(), sell = act === "SELL" || act === "CLOSE"; // 30/11 : perps → OUVRE/FERME + sens (plus « SHORT SHORT »)
       const label = {BUY: "ACHAT", SELL: "VENTE", OPEN: "OUVRE", CLOSE: "FERME", DEPOSIT: "DÉPÔT", WITHDRAW: "RETRAIT"}[act] || act;
       const amt = t.amount_usd ?? t.collateral_usd;
       return `<div class="row" data-tr="${t.k}:${t.id}" style="cursor:pointer"><div><div class="l1"><span class="${act === "DEPOSIT" || act === "WITHDRAW" ? "mut" : sell ? "amber" : "up"}">${label}</span> ${t.k === "perps" && t.side ? esc(t.side.toUpperCase()) + " " : ""}${esc(t.symbol || t.asset)}</div>
-        <div class="l2">${new Date(t.created_at).toLocaleString("fr-FR", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})} · ${esc(t.reason || "")}</div></div>
+        <div class="l2">${new Date(t.created_at).toLocaleString("fr-FR", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})} · ${esc(REASONS[t.reason] || t.reason || "")}</div></div>
         <div class="r">${amt != null ? nf(amt) + " $" : ""}${t.pnl_usd != null ? `<div class="${cl(t.pnl_usd)}">${sg(t.pnl_usd)} $</div>` : ""}
         ${t.signature ? `<div class="l2"><a href="https://solscan.io/tx/${esc(t.signature)}" target="_blank" rel="noopener">tx ↗</a></div>` : ""}</div></div>`; }).join("") || `<div class="sub">Aucun trade pour l'instant.</div>`}</div>`;
 }
@@ -1224,6 +1224,8 @@ function reportCard() {
       <div class="r ${cl(r.pnl)}">${sg(r.pnl)} $</div></div>`).join("") : `<p class="sub" style="margin:8px 0 0">Pas encore de trade clôturé.</p>`}</details></div>`;
 }
 
+/** 30/11 : raisons de sortie en mots (les autres restent telles qu'enregistrées). */
+const REASONS = { stop_hl: "stop touché", objectif_faiseur: "objectif atteint", objectif: "objectif atteint", funding_temps: "durée maximale atteinte", stop: "stop touché", time_stop: "durée maximale atteinte", prise_partielle: "vente partielle", spotTransfer: "envoi depuis ton autre compte" };
 /** 29/11 : journal des réglages changés depuis l'appli (pour savoir ce qui a changé avant de juger un résultat). */
 function settingsJournalCard() {
   const j = REP?.journal; if (!j || !j.length) return "";
