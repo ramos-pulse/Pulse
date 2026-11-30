@@ -29,6 +29,7 @@ import { backtestGrid, type GridParams } from "./engine/grid.ts";
 import { AI, FEATURES as AI_FEATURES, loadModel, paperScore, samples as aiSamples, train as aiTrain, type AiModel, type Sample } from "./engine/ai.ts";
 import { addToLab, labBias, labView, loadLab, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState } from "./engine/exitlab.ts";
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
+import { diversify, traderView, TRADER } from "./engine/trader.ts";
 import { familyFactor, FIG, FIG_STD, merge as mergeFig, studyEvents, summarize as summarizeFig, type FigSummary } from "./engine/figstats.ts";
 import { backtestFundingCarousel, backtestTokenCarousel, CAROUSEL, CAROUSEL_RUN_MS, carouselValid, loadCarouselState, shuffledGrid, stepPaper, stepTrack, TOKEN_CAROUSEL, type CarouselMarket, type CarouselResult, type CarouselState, type FundingCarousel, type TokenCarousel, type TokenSeries } from "./engine/carousel.ts";
 
@@ -629,8 +630,9 @@ const freqBoost = (r: ResearchRow) => Math.min(1.3, Math.max(0.8, Math.sqrt(Math
 const UPGRADE = 1.5;
 const outclassed = (r: ResearchRow, rows: ResearchRow[]) => rows.some((x) => x.id !== r.id && x.kind === r.kind && symbolOfRow(x) === symbolOfRow(r)
   && effScore(x) > 0 && (effScore(r) <= 0 || effScore(x) >= UPGRADE * effScore(r)) && tier(x) >= tier(r));
-const pilotRank = (a: AgentSettings, regimes = new Map<string, string>()) => (x: ResearchRow, y: ResearchRow) => {
-  const boost = (r: ResearchRow) => effScore(r) * regimeFit(r, regimes) * freqBoost(r) * (a.nerve >= 2 ? 1 + (a.nerve - 1) * 0.3 * tempo(r) : 1);
+const pilotRank = (a: AgentSettings, regimes = new Map<string, string>(), trader?: (r: ResearchRow) => number) => (x: ResearchRow, y: ResearchRow) => {
+  // 30/11 : × la note de l'agent trader (robustesse, marge sur les frais, pire baisse, statisticien des figures)
+  const boost = (r: ResearchRow) => effScore(r) * regimeFit(r, regimes) * freqBoost(r) * (a.nerve >= 2 ? 1 + (a.nerve - 1) * 0.3 * tempo(r) : 1) * (trader ? trader(r) : 1);
   return tier(y) - tier(x) || boost(y) - boost(x);
 };
 const symbolOfRow = (r: ResearchRow) => r.symbol ?? r.market.replace(/^(Spot|Perps) /, "").split(" ")[0]!;
@@ -657,7 +659,10 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   const rows = (data ?? []) as ResearchRow[];
   // 29/11 : option « moitié à 2 R » coupée par Ramos : le bot 2 ne prend plus les stratégies réglées avec (elle tradent comme testées, ou pas du tout)
   const noHalf = (r: ResearchRow) => !(r.kind === "perps" && !perpsCfg.half && (r.params as { half?: number } | null)?.half);
-  let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r)).sort(pilotRank(A0, await liveRegimes()));
+  // 30/11 AGENT TRADER : note de trader de chaque stratégie (calculée une fois), qui s'ajoute au classement du pilote
+  const figAll = await loadFigStats().catch(() => ({} as FigStore)), views = new Map<number, ReturnType<typeof traderView>>();
+  const tv = (r: ResearchRow) => { let v = views.get(r.id); if (!v) { v = traderView(r, rows, familyFactor(figAll[r.market], r.family)); views.set(r.id, v); } return v; };
+  let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r)).sort(pilotRank(A0, await liveRegimes(), (r) => tv(r).total));
   if (A.soft) { // extra souple : si un bot n'a rien, il prend quand même la meilleure stratégie positive sur la période jamais vue
     for (const kind of ["spot", "perps"] as const) {
       if (!AK[kind].soft || good.some((r) => r.kind === kind)) continue;
@@ -676,7 +681,10 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
     const gecko = (sym: string) => !/-USD$/.test(allTokens().find((t) => t.symbol === sym)?.candles ?? "-USD");
     const geckoOk = (list: SpotPlan[], sym: string) => !gecko(sym) || list.filter((x) => gecko(x.symbol)).length < SPOT_PLANS.maxGecko;
     for (let k = plans.length - 1; k >= 0; k--) if (gecko(plans[k]!.symbol) && plans.slice(0, k).filter((x) => gecko(x.symbol)).length >= SPOT_PLANS.maxGecko) plans.splice(k, 1);
-    for (const r of spotRows) { if (plans.length >= SPOT_PLANS.max) break; const pl = toSpotPlan(r); if (!plans.some((x) => x.symbol === pl.symbol) && geckoOk(plans, pl.symbol)) plans.push(pl); }
+    const famCap = Math.max(1, Math.floor(SPOT_PLANS.max * TRADER.maxFamilyShare)); // 30/11 agent trader : diversification par famille
+    for (const capped of [true, false]) for (const r of spotRows) { // 1er passage : familles plafonnées ; 2e : places restantes complétées
+      if (plans.length >= SPOT_PLANS.max) break; const pl = toSpotPlan(r);
+      if (!plans.some((x) => x.symbol === pl.symbol) && geckoOk(plans, pl.symbol) && (!capped || plans.filter((x) => x.family === pl.family).length < famCap)) plans.push(pl); }
     const sig = (l: SpotPlan[]) => l.map((p) => `${p.source}:${p.confidence}`).join("|");
     const before = sig(spotCfg.plans), after = sig(plans);
     if (before !== after) {
@@ -688,14 +696,23 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
     // une stratégie par marché (SOL, ETH, BTC) : garde celles encore qualifiées, complète avec les meilleures
     const perpsRows = good.filter((r) => r.kind === "perps");
     const plans: PerpsPlan[] = fresh ? [] : perpsRows.filter( /* 28/11 : toute la liste qualifiée */(r) => perpsCfg.plans.some((p) => p.source === `chercheur #${r.id} · ${r.market}`) && !outclassed(r, perpsRows)).map(toPerpsPlan);
-    for (const r of perpsRows) { if (plans.length >= (onHl() ? PERPS_PLANS_MAX : perpsCfg.maxPositions)) break; /* Hyperliquid : plus de marchés surveillés que de positions possibles */ const pl = toPerpsPlan(r); if (!plans.some((x) => x.asset === pl.asset)) plans.push(pl); }
+    { // 30/11 agent trader : une stratégie par marché, et au plus 40 % des places pour une même famille
+      const max = onHl() ? PERPS_PLANS_MAX : perpsCfg.maxPositions; /* Hyperliquid : plus de marchés surveillés que de positions possibles */
+      const filled = diversify(perpsRows.map(toPerpsPlan), max, (p) => p.asset, (p) => p.family ?? "tendance", plans);
+      plans.splice(0, plans.length, ...filled);
+    }
     const sig = (l: PerpsPlan[]) => l.map((p) => `${p.source}:${p.confidence}`).join("|");
     if (sig(plans) !== sig(perpsCfg.plans)) {
       await setBot("perps", { config: { ...perpsCfg, plans, plan: plans[0] ?? null } });
       changes.push(plans.length ? `perps → ${plans.map((p) => `${p.asset} (${FAMILY_NAMES[p.family ?? "tendance"]}, ${p.interval === "15m" ? "15 min" : "1 h"})`).join(", ")}, agressivité ${AGGR_LEVELS[effectiveAggr(perpsCfg)]!.name.toLowerCase()}` : "perps → aucune stratégie validée, en attente");
     }
   }
-  if (changes.length) await notify(`Pilote automatique : ${changes.join(" ; ")}`);
+  // 30/11 : journal de l'agent trader (pourquoi chaque stratégie suivie a été choisie), affiché dans l'app
+  const journal = (kind: "spot" | "perps", sources: string[]) => sources.map((src) => { const r = rows.find((x) => src === `chercheur #${x.id} · ${x.market}`); const v = r ? tv(r) : null;
+    return { source: src, family: r?.family ?? null, note: v ? Math.round(v.total * 100) / 100 : null, why: v?.why ?? "choisie avant l'agent trader" }; });
+  const fresh2 = await readBots();
+  await db.from("app_kv").upsert({ key: "trader", value: { at: new Date().toISOString(), spot: journal("spot", loadConfig(fresh2.spot.config).plans.map((p) => p.source ?? "")), perps: journal("perps", loadPerpsConfig(fresh2.perps.config).plans.map((p) => p.source ?? "")), maxFamilyShare: TRADER.maxFamilyShare }, updated_at: new Date().toISOString() }, { onConflict: "key" }).then(() => null, () => null);
+  if (changes.length) await notify(`Agent trader : ${changes.join(" ; ")}`);
   return changes.join(" ; ") || "inchangé";
 }
 
@@ -762,6 +779,7 @@ async function researchBoard() {
   ]);
   const A = agentSettings(bots.spot.config);
   return {
+    trader: await db.from("app_kv").select("value").eq("key", "trader").limit(1).then((x) => x.data?.[0]?.value ?? null, () => null), // 30/11 : journal de l'agent trader
     tested: count ?? 0, lastAt: last?.[0]?.created_at ?? null, settings: { ...A, levels: NERVE_LEVELS, qualify: A.aggressive ? QUALIFY_AGGR : QUALIFY },
     best: ((top ?? []) as ResearchRow[]).sort(byRank).map((r) => ({ ...r, description: describe({ ...r, interval: r.interval === "15m" ? "15m" : "1h" }), qualifies: qualifies(r, A), tempo: tempo(r) })),
   };

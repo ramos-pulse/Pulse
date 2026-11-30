@@ -842,6 +842,15 @@ function foldLongText(root) {
   });
   root.querySelectorAll("details[data-d]").forEach(d => { if (OPEN.has(d.dataset.d)) d.open = true; });
 }
+/** 30/11 : pourquoi l'agent trader a choisi chaque stratégie suivie. */
+function traderFold() {
+  const T = AG?.trader; if (!T || !(T.spot?.length || T.perps?.length)) return "";
+  const item = x => { const src = String(x.source || "").replace(/^chercheur /, "");
+    return `<div style="padding:7px 0;border-top:1px solid var(--line)"><div style="display:flex;justify-content:space-between;gap:8px"><div class="l1" style="font-size:14px">${esc(src)}</div>${x.note != null ? `<div class="pill ${x.note >= 1 ? "ok" : "mid"}" data-tip="Note de trader : × appliqué au classement du pilote (1 = neutre).">×${nf(x.note, 2)}</div>` : ""}</div><div class="l2" style="font-size:12px;margin-top:2px">${esc(x.why)}</div></div>`; };
+  const body = `<p class="sub" style="margin:4px 0 6px;font-size:12px">Comme un trader pro, il préfère les réglages dont des variantes voisines tiennent aussi, un gain par trade bien au-dessus des frais, une baisse limitée, les figures qui marchent sur le marché, et la diversité : les autres familles passent avant qu'une seule dépasse ${nf((T.maxFamilyShare ?? 0.4) * 100, 0)} % des stratégies d'un bot. Mis à jour ${ago(T.at)}.</p>`
+    + (T.spot?.length ? `<div class="k" style="margin-top:8px">Bot 1</div>${T.spot.map(item).join("")}` : "") + (T.perps?.length ? `<div class="k" style="margin-top:10px">Bot 2</div>${T.perps.map(item).join("")}` : "");
+  return fold("trader", "Pourquoi ces choix", body);
+}
 function renderAg() {
   const el = $("#p-ag"); if (!el) return;
   const keepDraft = $("#chatIn")?.value || "";
@@ -872,11 +881,12 @@ function renderAg() {
       <button class="btn go sm" style="width:100%;margin-top:12px" id="agSave">Enregistrer</button>
     </div>`;
   window.__nerveTxt = nerveTxt;
-  const pilot = `${settings}<div class="card"><div class="v txt" style="font-weight:600">Pilote automatique</div>
+  const pilot = `${settings}<div class="card"><div class="v txt" style="font-weight:600">Agent trader · pilote automatique</div>
       <p class="sub" style="margin:6px 0 4px">Il choisit lui-même tokens et stratégies parmi ses découvertes validées (${AG?.settings?.aggressive ? "mode agressif : « prometteuses » ou « à surveiller », ≥ 4 trades, profit factor ≥ 1,15 et baisse ≤ 20 %" : "≥ 5 trades, profit factor ≥ 1,3 et baisse ≤ 10 %"} sur la période jamais vue). En perps, agressivité ${AG?.settings?.aggressive ? "celle choisie dans Réglages" : "plafonnée à « Normal »"}. Il apprend des vrais trades : une stratégie nouvelle est tradée à 75 % du risque, puis à 100 % une fois confirmée en réel ; une stratégie qui perd en réel est abandonnée.</p>
       <label class="field"><span>Bot spot</span><input type="checkbox" data-pilot="spot" ${sc.autopilot ? "checked" : ""} style="width:26px;height:26px"></label>
       <label class="field"><span>Bot perps</span><input type="checkbox" data-pilot="perps" ${pc.autopilot ? "checked" : ""} style="width:26px;height:26px"></label>
       ${(sc.plans?.length || pc.plans?.length) ? (sc.plans?.length ? fold("plans-spot", `Plans bot 1 · spot (${sc.plans.length})`, sc.plans.map(planLine).join("")) : "") + (pc.plans?.length ? fold("plans-perps", `Plans bot 2 · perps (${pc.plans.length})`, pc.plans.map(planLine).join("")) : "") : (sc.autopilot || pc.autopilot) ? `<p class="sub" style="margin:10px 0 0">Aucune stratégie ne passe encore les critères : les bots attendent.</p>` : ""}
+      ${traderFold()}
       ${manual ? `<button class="btn sm" style="margin-top:12px;width:100%" data-auto="all">Revenir aux réglages automatiques du cerveau</button>` : ""}
     </div>`;
   const cards = (AG?.best || []).map(r => `<div class="card">
