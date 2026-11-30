@@ -6,7 +6,7 @@
 //  - minimum 10 $ de TAILLE (et non 10 $ de collatéral) : plusieurs petites positions possibles avec peu de capital.
 // Marge ISOLÉE : chaque position a sa propre marge ; levier plafonné pour que la liquidation reste 3 fois plus loin que le stop.
 import { liveRegimeOf, regimeFitLabel } from "./math.ts";
-import { hlMakerEntry, hlPlaceTakeProfit, hlOrderStatus } from "./hyperliquid.ts";
+import { hlMakerEntry, hlPlaceTakeProfit, hlOrderStatus, roundSize } from "./hyperliquid.ts";
 import type { BotState, Store } from "../store.ts";
 import { isBenched, learn, mindset, newBrain, riskPerTrade } from "./brain.ts";
 import { candles as getCandles, lastClosedCandle } from "./candles.ts";
@@ -17,7 +17,7 @@ import {
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, expectedMove, runnerStop, RUNNER, type FundingParams } from "./setups.ts";
-import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, trackPeak, trackTrough, coolAggr, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects } from "./strategy.ts";
+import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects } from "./strategy.ts";
 
 type Admin = Store;
 type PerpsRow = BotState;
@@ -40,7 +40,7 @@ export function hlSafeLeverage(dist: number, maxLeverage: number): number {
  * Hyperliquid exige 10 $ de taille : on monte à 10 $ seulement si le risque reste sous le plafond.
  * La marge (taille / levier) doit tenir dans les USDC disponibles.
  */
-export function hlSizing(equity: number, available: number, price: number, stop: number, risk: number, maxLev: number, maxRisk: number) {
+export function hlSizing(equity: number, available: number, price: number, stop: number, risk: number, maxLev: number, maxRisk: number, szDecimals?: number) {
   const dist = Math.abs(price - stop) / price;
   if (!(dist > 0) || !(equity > 0) || !(price > 0)) return null;
   const loss = dist + 2 * HL_RULES.takerFee + HL_RULES.expectedSlip; // perte réelle au stop, pour 1 $ de taille
@@ -52,7 +52,17 @@ export function hlSizing(equity: number, available: number, price: number, stop:
   }
   const margin = notional / lev;
   if (margin > available * 0.95) { notional = available * 0.95 * lev; if (notional < HL_RULES.minNotionalUsd * 1.02) return null; }
-  return { notional, margin: notional / lev, leverage: lev, coins: notional / price, risk: (notional * loss) / equity };
+  // 30/11 : la taille est arrondie AU PAS du marché (XMR : 0,01 = environ 4 $). Arrondie vers le bas, 10,2 $ devenaient 8 $ et
+  // Hyperliquid refusait l'ordre (« minimum value of $10 »). On monte au pas suivant si besoin, en revérifiant risque et marge.
+  let coins = notional / price;
+  if (szDecimals != null) {
+    const step = 10 ** -szDecimals;
+    coins = roundSize(coins, szDecimals);
+    if (coins * price < HL_RULES.minNotionalUsd) coins = roundSize(Math.ceil((HL_RULES.minNotionalUsd * 1.001) / price / step - 1e-9) * step, szDecimals);
+    notional = coins * price;
+    if (!(coins > 0) || (notional * loss) / equity > maxRisk + 1e-9 || notional / lev > available * 0.95 || notional > equity * HL_RULES.maxExposure * 1.05) return null;
+  }
+  return { notional, margin: notional / lev, leverage: lev, coins, risk: (notional * loss) / equity };
 }
 
 /**
@@ -371,7 +381,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
     if (held.length >= cfg.maxPositions) return await hold(`${held.length} position(s) ouverte(s), maximum atteint`);
     const blocked = riskGate(mem, value, now, cfg.dailyStop ? L.dailyLoss : Infinity, cfg.lossPause);
     if (blocked) return await hold(blocked, blocked);
-    const notes: string[] = cooled ? [`agressivité ramenée à « Normal » après ${-(mem.brain?.streak ?? 0)} pertes d'affilée (retour au prochain gain)`] : [];
+    const notes: string[] = cooled && (mem.brain?.streak ?? 0) <= -COOL_DOWN.losses ? [`agressivité ramenée à « Normal » après ${-(mem.brain?.streak ?? 0)} pertes d'affilée (retour au prochain gain)`] : []; // 30/11 : pas de « -1 pertes » après un gain dans le même passage
     let wind: number | null | undefined; // variation du BTC sur 4 h, lue une seule fois par passage et seulement si un signal arrive
     for (const plan of plans as PerpsPlan[]) {
       const M = marketOf(plan.asset);
@@ -414,7 +424,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const risk = Math.min(wanted, room);
       if (risk < 0.002) { notes.push(`${plan.asset} : risque total des positions déjà au plafond`); continue; }
       const T = tradable(value, acct.withdrawable, mem.vault);
-      const size = hlSizing(T.equity, T.usdc, price, stop, risk, asset.maxLeverage, Math.min(L.maxRisk, room)); // levier adapté au stop, jusqu'au maximum du marché
+      const size = hlSizing(T.equity, T.usdc, price, stop, risk, asset.maxLeverage, Math.min(L.maxRisk, room), asset.szDecimals); // levier adapté au stop, jusqu'au maximum du marché
       if (!size) { notes.push(`${plan.asset} : signal ${sig.side} refusé — la position minimale de Hyperliquid (10 $) dépasserait ton plafond de risque, ou pas assez d'USDC disponibles`); continue; }
       // levier (marge isolée), ordre au marché, puis stop chez Hyperliquid ; si le stop ne peut pas être posé, on referme aussitôt
       const lev = await hlSetLeverage(creds.key, asset, size.leverage);

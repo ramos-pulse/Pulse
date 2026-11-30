@@ -297,3 +297,13 @@ test("pause après une perte : pas de pause quand le stop protégeait déjà l'e
   assert.equal(lossPause(-0.3, stopProtects({ side: "long", entry: 418.06, stop: 405.06 })), true);
   assert.equal(lossPause(0.4, false), false);
 });
+
+test("30/11 : taille arrondie au pas du marché sans repasser sous 10 $ (XMR, pas de 0,01)", () => {
+  const s = hlSizing(77, 77, 407, 403, 0.001, 10, 0.03, 2)!; // mise minuscule → 10 $ demandés
+  assert.equal(s.coins, 0.03);                                  // 0,0251 arrondi vers le bas = 0,02 (8,14 $) : refusé avant
+  assert.ok(s.coins * 407 >= 10, "au moins 10 $ après arrondi");
+  assert.ok(Math.abs(s.notional - 0.03 * 407) < 1e-9);
+  const big = hlSizing(77, 77, 407, 403, 0.01, 10, 0.03, 2)!;  // taille normale : arrondie vers le bas au pas
+  assert.ok(Math.abs(big.coins * 100 - Math.round(big.coins * 100)) < 1e-9);
+  assert.equal(hlSizing(12, 12, 407, 380, 0.001, 10, 0.03, 2), null); // monter au pas dépasserait le risque permis → pas de trade
+});
