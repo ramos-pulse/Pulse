@@ -191,6 +191,7 @@ details.pos{margin:0}details.pos>summary{list-style:none;cursor:pointer;padding:
 .game .score{display:flex;justify-content:space-between;font:600 12px var(--mono);color:var(--muted);margin-bottom:8px}
 .game .res{font:700 18px var(--sans);text-align:center;margin:8px 0;min-height:26px}
 @media (prefers-reduced-motion:reduce){.dot.ok,.dot.pulse::after,.skel,.ava .zz b,#mic.on::after{animation:none}}
+  [data-hide] { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 </style>
 </head>
 <body>
@@ -238,9 +239,11 @@ let TOKEN = "", BASE = "", S = null, PAGE = "home", HF = "all", BT = null, lastO
 try { TOKEN = localStorage.getItem("pulse_token") || ""; BASE = localStorage.getItem("pulse_base") || ""; if (BASE && !/\.[a-z]+\/functions/.test(BASE)) BASE = serverUrl(BASE); seen = Number(localStorage.getItem("pulse_seen") || 0); } catch (e) {}
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const nf = (n, d = 2) => n == null || !isFinite(n) ? "—" : Number(n).toLocaleString("fr-FR", {minimumFractionDigits: d, maximumFractionDigits: d});
+/** 30/11 : appui sur un total = chiffres masqués partout (mode discret), mémorisé sur le téléphone. */
+let HIDE = false; try { HIDE = localStorage.getItem("pulse_hide") === "1"; } catch (e) {}
+const nf = (n, d = 2) => HIDE ? "•••" : n == null || !isFinite(n) ? "—" : Number(n).toLocaleString("fr-FR", {minimumFractionDigits: d, maximumFractionDigits: d});
 const px = n => { if (n == null || !isFinite(n)) return "—"; const a = Math.abs(n); return a >= 100 ? nf(n, 2) : a >= 1 ? nf(n, 4) : Number(n).toPrecision(5).replace(".", ","); };
-const sg = (n, d = 2) => n == null || !isFinite(n) ? "—" : (n > 0 ? "+" : "") + nf(n, d);
+const sg = (n, d = 2) => HIDE ? "•••" : n == null || !isFinite(n) ? "—" : (n > 0 ? "+" : "") + nf(n, d);
 const cl = n => n > 0 ? "up" : n < 0 ? "down" : "mut";
 const ago = iso => { if (!iso) return "—"; const s = Math.max(0, (Date.now() - new Date(iso)) / 1000); return s < 60 ? `${s|0} s` : s < 3600 ? `${(s/60)|0} min` : s < 86400 ? `${(s/3600)|0} h` : `${(s/86400)|0} j`; };
 const hhmm = iso => iso ? new Date(iso).toLocaleTimeString("fr-FR", {hour: "2-digit", minute: "2-digit"}) : "—";
@@ -396,7 +399,7 @@ function missionCard(kind, title) {
   return `<div class="eyebrow" id="card-${kind}">${title}</div>
   <div class="card">
     <div class="srow"><div class="status ${sc}"><span class="dot ${dotClass(kind)}"></span>${st}${m.pending ? ' <span class="pill">tx en cours</span>' : ""}</div>${quickSettings(kind)}</div>
-    <div class="big" data-roll="big-${kind}" data-v="${value ?? ""}">${nf(value)}<small>$</small></div>
+    <div class="big" data-hide data-roll="big-${kind}" data-v="${value ?? ""}">${nf(value)}<small>$</small></div>
     <div class="sub">sur un objectif de ${nf(goal, 0)} $${start ? ` · départ ${nf(start)} $` : ""}</div>
     <div class="bar"><i style="width:${prog}%"></i></div>
     <div class="grid">
@@ -759,7 +762,7 @@ function renderWal() {
   el.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><button class="btn sm" data-go="home">← Missions</button><button class="btn sm" id="walRefresh">${WAL_BUSY ? "Lecture…" : "↻ Actualiser"}</button></div>
     <div class="eyebrow">Wallets</div>
     ${!W ? `<div class="skel" style="height:220px;margin-top:10px"></div>` : W.error ? `<div class="warnbox">${esc(W.error)}</div>` : `
-    <div class="card"><div class="k">Total de tous les wallets</div><div class="big" style="font-size:36px">${nf(total)}<small>$</small></div><div class="l2">lu en direct ${ago(W.at)} · chaque solde vient directement de la blockchain et de Hyperliquid</div></div>
+    <div class="card"><div class="k">Total de tous les wallets</div><div class="big" data-hide style="font-size:36px">${nf(total)}<small>$</small></div><div class="l2">lu en direct ${ago(W.at)} · chaque solde vient directement de la blockchain et de Hyperliquid</div></div>
     <div class="card">${head("Bot 1 · Wallet spot Solana", W.spot?.address, `https://solscan.io/account/${W.spot?.address}`)}${sol(W.spot)}</div>
     ${hl(W.hyperliquid)}
     ${W.perpsSolana ? `<div class="card">${head(W.perpsSolana.legacy ? "Ancien wallet perps (Solana)" : "Bot 2 · Wallet perps Solana", W.perpsSolana.address, `https://solscan.io/account/${W.perpsSolana.address}`)}${W.perpsSolana.legacy ? `<p class="sub" style="margin:8px 0 0;font-size:12px">Plus utilisé depuis le passage sur Hyperliquid : ce qui reste ici ne compte pas dans le bot 2.</p>` : ""}${sol(W.perpsSolana)}</div>` : ""}`}`;
@@ -1098,8 +1101,8 @@ function hero() {
   const d = ref ? v - ref.v : null;
   const live = ["spot", "perps"].map(dotClass);
   const pts = c.filter(x => x.t >= Date.now() - PERIODS[RANGE]);
-  return `<div class="hero"><div class="t"><span class="dot ${live.find(x => x.startsWith("alert")) || live.find(x => x.startsWith("ok")) || ""}"></span>CAPITAL TOTAL</div>
-    <div class="n" data-roll="total" data-v="${v}">${nf(v)}<small>$</small></div>
+  return `<div class="hero"><div class="t"><span class="dot ${live.find(x => x.startsWith("alert")) || live.find(x => x.startsWith("ok")) || ""}"></span>CAPITAL TOTAL${HIDE ? " · MASQUÉ" : ""}</div>
+    <div class="n" data-hide data-roll="total" data-v="${v}">${nf(v)}<small>$</small></div>
     <div class="k ${cl(d)}">${d == null ? "variation du jour dans 1 h" : `${sg(d)} $ (${sg(ref.v ? d / ref.v * 100 : 0)} %) sur 24 h`}</div>
     <div style="display:flex;gap:8px;margin:10px 0 0"><button class="btn sm" style="flex:1" id="whatsUp">🤖 Tu fais quoi ?</button><button class="btn sm" style="flex:1" data-go="wal">👛 Wallets</button></div>
     <div class="periods">${Object.keys(PERIODS).map(p => `<button class="${RANGE === p ? "on" : ""}" data-range="${p}">${p}</button>`).join("")}</div>
@@ -1737,6 +1740,8 @@ document.addEventListener("click", async e => {
     return quickApply(what, n); }
   const row = e.target.closest("[data-tr]");
   if (row && !e.target.closest("a")) { const [k, id] = row.dataset.tr.split(":"); const tr = S.bots[k].trades.find(x => String(x.id) === id); if (tr) whyTrade(tr, k); return; }
+  if (e.target.closest("[data-hide]")) { HIDE = !HIDE; try { localStorage.setItem("pulse_hide", HIDE ? "1" : "0"); } catch (err) {}
+    render(); updateFloat(); if (PAGE === "wal") renderWal(); if (PAGE === "ag") renderAg(); return; }
   const t = e.target.closest("button"); if (!t) return;
   if (t.dataset.range) { RANGE = t.dataset.range; try { localStorage.setItem("pulse_range", RANGE); } catch (err) {} render(); return; }
   if (t.dataset.chart) { e.preventDefault(); const [k, sym, iv] = t.dataset.chart.split("|"); return openChart(k, sym, iv); }
