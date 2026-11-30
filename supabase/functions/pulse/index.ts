@@ -262,7 +262,10 @@ async function state() {
       ...b, price_history: undefined, lock_until: undefined, config: k === "spot" ? loadConfig(b.config) : loadPerpsConfig(b.config),
       positions: Object.values(migratePositions(mem, b)).map((p) => ({ key: p.key, symbol: p.symbol, side: p.side, entry: p.entry, stop: p.stop, best: p.best, live: p.live, openedAt: p.openedAt, strategy: p.strategy,
         source: p.source, partialDone: !!p.partialDone, interval: p.posInterval, target: p.target, why: p.why, initialRisk: p.initialRisk, // 28/11 : pour l'objectif 2R de l'app (risque de départ, pas le stop actuel)
-        costUsd: (p as { costUsd?: number }).costUsd, collateralUsd: (p as { collateralUsd?: number }).collateralUsd, sizeUsd: (p as { sizeUsd?: number }).sizeUsd, lastValueUsd: (p as { lastValueUsd?: number }).lastValueUsd })),
+        costUsd: (p as { costUsd?: number }).costUsd, collateralUsd: (p as { collateralUsd?: number }).collateralUsd, sizeUsd: (p as { sizeUsd?: number }).sizeUsd, lastValueUsd: (p as { lastValueUsd?: number }).lastValueUsd,
+        // 30/11 : champs lus par l'appli mais oubliés ici (meilleur/pire prix, 🔒 sur 2R, réel bénéfice, « moitié/tiers vendu »)
+        peak: p.peak, trough: p.trough, halfDone: !!(p as { halfDone?: boolean }).halfDone, posParams: (p as { posParams?: unknown }).posParams,
+        coinSize: (p as { coinSize?: number }).coinSize, quoteErr: (p as { quoteErr?: unknown }).quoteErr, lev: (p as { lev?: number }).lev })),
       vault: Math.round((mem.vault ?? 0) * 100) / 100,
       curve: downsample(mem.curve ?? [], 120),
       memory: { strategy: mem.strategy, stop: mem.stop, best: mem.best, signal: mem.signal, mindset: mem.mindset, live: mem.live, asset: mem.asset, side: mem.side, openedAt: mem.openedAt, costUsd: mem.costUsd, pending: mem.pending ? { kind: mem.pending.kind, at: mem.pending.at } : null, errStreak: mem.errStreak ?? 0, cooldownUntil: mem.cooldownUntil ?? null },
