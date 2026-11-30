@@ -127,6 +127,13 @@ async function tickBot(kind: BotKind): Promise<string> {
     if (store.closeRequests.size) await updateCloseRequests(() => {}).catch(() => null); // purge des demandes périmées
     let out = kind === "spot" ? await runTick(store) : await perpsTick(store);
     if (kind === "spot") out = await freshWatch(store, out).catch(() => out); // 29/11 : nouveaux tokens surveillés toutes les 10 s
+    // 30/11 : les bots attrapent eux-mêmes leurs erreurs (ils renvoient « error » sans la relancer) : on la garde ici aussi,
+    // sinon elle n'apparaît que dans le dernier message, effacé au passage suivant (erreur de minuit du 30/11 restée sans trace)
+    if (out === "error") {
+      const msg = String(store.bot(kind).last_message ?? "erreur sans message");
+      console.error(`[pulse] passage ${kind} en erreur : ${msg}`);
+      await db.from("agent_log").insert({ agent: "erreur", wallet: kind, action: "passage", detail: msg.slice(0, 500) }).then(() => null, () => null);
+    }
     if (done.length) await updateCloseRequests((r) => { for (const k of done) delete r[kind][k]; }).catch(() => null);
     return out;
   } catch (e) {
