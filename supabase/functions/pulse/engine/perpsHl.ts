@@ -58,7 +58,9 @@ export function hlSizing(equity: number, available: number, price: number, stop:
   if (szDecimals != null) {
     const step = 10 ** -szDecimals;
     coins = roundSize(coins, szDecimals);
-    if (coins * price < HL_RULES.minNotionalUsd) coins = roundSize(Math.ceil((HL_RULES.minNotionalUsd * 1.001) / price / step - 1e-9) * step, szDecimals);
+    // 30/11 (relecture) : marge pour le prix réel de l'ordre (jusqu'à 1 % sous le prix moyen pour une vente au marché) + 0,5 %
+    const floor = HL_RULES.minNotionalUsd * (1 + HL_RULES.slippage + 0.005);
+    if (coins * price < floor) coins = roundSize(Math.ceil(floor / price / step - 1e-9) * step, szDecimals);
     notional = coins * price;
     if (!(coins > 0) || (notional * loss) / equity > maxRisk + 1e-9 || notional / lev > available * 0.95 || notional > equity * HL_RULES.maxExposure * 1.05) return null;
   }

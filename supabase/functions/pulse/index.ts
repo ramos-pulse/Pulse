@@ -115,6 +115,8 @@ async function freshWatch(store: DbStore, out: string): Promise<string> {
   }
   return out;
 }
+/** 30/11 : dernière erreur notée au journal par bot (une ligne toutes les 30 min au plus pour la même erreur). */
+const ERR_LOGGED: Partial<Record<BotKind, { msg: string; at: number }>> = {};
 async function tickBot(kind: BotKind): Promise<string> {
   const store = await DbStore.claim(db, kind);
   if (!store) return "occupé (tick précédent en cours)";
@@ -133,7 +135,12 @@ async function tickBot(kind: BotKind): Promise<string> {
     if (out === "error") {
       const msg = String(store.bot(kind).last_message ?? "erreur sans message");
       console.error(`[pulse] passage ${kind} en erreur : ${msg}`);
-      await db.from("agent_log").insert({ agent: "erreur", wallet: kind, action: "passage", detail: msg.slice(0, 500) }).then(() => null, () => null);
+      // 30/11 (relecture) : même erreur répétée → une ligne toutes les 30 min au plus (une panne longue ne remplit pas la base)
+      const prev = ERR_LOGGED[kind];
+      if (!prev || prev.msg !== msg || Date.now() - prev.at > 30 * 60_000) {
+        ERR_LOGGED[kind] = { msg, at: Date.now() };
+        await db.from("agent_log").insert({ agent: "erreur", wallet: kind, action: "passage", detail: msg.slice(0, 500) }).then(() => null, () => null);
+      }
     }
     if (done.length) await updateCloseRequests((r) => { for (const k of done) delete r[kind][k]; }).catch(() => null);
     return out;
@@ -493,7 +500,8 @@ async function runResearch() {
     .sort((a, b) => (figHere[a]?.at ?? 0) - (figHere[b]?.at ?? 0))[0];
   if (stale && left() > RESEARCH_BUDGET_MS * 0.45) {
     const F = FIG_STD[stale]!;
-    figHere[stale] = { ...summarizeFig(studyEvents(F.family, candles, F.params, m.kind === "perps", ctx.extra)), at: Date.now() };
+    // 30/11 (relecture) : étudiée sur les 2 premiers tiers seulement — le dernier tiers reste « jamais vu » pour le chercheur
+    figHere[stale] = { ...summarizeFig(studyEvents(F.family, candles.slice(0, Math.floor(candles.length * 2 / 3)), F.params, m.kind === "perps", ctx.extra)), at: Date.now() };
     for (const [k, v] of Object.entries(figAll)) if (Object.values(v).every((x) => Date.now() - x.at > 14 * 86_400_000)) delete figAll[k]; // marchés plus étudiés depuis 14 jours : oubliés
     await db.from("app_kv").upsert({ key: "figstats", value: figAll, updated_at: new Date().toISOString() }, { onConflict: "key" }).then(() => null, () => null);
   }
@@ -766,6 +774,8 @@ async function applyResearch(id: number) {
   if (!r) throw new Error("stratégie introuvable");
   // 30/11 : une grille n'est jamais appliquée en réel à la main (le bot ne sait pas encore trader une grille : elle est suivie à blanc)
   if (r.family === "grille") throw new Error("une grille est d'abord suivie à blanc : elle ne peut pas encore être appliquée en réel");
+  // 30/11 (relecture) : le rodage vaut aussi pour « Appliquer » à la main
+  if (!paperPassed(r)) throw new Error(`stratégie en rodage : elle doit d'abord tenir ${PAPER.days} jours sur des données nouvelles avant l'argent réel`);
   const bots = await readBots();
   const desc = describe({ ...r, interval: r.interval === "15m" ? "15m" : "1h" });
   if (r.kind === "spot") {
@@ -778,7 +788,7 @@ async function applyResearch(id: number) {
   }
   const cur = loadPerpsConfig(bots.perps.config);
   const plan = toPerpsPlan(r);
-  const plans = [plan, ...cur.plans.filter((p) => p.asset !== plan.asset)].slice(0, 3);
+  const plans = [plan, ...cur.plans.filter((p) => p.asset !== plan.asset)].slice(0, PERPS_PLANS_MAX); // 30/11 (relecture) : avant 3, les autres plans étaient perdus
   const config = { ...cur, plans, plan: plans[0]! };
   await setBot("perps", { config });
   await notify(`Chercheur : stratégie #${r.id} appliquée au bot perps (${plan.asset}, ${desc})`);
@@ -1608,7 +1618,9 @@ async function chartData(symbol: string, kind: "spot" | "perps", interval: Inter
   const product = productOf(symbol, kind);
   if (!product) throw new Error("marché inconnu");
   const c = await getCandles(product, interval, Math.min(1000, Math.max(30, count)));
-  const { data: trades } = await db.from("trades").select("*").eq("bot", kind).gt("created_at", new Date(c[0]?.t ?? Date.now()).toISOString()).limit(200);
+  // 30/11 (relecture) : filtrés par marché DANS la requête (avant : 200 trades tous marchés, puis filtre → repères manquants en 1 jour)
+  const q = `"${symbol.replace(/"/g, "")}"`;
+  const { data: trades } = await db.from("trades").select("*").eq("bot", kind).or(`symbol.eq.${q},asset.eq.${q}`).gt("created_at", new Date(c[0]?.t ?? Date.now()).toISOString()).order("created_at", { ascending: false }).limit(200);
   const mine = ((trades ?? []) as { symbol?: string; asset?: string; side?: string; action?: string; price?: number; created_at: string; pnl_usd?: number }[])
     .filter((t) => (t.symbol ?? t.asset) === symbol && t.price).map((t) => ({ t: Date.parse(t.created_at), price: t.price, what: t.side ?? t.action, pnl: t.pnl_usd ?? null }));
   return { symbol, kind, interval, candles: c.map((x) => [x.t, x.o, x.h, x.l, x.c]), trades: mine };
@@ -1693,7 +1705,7 @@ Règles :
 - Tu travailles avec l'agent mathématicien (donnees.mathematicien) : sur la partie entraînement de l'historique seulement, il mesure le ratio de variance de Lo-MacKinlay (test z, significatif si |z| > 1,96), l'exposant de Hurst, l'autocorrélation et la demi-vie du retour à la moyenne, en déduit le régime du marché (tendance, retour à la moyenne, ou hasard) et des réglages, puis te les propose. Tu testes ses propositions comme les tiennes, sur la période jamais vue. Explique ses conclusions simplement quand on te le demande, et sois honnête : un marché « hasard » n'a pas d'avantage exploitable, et son taux de réussite comparé au tien dit si ses maths aident vraiment.
 - Réglages des agents (donnees.reglages_agents) : en mode agressif, le pilote accepte aussi les stratégies « à surveiller » (≥ 4 trades, PF ≥ 1,15, baisse ≤ 20 %, entraînement PF ≥ 1) et le bot perps applique son agressivité même en pilote automatique ; sinon il reste plafonné à « Normal ». La nervosité (Calme, Normal, Nerveux, Très nerveux) oriente la recherche vers des stratégies plus rapides (15 min, cassures courtes) et le pilote vers celles qui tradent plus souvent. Rappelle que plus nerveux ou plus agressif = plus de trades et plus de risque, pas forcément plus de gains.
 - Familles de stratégies : « tendance » (cassure, ou achat sur repli vers la moyenne 20 si params.entry = "repli"), « rsi » (spot : achat d'excès de baisse), « range » (perps : bandes de Bollinger, long sous la bande basse, short au-dessus de la bande haute, objectif le retour à la moyenne, seulement en marché sans tendance). Le mathématicien mesure aussi le régime EN DIRECT de chaque marché (live_regime) : le pilote favorise la famille qui colle au régime (tendance ⇄ range/RSI).
-- Chaque stratégie a une « chance » (test.luck) : probabilité, estimée par le mathématicien, que son résultat sur la période jamais vue soit dû au hasard, compte tenu du nombre de stratégies essayées. Au-dessus de 50 % (80 % en mode agressif), le pilote l'écarte. Explique-le simplement si on te le demande.
+- Chaque stratégie a une « chance » (test.luck) : probabilité, estimée par le mathématicien, que son résultat sur la période jamais vue soit dû au hasard, compte tenu du nombre de stratégies essayées. Au-dessus de 50 % (50 % aussi en mode agressif depuis le 30/11), le pilote l'écarte. Explique-le simplement si on te le demande.
 - Protections des bots : coffre à gains (une part de chaque gain n'est plus retradée), disjoncteur global (tout s'arrête si les deux bots perdent plus de X % ensemble), filtre BTC pour le spot, prise de bénéfices partielle (spot : moitié vendue à +1,5 R ; perps : stop au prix d'entrée à +1,5 R), jusqu'à 3 positions par bot avec un risque total plafonné.
 - Tu ne donnes pas de conseil d'investissement personnalisé ; rappelle de ne risquer que ce qu'on accepte de perdre si on te demande combien investir.
 - Le mode agressif du bot perps double le risque et monte le levier jusqu'à x5 : signale-le si c'est pertinent.

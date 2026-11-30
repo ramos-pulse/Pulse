@@ -1207,14 +1207,14 @@ async function cpLoad() {
   let d; try { d = await api(`/api/chart?kind=${me.kind}&symbol=${encodeURIComponent(me.symbol)}&interval=${tf.iv}&count=${tf.count}`); }
   catch (e) { d = await phoneCandles(me.symbol, tf.iv, Math.min(1000, tf.count)).catch(() => null); if (!d) d = { err: e.message }; }
   if (CP !== me || me.tf !== Object.keys(TFS).find(k => TFS[k] === tf)) return; // autre unité choisie entre-temps
-  me.data = d.err ? d : { candles: groupCandles(d.candles, tf.n), trades: d.trades || [] }; me.loadedAt = Date.now(); cpRender();
+  me.data = d.err ? d : { candles: groupCandles(d.candles, tf.n), trades: d.trades || [] }; me.loadedAt = Date.now(); me.fresh = true; cpRender();
 }
 function cpClose() { if (!CP) return; clearInterval(CP.timer); CP = null; $("#cpage").classList.remove("on"); }
 window.addEventListener("popstate", () => { if (CP) cpClose(); });
 async function openChart(kind, symbol, interval) {
   if (CP) cpClose();
   CP = { kind, symbol, tf: interval === "15m" ? "15m" : "1h", data: null, iv: interval };
-  CP.timer = setInterval(() => { if (!CP || document.hidden || CP.gest) return; if (Date.now() - (CP.loadedAt || 0) > 30000) cpLoad(); else cpRender(); }, 10000);
+  CP.timer = setInterval(() => { if (!CP || document.hidden || CP.gest || $("#cpBody [data-armed]")) return; if (Date.now() - (CP.loadedAt || 0) > 30000) cpLoad(); else cpRender(); }, 10000); // 30/11 : pas de rafraîchissement pendant la confirmation « Fermer ce trade »
   history.pushState({ cp: 1 }, ""); $("#cpage").classList.add("on"); $("#cpage").scrollTop = 0; cpRender(); cpLoad();
 }
 /** 30/11 : contenu du graphique pour la vue en cours (zoom à 2 doigts : CP.view = { n bougies visibles, back = bougies cachées à droite }). */
@@ -1238,7 +1238,7 @@ function cpSvg(p, usd, cur) {
       const k = known.find(x => (x.symbol ?? x.asset) === symbol && Math.abs(Date.parse(x.created_at) - t.t) < 120000);
       const act = String(k?.action ?? "").toLowerCase(), what = String(t.what ?? "").toLowerCase(), pnl = t.pnl ?? k?.pnl_usd ?? null;
       const close = act ? /close|ferm|sell|vente|parti|reduce/.test(act) && !/open/.test(act) : pnl != null || /sell|vente|close/.test(what);
-      return { t: t.t, price: t.price, close, pnl, down: /short|sell|vente/.test(what), i: Math.min(c.length - 1, Math.floor((t.t - t0) / step)) };
+      return { t: t.t, price: t.price, close, pnl, down: /short|sell|vente/.test(what), i: (() => { let k = 0; while (k + 1 < c.length && c[k + 1][0] <= t.t) k++; return k; })() /* 30/11 : bougie qui contient le trade, même s'il manque des bougies */ };
     });
     CP.marks = mk;
     const marks = mk.map((m, j) => { const x = X(m.i), y = Y(m.price);
@@ -1272,9 +1272,12 @@ function cpRender() {
       ${realBlock(p, kind, usd)}${extremesBlock(p)}${posBar(p)}
       ${p.why ? `<p class="sub" style="margin:10px 0 0">Pourquoi : ${esc(p.why)}</p>` : ""}</div>
     <button class="btn sm" style="width:100%;margin-top:12px;border-color:var(--red);color:var(--red)" data-close="${kind}|${esc(p.key)}|${esc(symbol)}">✕ Fermer ce trade</button>` : "";
+  const keepInfo = $("#cpInfo")?.innerHTML, keepX = $("#cpX")?.getAttribute("x1");
   $("#cpBody").innerHTML = head + chart + `<p class="sub" style="margin:8px 0 0;font-size:12px">▼ rouge = ouverture d’un short · ▲ vert = ouverture d’un long ou achat · ● = fermeture (verte gagnée, rouge perdue), touche-la pour son résultat · pointillés : stop et objectif · étiquette à droite : cours en direct.</p>` + stats;
-  const svg = $("#cpSvg"); if (!svg) return;
+  const svg = $("#cpSvg"); const fresh = CP.fresh; CP.fresh = false; if (!svg) return;
+  if (keepInfo && CP.keepTap) { $("#cpInfo").innerHTML = keepInfo; if (keepX && !fresh) { $("#cpX").setAttribute("x1", keepX); $("#cpX").setAttribute("x2", keepX); } } // 30/11 : la bougie touchée reste affichée au rafraîchissement
   const show = ev => { const g = CP?.geo, cs = CP?.data?.candles; if (!g || !cs) return;
+    CP.keepTap = true;
     const hit = ev.target.closest?.("[data-mk]"), m = hit && CP.marks?.[+hit.dataset.mk];
     if (m) { $("#cpInfo").innerHTML = `${new Date(m.t).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · ${m.close ? "fermeture" : m.down ? "ouverture du short" : "ouverture du long / achat"} à ${px(m.price)} $${m.close && m.pnl != null ? ` · <span class="${cl(m.pnl)}">${sg(m.pnl)} $</span>` : ""}`; return; } const r = svg.getBoundingClientRect(), x = (ev.clientX - r.left) / r.width * g.W;
     const i = Math.max(0, Math.min(g.n - 1, Math.floor(x / g.bw))), [t, o, h, l, cl_] = cs[g.off + i], ch = (cl_ - o) / o * 100;
@@ -1635,7 +1638,7 @@ document.addEventListener("click", async e => {
   const t = e.target.closest("button"); if (!t) return;
   if (t.dataset.range) { RANGE = t.dataset.range; try { localStorage.setItem("pulse_range", RANGE); } catch (err) {} render(); return; }
   if (t.dataset.chart) { e.preventDefault(); const [k, sym, iv] = t.dataset.chart.split("|"); return openChart(k, sym, iv); }
-  if (t.dataset.tf && CP) { CP.tf = t.dataset.tf; CP.data = null; CP.view = null; cpRender(); return cpLoad(); }
+  if (t.dataset.tf && CP) { CP.tf = t.dataset.tf; CP.data = null; CP.view = null; CP.keepTap = false; cpRender(); return cpLoad(); }
   if (t.dataset.cpback != null) { history.state?.cp ? history.back() : cpClose(); return; }
   if (t.dataset.close) { // 29/11 : fermer une position précise — 2 appuis (le 1er arme le bouton 5 s)
     const [k, key, sym] = t.dataset.close.split("|");

@@ -306,4 +306,6 @@ test("30/11 : taille arrondie au pas du marché sans repasser sous 10 $ (XMR, pa
   const big = hlSizing(77, 77, 407, 403, 0.01, 10, 0.03, 2)!;  // taille normale : arrondie vers le bas au pas
   assert.ok(Math.abs(big.coins * 100 - Math.round(big.coins * 100)) < 1e-9);
   assert.equal(hlSizing(12, 12, 407, 380, 0.001, 10, 0.03, 2), null); // monter au pas dépasserait le risque permis → pas de trade
+  // relecture du 30/11 : une vente au marché part jusqu'à 1 % sous le prix moyen → au moins 10 × 1,015 $ au prix moyen
+  for (const px of [333.4, 501.7, 249.95, 1012.3]) { const r = hlSizing(77, 77, px, px * 0.99, 0.001, 10, 0.03, 2); if (r) assert.ok(r.coins * px * 0.99 >= 10, `${px} : ${r.coins * px * 0.99}`); }
 });

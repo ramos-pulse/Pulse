@@ -416,6 +416,7 @@ function arrondiSignal(c: Candle[], allowShort: boolean, P: ArrondiParams): Setu
     if (!(V.C(n - 1) > rim)) { why = `arrondi : ${long ? "fond" : "sommet"} arrondi en place (R² ${f.r2.toFixed(2)}), cassure du bord pas encore faite`; continue; }
     if (range(s0 + edge, n - 1).some((i) => V.C(i) > rim)) { why = "arrondi : bord déjà cassé plus tôt (on n'entre qu'à la première cassure)"; continue; }
     const px = last.c, stop = px - V.d * P.stopAtr * a0, target = V.d * (rim + P.tgt * depth);
+    if (!(V.d * target > V.C(n - 1))) { why = "arrondi : cassure déjà au-delà de l'objectif"; continue; } // 30/11 (relecture) : jamais d'objectif du mauvais côté
     return { side: long ? "long" : "short", reason: `${long ? "fond" : "sommet"} arrondi sur ${P.look} bougies (R² ${f.r2.toFixed(2)}, ${(depth / a0).toFixed(1)} ATR) : cassure du bord ${long ? "gauche" : "gauche, vers le bas"}`,
       price: px, atr: a0, stop, target, candleTime: last.t, score: f.r2 * depth / (P.depth * a0) };
   }
@@ -437,9 +438,12 @@ function tasseSignal(c: Candle[], allowShort: boolean, P: TasseParams): SetupSig
     if (hl < low + 0.5 * depth) { why = "tasse : anse trop profonde (plus de la moitié de la tasse)"; continue; }
     if (hl > rim - 0.1 * depth) { why = "tasse : pas encore d'anse (petit repli sous le bord)"; continue; }
     if (hh > rim + 0.1 * depth) { why = "tasse : l'anse dépasse déjà le bord"; continue; }
-    if (!(V.C(n - 1) > level) || handle.some((i) => V.C(i) > level)) { why = `tasse avec anse en place (${(depth / a0).toFixed(1)} ATR), cassure du bord pas encore faite`; continue; }
+    // 30/11 (relecture) : première cassure seulement — une clôture de l'anse au-dessus du bord = cassure déjà faite
+    // (avant : comparée au plus haut de l'anse, qui contient la bougie de cassure elle-même → signal répété bougie après bougie)
+    if (handle.some((i) => V.C(i) > rim)) { why = "tasse : bord déjà cassé plus tôt (on n'entre qu'à la première cassure)"; continue; }
+    if (!(V.C(n - 1) > level)) { why = `tasse avec anse en place (${(depth / a0).toFixed(1)} ATR), cassure du bord pas encore faite`; continue; }
     const stop = V.d * (hl - 0.25 * a0), target = V.d * (level + P.tgt * depth);
-    if (long ? !(stop < last.c) : !(stop > last.c)) { why = "tasse : stop incohérent"; continue; }
+    if (long ? !(stop < last.c && target > last.c) : !(stop > last.c && target < last.c)) { why = "tasse : cassure déjà au-delà de l'objectif, ou stop incohérent"; continue; }
     return { side: long ? "long" : "short", reason: `tasse ${long ? "" : "renversée "}avec anse (${P.look} + ${P.hb} bougies, ${(depth / a0).toFixed(1)} ATR) : cassure du bord`,
       price: last.c, atr: a0, stop, target, candleTime: last.t, score: f.r2 * depth / (P.depth * a0) };
   }

@@ -37,6 +37,9 @@ test("fond arrondi : une seule entrée, à la cassure du bord ; sommet arrondi =
   assert.deepEqual(sides("arrondi", top, ARR, true).map((x) => x.s), ["short"]);
   assert.deepEqual(sides("arrondi", build(Array.from({ length: 100 }, (_, i) => 100 + 0.2 * Math.sin(i))), ARR, true), [], "marché calme : rien");
   assert.deepEqual(sides("arrondi", c, { ...ARR, depth: 30 }, false), [], "trop peu profond : rien");
+  // relecture du 30/11 : cassure qui dépasse déjà l'objectif (bord + 50 % de la profondeur) → pas d'entrée à objectif négatif
+  const far = build([...bowl, 104]);
+  assert.equal(setupSignal("arrondi", far, false, { ...ARR, tgt: 0.5 }).side, null);
 });
 
 test("tasse avec anse : cassure après l'anse, stop sous l'anse ; sans anse ou anse trop profonde : rien", () => {
@@ -51,6 +54,10 @@ test("tasse avec anse : cassure après l'anse, stop sous l'anse ; sans anse ou a
   assert.deepEqual(sides("tasse", build([...cup, 99.9, 100, 100.1, 100, 100.1, 100.8]), P, false), [], "pas d'anse");
   assert.deepEqual(sides("tasse", build([...cup, 98, 96.5, 96, 97, 98.5, 100.8]), P, false), [], "anse trop profonde");
   assert.deepEqual(sides("tasse", build([...cup, ...handle, 100.8], true), P, true).map((x) => x.s), ["short"], "tasse renversée");
+  // relecture du 30/11 : anse longue (8 bougies) puis cassure et une 2e bougie plus haute → une seule entrée (avant : deux)
+  const P8 = { ...P, hb: 8 };
+  const long8 = build([...cup, 99.4, 98.7, 98.6, 98.9, 99.3, 99.5, 99.6, 99.7, 100.3, 100.55, 100.8]); // petites cassures : la bougie suivante clôt au-dessus du plus haut de la précédente
+  assert.equal(sides("tasse", long8, P8, false).length, 1, "une seule entrée par tasse");
 });
 
 test("bump-and-run : baisse douce, chute raide, entrée quand le prix repasse la droite", () => {
