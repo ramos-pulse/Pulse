@@ -881,7 +881,7 @@ function renderAg() {
       <button class="btn go sm" style="width:100%;margin-top:12px" id="agSave">Enregistrer</button>
     </div>`;
   window.__nerveTxt = nerveTxt;
-  const pilot = `${settings}<div class="card"><div class="v txt" style="font-weight:600">Agent trader · pilote automatique</div>
+  const pilot = `<div class="eyebrow">Réglages des agents</div>${settings}<div class="eyebrow">Agent trader</div><div class="card"><div class="v txt" style="font-weight:600">Agent trader · pilote automatique</div>
       <p class="sub" style="margin:6px 0 4px">Il choisit lui-même tokens et stratégies parmi ses découvertes validées (${AG?.settings?.aggressive ? "mode agressif : « prometteuses » ou « à surveiller », ≥ 4 trades, profit factor ≥ 1,15 et baisse ≤ 20 %" : "≥ 5 trades, profit factor ≥ 1,3 et baisse ≤ 10 %"} sur la période jamais vue). En perps, agressivité ${AG?.settings?.aggressive ? "celle choisie dans Réglages" : "plafonnée à « Normal »"}. Il apprend des vrais trades : une stratégie nouvelle est tradée à 75 % du risque, puis à 100 % une fois confirmée en réel ; une stratégie qui perd en réel est abandonnée.</p>
       <label class="field"><span>Bot spot</span><input type="checkbox" data-pilot="spot" ${sc.autopilot ? "checked" : ""} style="width:26px;height:26px"></label>
       <label class="field"><span>Bot perps</span><input type="checkbox" data-pilot="perps" ${pc.autopilot ? "checked" : ""} style="width:26px;height:26px"></label>
@@ -921,7 +921,25 @@ function renderAg() {
       ${CHAT.length ? `<button class="btn sm" style="margin-top:10px" id="chatClear">Effacer la discussion</button>` : ""}
       ${S?.secrets && !S.secrets.anthropic ? `<p class="sub" style="margin:12px 0 0;font-size:13px">Sans le secret ANTHROPIC_API_KEY dans Supabase, il ne peut que résumer ses résultats. Avec, il discute vraiment.</p>` : ""}
     </div>`;
+  agOrder(el);
   foldLongText(el);
+}
+/**
+ * 30/11 : volet Agents rangé par importance — d'abord ce qui décide des trades et la sécurité, puis la recherche,
+ * les analyses, les agents d'appoint, et ce qui est sur papier ou coupé. Chaque bloc = un titre + ses cartes.
+ */
+const AG_ORDER = ["Agent trader", "Chien de garde", "Le Chercheur", "Ses meilleures découvertes", "Réglages des agents", "Statisticien des figures", "Agent mathématicien",
+  "Agent sélectionneur", "Réel contre test", "Apprentissage des sorties", "Agent nouveaux tokens", "Carrousels", "IA prédictive · sur papier", "Grille · bot 2 · à blanc",
+  "Apprentissage · bandit sur papier", "Agent swap", "Agent arbitrage · éclaireur", "Parler au chercheur"];
+function agOrder(el) {
+  const groups = [], lead = [];
+  for (const node of [...el.children]) {
+    if (node.classList.contains("eyebrow")) groups.push({ title: node.textContent.trim(), nodes: [node] });
+    else if (groups.length) groups.at(-1).nodes.push(node); else lead.push(node);
+  }
+  const rank = g => { const i = AG_ORDER.indexOf(g.title); return i < 0 ? AG_ORDER.length : i; };
+  groups.map((g, i) => ({ g, i })).sort((a, b) => rank(a.g) - rank(b.g) || a.i - b.i).forEach(({ g }) => g.nodes.forEach(n => el.appendChild(n)));
+  lead.forEach(n => el.insertBefore(n, el.firstChild)); // squelette de chargement : reste en haut
 }
 async function sendChat() {
   const txt = $("#chatIn").value.trim(); if (!txt || AG_BUSY) return;
