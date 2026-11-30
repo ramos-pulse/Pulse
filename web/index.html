@@ -662,6 +662,24 @@ function strategyCard() {
 let AG = null, AGS = null, CHAT = [], AG_BUSY = false, SW_BUSY = false;
 try { CHAT = JSON.parse(localStorage.getItem("pulse_chat") || "[]"); } catch (e) {}
 async function loadAg() { try { [AG, AGS] = await Promise.all([api("/api/research"), api("/api/agents")]); } catch (e) {} if (PAGE === "ag") renderAg(); }
+/** 30/11 : statisticien des figures (méthode Bulkowski appliquée aux marchés de Pulse). */
+function figCard() {
+  const F = AGS?.figstats; if (!F) return "";
+  const done = F.figures.filter(x => x.all && x.all.n);
+  const line = (lab, s) => s && s.n ? `<div class="l2" style="margin:2px 0 0;font-size:12px">${lab} : ${s.n} figure(s)${s.shorts ? ` dont ${s.shorts} à la baisse` : ""} · échecs ${nf(s.failPct, 0)} % · objectif ${nf(s.targetPct, 0)} % · stop ${nf(s.stopPct, 0)} %</div>` : "";
+  const rows = F.figures.map(x => { const a = x.all;
+    if (!a || !a.n) return `<div class="row" style="padding:8px 0"><div class="l1" style="font-size:15px">${esc(x.name)}</div><div class="r l2">${x.markets ? "aucune figure trouvée" : "étude en cours"}</div></div>`;
+    const q = a.targetPct + a.stopPct > 0 ? a.targetPct / (a.targetPct + a.stopPct) * 100 : null;
+    return `<div style="padding:9px 0;border-top:1px solid var(--line)"><div style="display:flex;justify-content:space-between;align-items:baseline"><div class="l1" style="font-size:15px">${esc(x.name)}</div>
+        <div class="${q == null ? "mut" : q >= 50 ? "up" : "down"}" style="font:600 13px var(--mono)" data-tip="Part des figures qui atteignent leur objectif avant leur stop (sur celles qui touchent l'un des deux).">${q == null ? "—" : nf(q, 0) + " % gagnantes"}</div></div>
+      <div class="l2" style="font-size:12px;margin-top:3px">${a.n} figure(s) sur ${x.markets} marché(s) · mouvement en sa faveur ${nf(a.avgMfePct, 1)} % (médiane ${nf(a.medMfeAtr, 1)} ATR) · contre ${nf(a.avgMaePct, 1)} %</div>
+      <div class="l2" style="font-size:12px">échecs ${nf(a.failPct, 0)} % · retour au prix d'entrée ${nf(a.throwbackPct, 0)} % · à la fin de la durée <span class="${cl(a.avgEndPct)}">${sg(a.avgEndPct, 2)} %</span>${a.medBars ? ` · objectif en ${a.medBars} bougies (médiane)` : ""}</div>
+      ${line("Bot 1", x.spot)}${line("Bot 2", x.perps)}
+      ${x.best.length ? `<div class="l2" style="font-size:12px">Meilleurs marchés : ${x.best.map(b => `${esc(b.market)} (${nf(b.targetPct, 0)} / ${nf(b.stopPct, 0)})`).join(" · ")}</div>` : ""}</div>`; }).join("");
+  return `<div class="eyebrow">Statisticien des figures</div><div class="card">
+    <p class="sub" style="margin:0 0 6px">La méthode de Bulkowski sur nos marchés : chaque figure (réglages standard) est repérée dans tout l'historique, puis suivie sur sa durée maximale, sans stop qui la coupe. Échec = jamais 1 ATR en sa faveur. Chaque marché est réétudié tous les ${F.staleDays} jours ; le chercheur passe plus de temps sur les figures qui marchent sur un marché (au moins ${F.minN} figures).</p>
+    ${done.length ? "" : `<p class="sub" style="margin:0 0 6px;font-size:12px">Premiers résultats au fil des prochaines heures (une figure étudiée par passage du chercheur).</p>`}${rows}</div>`;
+}
 function mathCard() {
   const m = AGS?.math; if (!m) return "";
   const pct = x => x == null ? "—" : `${nf(x, 1)} %`;
@@ -877,7 +895,7 @@ function renderAg() {
       ${r.verdict === "déçue en réel" || r.verdict === "périmée" ? `<p class="sub" style="margin:8px 0 0">${esc(r.why)}</p>` : ""}
       <button class="btn sm" style="width:100%;margin-top:14px" data-sim="${r.id}">📊 Voir le backtest</button>
       ${r.family === "grille" ? `<p class="sub" style="margin:8px 0 0">Grille : suivie à blanc sur les vrais prix (carte « Grille · bot 2 · à blanc »), pas encore tradée en réel.</p>` : `<button class="btn sm" style="width:100%;margin-top:8px" data-apply="${r.id}" data-desc="${esc(r.description)}" data-kind="${r.kind}">${r.kind === "spot" ? "Ajouter au bot spot" : "Appliquer au bot perps"}</button>`}</div>`).join("");
-  el.innerHTML = `${AG ? "" : `<div class="skel" style="height:180px;margin-top:20px"></div>`}${mathCard()}${swapCard()}${lot2Cards()}<div class="eyebrow">Le Chercheur</div>
+  el.innerHTML = `${AG ? "" : `<div class="skel" style="height:180px;margin-top:20px"></div>`}${mathCard()}${figCard()}${swapCard()}${lot2Cards()}<div class="eyebrow">Le Chercheur</div>
     <div class="card"><div class="agh">${avatar("search", AG_BUSY || (AG?.lastAt && Date.now() - new Date(AG.lastAt) < 90000))}<div class="status run" style="font-size:12px;letter-spacing:.12em">Recherche en continu</div></div>
       <div class="big" style="font-size:40px">${AG ? nf(AG.tested, 0) : "…"}<small>stratégies testées</small></div>
       <div class="sub">Toutes les 5 minutes, il invente et teste de nouvelles stratégies (tendance, RSI, range, ORB, VWAP, compression, volume, funding), puis les juge sur une période qu'il n'a jamais vue, et re-teste chaque semaine celles qu'il garde.${AG?.lastAt ? ` Dernière recherche il y a ${ago(AG.lastAt)}.` : ""}</div>

@@ -29,6 +29,7 @@ import { backtestGrid, type GridParams } from "./engine/grid.ts";
 import { AI, FEATURES as AI_FEATURES, loadModel, paperScore, samples as aiSamples, train as aiTrain, type AiModel, type Sample } from "./engine/ai.ts";
 import { addToLab, labBias, labView, loadLab, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState } from "./engine/exitlab.ts";
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
+import { familyFactor, FIG, FIG_STD, merge as mergeFig, studyEvents, summarize as summarizeFig, type FigSummary } from "./engine/figstats.ts";
 import { backtestFundingCarousel, backtestTokenCarousel, CAROUSEL, CAROUSEL_RUN_MS, carouselValid, loadCarouselState, shuffledGrid, stepPaper, stepTrack, TOKEN_CAROUSEL, type CarouselMarket, type CarouselResult, type CarouselState, type FundingCarousel, type TokenCarousel, type TokenSeries } from "./engine/carousel.ts";
 
 const SUPABASE_URL = env("SUPABASE_URL") ?? "";
@@ -485,7 +486,19 @@ async function runResearch() {
     live_regime: liveInsight.regime, live_note: liveInsight.note }, { onConflict: "key" });
   // 2. le chercheur : moitié améliorations des meilleures (y compris celles du mathématicien), moitié idées nouvelles
   let tries = 0;
-  const weights = familyWeights(stats, m.kind, m.interval, FAMILIES[m.kind].filter((f) => f !== "funding" || !!ctx.extra?.funding));
+  // 30/11 STATISTICIEN DES FIGURES (méthode Bulkowski) : une figure standard étudiée par cycle sur ce marché (la plus ancienne,
+  // si plus de 3 jours), puis le temps du chercheur est réparti selon ce qui marche ici (×0,5 à ×2 pour chaque figure)
+  const figAll = await loadFigStats(), figHere = (figAll[m.name] ??= {}); // clé : nom du marché (« Perps ZEC · 15 min »)
+  const stale = Object.keys(FIG_STD).filter((k) => !figHere[k] || Date.now() - figHere[k]!.at > FIG.staleDays * 86_400_000)
+    .sort((a, b) => (figHere[a]?.at ?? 0) - (figHere[b]?.at ?? 0))[0];
+  if (stale && left() > RESEARCH_BUDGET_MS * 0.45) {
+    const F = FIG_STD[stale]!;
+    figHere[stale] = { ...summarizeFig(studyEvents(F.family, candles, F.params, m.kind === "perps", ctx.extra)), at: Date.now() };
+    for (const [k, v] of Object.entries(figAll)) if (Object.values(v).every((x) => Date.now() - x.at > 14 * 86_400_000)) delete figAll[k]; // marchés plus étudiés depuis 14 jours : oubliés
+    await db.from("app_kv").upsert({ key: "figstats", value: figAll, updated_at: new Date().toISOString() }, { onConflict: "key" }).then(() => null, () => null);
+  }
+  const weights0 = familyWeights(stats, m.kind, m.interval, FAMILIES[m.kind].filter((f) => f !== "funding" || !!ctx.extra?.funding));
+  const weights = Object.fromEntries(Object.entries(weights0).map(([f, w]) => [f, (w ?? 0) * familyFactor(figHere, f)])) as typeof weights0;
   // RE-VALIDATION (au lieu d'expirer au bout de 14 jours) : les stratégies retenues de ce marché sont rejouées chaque semaine sur
   // l'historique le plus récent ; celles qui ne tiennent plus sont « périmées », les autres (dont les confirmées en réel) restent.
   // Elle passe avant les idées nouvelles : garder les bonnes stratégies à jour compte plus.
@@ -896,6 +909,23 @@ async function mathBoard() {
   return { insights: insights ?? [], fit, stats: { math: { tested: mT, promising: mP, rate: rate(mP, mT) }, chercheur: { tested: cT, promising: cP, rate: rate(cP, cT) } } };
 }
 
+/** 30/11 : études des figures par marché (nom du marché → figure → bilan + date). */
+type FigStore = Record<string, Record<string, FigSummary & { at: number }>>;
+async function loadFigStats(): Promise<FigStore> {
+  const { data } = await db.from("app_kv").select("value").eq("key", "figstats").limit(1);
+  return ((data?.[0]?.value as FigStore | undefined) ?? {});
+}
+/** Tableau façon Bulkowski : chaque figure sur tous les marchés étudiés (bot 1 / bot 2), et ses meilleurs marchés. */
+async function figBoard() {
+  const all = await loadFigStats(), out: Record<string, unknown>[] = [];
+  for (const [k, F] of Object.entries(FIG_STD)) {
+    const rows = Object.entries(all).map(([mk, v]) => ({ mk, s: v[k] })).filter((x) => x.s && x.s.n > 0) as { mk: string; s: FigSummary & { at: number } }[];
+    const by = (kind: string) => rows.filter((x) => (x.mk.startsWith("Perps") ? "perps" : "spot") === kind).map((x) => x.s);
+    const best = rows.filter((x) => x.s.n >= FIG.minN).sort((a, b) => b.s.targetPct - b.s.stopPct - (a.s.targetPct - a.s.stopPct)).slice(0, 3).map((x) => ({ market: x.mk, n: x.s.n, targetPct: x.s.targetPct, stopPct: x.s.stopPct }));
+    out.push({ key: k, name: F.name, markets: rows.length, all: rows.length ? mergeFig(rows.map((x) => x.s)) : null, spot: by("spot").length ? mergeFig(by("spot")) : null, perps: by("perps").length ? mergeFig(by("perps")) : null, best });
+  }
+  return { figures: out, minN: FIG.minN, staleDays: FIG.staleDays };
+}
 async function agentsBoard() {
   const [{ data: log }, bots, math] = await Promise.all([
     db.from("agent_log").select("*").eq("agent", "swap").order("created_at", { ascending: false }).limit(40),
@@ -910,6 +940,7 @@ async function agentsBoard() {
       rules: CLEANER, log: rows.filter((r) => r.action !== "passage").slice(0, 15), runs: rows.filter((r) => r.action === "passage").slice(0, 5),
     },
     math,
+    figstats: await figBoard().catch(() => null),
     ...(await lot2Board().catch(() => ({}))),
   };
 }
