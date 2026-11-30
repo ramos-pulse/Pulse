@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PUMP, pumpWait } from "../supabase/functions/pulse/engine/agents.ts";
-import { btcWind, windBlocks, WIND, trackPeak, trackTrough, type Candle } from "../supabase/functions/pulse/engine/strategy.ts";
+import { applyTransfer, btcWind, windBlocks, WIND, trackPeak, trackTrough, type Candle } from "../supabase/functions/pulse/engine/strategy.ts";
 import { isStale, STALE } from "../supabase/functions/pulse/engine/candles.ts";
 import { settingChanges } from "../supabase/functions/pulse/engine/settingslog.ts";
 
@@ -73,4 +73,17 @@ test("meilleur et pire prix d'une position : long et short", () => {
   peak = trough = undefined;
   for (const px of [70.7, 71.5, 69.8, 70.4]) { peak = trackPeak("short", peak, 70.7, px); trough = trackTrough("short", trough, 70.7, px); }
   assert.equal(peak, 69.8); assert.equal(trough, 71.5); // short : le meilleur est le plus bas, le pire le plus haut
+});
+
+test("dépôt repéré en retard : seules les valeurs relevées avant lui sont décalées", () => {
+  const at = Date.parse("2026-11-29T23:47:16Z");
+  const mem = { day: "2026-11-30", dayStartValue: 77.7, curve: [{ t: at - 3_600_000, v: 38.6 }, { t: at + 600_000, v: 77.7 }],
+    brain: { riskMult: 0.5, streak: 1, equityHigh: 40.77, trades: [{ asset: "LIT", pnlPct: 2, t: at - 2_000_000 }], benched: {}, preset: {}, disabled: {}, optimized: {} } } as never as Parameters<typeof applyTransfer>[0];
+  applyTransfer(mem, 39.1, at);
+  assert.equal(mem.dayStartValue, 77.7);            // journée commencée APRÈS le dépôt : déjà comprise
+  assert.deepEqual(mem.curve!.map((p) => p.v), [77.7, 77.7]); // point d'avant décalé, point d'après intact
+  assert.equal(Math.round(mem.brain!.equityHigh * 100) / 100, 79.87); // plus haut d'avant le dépôt, décalé
+  const live = { day: "2026-11-30", dayStartValue: 40, curve: [], brain: { riskMult: 1, streak: 0, equityHigh: 41, trades: [], benched: {}, preset: {}, disabled: {}, optimized: {} } } as never as Parameters<typeof applyTransfer>[0];
+  applyTransfer(live, 10, Date.parse("2026-11-30T10:00:00Z")); // repéré tout de suite : comme avant
+  assert.equal(live.dayStartValue, 50); assert.equal(live.brain!.equityHigh, 51);
 });

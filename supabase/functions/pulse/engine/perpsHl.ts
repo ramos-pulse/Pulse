@@ -194,7 +194,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
     const moves = await hlTransfers(creds.account, mem.hlLedgerAt + 1).catch(() => null);
     for (const t of moves ?? []) {
       if (bot.start_value_usd != null) patch.start_value_usd = Math.max(0.01, Number(patch.start_value_usd ?? bot.start_value_usd) + t.usd);
-      applyTransfer(mem, t.usd);
+      applyTransfer(mem, t.usd, t.time);
       admin.addTrade("perps", { action: t.usd > 0 ? "deposit" : "withdraw", asset: "USDC", collateral_usd: Math.abs(t.usd), reason: t.kind,
         detail: { pourquoi: `${t.usd > 0 ? "Dépôt" : "Retrait"} de ${Math.abs(t.usd).toFixed(2)} $ sur Hyperliquid : point de départ, perte du jour et courbe ajustés, ce n'est ni un gain ni une perte.` } });
       message = `${t.usd > 0 ? "Dépôt" : "Retrait"} de ${Math.abs(t.usd).toFixed(2)} $ détecté : compteurs ajustés (ni gain ni perte).`;

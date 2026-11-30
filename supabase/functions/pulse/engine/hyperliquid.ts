@@ -139,10 +139,12 @@ export async function hlAgents(address: string): Promise<{ name: string; address
 
 /** Dépôts et retraits (en USDC, + = arrivé sur le compte) depuis un instant donné. */
 export async function hlTransfers(address: string, startTime: number): Promise<{ time: number; usd: number; kind: string }[]> {
-  const rows = await info<{ time: number; delta: { type: string; usdc?: string; amount?: string; token?: string; destination?: string; user?: string } }[]>({ type: "userNonFundingLedgerUpdates", user: address, startTime });
+  const rows = await info<{ time: number; delta: { type: string; usdc?: string; usdcValue?: string; amount?: string; token?: string; destination?: string; user?: string } }[]>({ type: "userNonFundingLedgerUpdates", user: address, startTime });
   const out: { time: number; usd: number; kind: string }[] = [];
   for (const r of rows ?? []) {
-    const d = r.delta, usd = Number(d.usdc ?? (d.token === "USDC" ? d.amount : NaN));
+    // 30/11 : un envoi d'un AUTRE jeton (ex. du SOL « USOL » depuis ton autre compte) a sa valeur dans « usdcValue » :
+    // avant, il était ignoré et le dépôt passait pour un gain (+39 $ le 30/11 à 0 h 47).
+    const d = r.delta, usd = Number(d.usdc ?? (d.token === "USDC" ? d.amount : d.usdcValue ?? NaN));
     if (!Number.isFinite(usd) || usd === 0) continue;
     // mouvement entre les soldes d'un MÊME compte (Spot → Perps, d'une plateforme à l'autre) : la valeur totale ne change pas
     if (d.user && d.destination && d.user.toLowerCase() === d.destination.toLowerCase()) continue;

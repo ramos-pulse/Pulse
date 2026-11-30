@@ -633,11 +633,15 @@ export function detectTransfer(mem: Memory, usdc: number, sol: number, solPrice:
   return Math.abs(d) >= Math.max(TRANSFER.minUsd, valueUsd * TRANSFER.minPct) ? d : 0;
 }
 /** Applique un transfert : la perte du jour et la courbe repartent du nouveau solde (le point de départ est ajusté par l'appelant). */
-export function applyTransfer(mem: Memory, d: number) {
-  if (mem.dayStartValue) mem.dayStartValue = Math.max(0.01, mem.dayStartValue + d);
-  for (const pt of mem.curve ?? []) pt.v = Math.round((pt.v + d) * 100) / 100;
+export function applyTransfer(mem: Memory, d: number, at = Date.now()) {
+  // 30/11 : un mouvement peut être repéré EN RETARD (ex. dépôt en SOL mal lu avant le correctif). Seules les valeurs relevées
+  // AVANT lui sont décalées : la valeur de début de journée si la journée a commencé avant, les points de courbe antérieurs,
+  // et le « plus haut » du cerveau s'il n'a pas été remis à jour (trade clôturé) depuis le mouvement.
+  if (mem.dayStartValue && !(mem.day && dayKey(at) < mem.day)) mem.dayStartValue = Math.max(0.01, mem.dayStartValue + d);
+  for (const pt of mem.curve ?? []) if (pt.t < at) pt.v = Math.round((pt.v + d) * 100) / 100;
   // 28/11 : le « plus haut » du cerveau se décale aussi, sinon un dépôt passe pour un nouveau record (risque augmenté à tort)
-  if (mem.brain && mem.brain.equityHigh > 0) mem.brain.equityHigh = Math.max(0.01, mem.brain.equityHigh + d);
+  const touchedAfter = (mem.brain?.trades ?? []).some((x) => x.t > at);
+  if (mem.brain && mem.brain.equityHigh > 0 && !touchedAfter) mem.brain.equityHigh = Math.max(0.01, mem.brain.equityHigh + d);
 }
 
 /** Ajoute un point à la courbe du capital (au plus un par heure, 30 jours gardés). */
