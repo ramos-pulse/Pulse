@@ -693,6 +693,8 @@ const symbolOfRow = (r: ResearchRow) => r.symbol ?? r.market.replace(/^(Spot|Per
 const confidenceOf = (r: ResearchRow) => (r.live?.confirmed ? "confirmée" as const : "nouvelle" as const);
 const spotFamily = (f: ResearchRow["family"]): SpotPlan["family"] => (f === "rsi" ? "rsi" : isSetup(f) && !PERPS_ONLY.includes(f) ? f as SpotPlan["family"] : "tendance");
 /** Bot 1 : stratégies surveillées (plus que de positions possibles : plus d'occasions, même risque). */
+/** 30/11 (soir, Ramos) : le bot 1 est dédié au SCALPING : il ne prend que des stratégies en bougies de 15 min (aucune en 1 h), quitte à attendre. */
+const SPOT_SCALPING = true;
 const SPOT_PLANS = { max: 10, maxGecko: 3 }; // 28/11 : 10 surveillées (6 auparavant), 3 au plus sur la sélection
 /** 30/11 : risque d'une stratégie = forme en réel × qualité du système (SQN de Van Tharp, ×0,75 à ×1,25), entre FORM.min et FORM.max. */
 const riskForm = (r: ResearchRow) => vHalf(r) ? 0.5 /* 30/11 « V encadré » : risque ÷2 jusqu'à 10 trades réels */ : Math.round(Math.min(FORM.max, Math.max(FORM.min, formOf(r.live) * sqnRisk(strategySqn(r).sqn))) * 100) / 100;
@@ -731,13 +733,13 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   if (A.soft) { // extra souple : si un bot n'a rien, il prend quand même la meilleure stratégie positive sur la période jamais vue
     for (const kind of ["spot", "perps"] as const) {
       if (!AK[kind].soft || good.some((r) => r.kind === kind)) continue;
-      const fallback = rows.filter((r) => r.kind === kind && r.family !== "grille" && r.verdict !== "déçue en réel" && r.verdict !== "périmée" && !r.live?.failed && paperPassed(r) /* 30/11 : le rodage vaut aussi en extra souple */ && (r.test.returnPct ?? 0) > 0 && (r.test.trades ?? 0) >= 2 && (kind === "spot" || (r.train.profitFactor ?? 0) >= EXTRA_SOFT.minTrainPF)).slice(0, 3);
+      const fallback = rows.filter((r) => r.kind === kind && (kind !== "spot" || !SPOT_SCALPING || r.interval === "15m") && r.family !== "grille" && r.verdict !== "déçue en réel" && r.verdict !== "périmée" && !r.live?.failed && paperPassed(r) /* 30/11 : le rodage vaut aussi en extra souple */ && (r.test.returnPct ?? 0) > 0 && (r.test.trades ?? 0) >= 2 && (kind === "spot" || (r.train.profitFactor ?? 0) >= EXTRA_SOFT.minTrainPF)).slice(0, 3);
       good = [...good, ...fallback];
     }
   }
   const changes: string[] = [];
   if (spotCfg.autopilot) {
-    const spotRows = good.filter((r) => r.kind === "spot");
+    const spotRows = good.filter((r) => r.kind === "spot" && (!SPOT_SCALPING || r.interval === "15m")); // 30/11 soir : bot 1 dédié au scalping (15 min seulement)
     // garde les plans actuels encore qualifiés (évite de changer d'avis toutes les 5 minutes), complète avec les meilleurs, 3 tokens max
     const keep = fresh ? [] : spotRows.filter( /* 28/11 : toute la liste qualifiée (avant : les 10 premières, trop peu pour 10 plans) */(r) => spotCfg.plans.some((p) => p.source === `chercheur #${r.id} · ${r.market}`) && !outclassed(r, spotRows)).map(toSpotPlan);
     const plans = [...keep];
