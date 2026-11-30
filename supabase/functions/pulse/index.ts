@@ -31,7 +31,7 @@ import { addToLab, labBias, labView, loadLab, RULES as EXIT_RULES, EXIT_LAB, typ
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
 import { NEWS, newsBlock, newsText, nextEvents, parseCalendar, type EcoEvent } from "./engine/calendar.ts";
 import { researchFee, summarizeTca, type TcaFill, type TcaSummary } from "./engine/tca.ts";
-import { diversify, equityFilter, EQ, mergeEq, SQN, sqnOfList, sqnRisk, strategySqn, traderView, TRADER, type EqFilter } from "./engine/trader.ts";
+import { diversify, equityFilter, EQ, mergeEq, randomFilter, SQN, sqnOfList, sqnRisk, strategySqn, traderView, TRADER, weakIsolated, type EqFilter } from "./engine/trader.ts";
 import { familyFactor, FIG, FIG_STD, merge as mergeFig, studyEvents, summarize as summarizeFig, type FigSummary } from "./engine/figstats.ts";
 import { backtestFundingCarousel, backtestTokenCarousel, CAROUSEL, CAROUSEL_RUN_MS, carouselValid, loadCarouselState, shuffledGrid, stepPaper, stepTrack, TOKEN_CAROUSEL, type CarouselMarket, type CarouselResult, type CarouselState, type FundingCarousel, type TokenCarousel, type TokenSeries } from "./engine/carousel.ts";
 
@@ -391,6 +391,15 @@ async function learnFromBots(): Promise<string[]> {
   const tca = summarizeTca(fills); TCA_NOW = tca;
   await db.from("app_kv").upsert({ key: "tca", value: { at: new Date().toISOString(), ...tca, researchFeePct: Math.round(researchFee(HL_RESEARCH_FEE, undefined, tca) * 1e6) / 1e4, assumedPct: HL_RESEARCH_FEE * 100 }, updated_at: new Date().toISOString() }, { onConflict: "key" }).then(() => null, () => null);
   // 30/11 : filtre de la courbe de capital, sur papier seulement (comparaison « avec / sans » sur les vrais trades)
+  { // 30/11 (soir) : filtre « marché hasard » sur papier (tendance / volume / compression sautées en hasard ?)
+    const closes = ((data ?? []) as (TradeRow & { detail?: Record<string, unknown> | null })[]).filter((t) => typeof t.pnl_usd === "number" && /chercheur #\d+/.test(t.source ?? ""));
+    const ids = [...new Set(closes.map((t) => +/chercheur #(\d+)/.exec(t.source!)![1]!))];
+    const fam = new Map<number, string>();
+    if (ids.length) { const { data: fr } = await db.from("research").select("id,family").in("id", ids.slice(0, 500)); for (const x of (fr ?? []) as { id: number; family: string }[]) fam.set(x.id, x.family); }
+    const list = closes.map((t) => ({ regime: (t.detail?.regime as string | undefined) ?? null, family: fam.get(+/chercheur #(\d+)/.exec(t.source!)![1]!) ?? null, pnl: t.pnl_usd as number }));
+    const day = Date.now() - 86_400_000, list24 = closes.map((t, i) => [t, list[i]!] as const).filter(([t]) => Date.parse(t.created_at) > day).map(([, x]) => x);
+    await db.from("app_kv").upsert({ key: "regime_filter", value: { at: new Date().toISOString(), families: ["tendance", "volume", "compression"], all: randomFilter(list), last24h: randomFilter(list24) }, updated_at: new Date().toISOString() }, { onConflict: "key" }).then(() => null, () => null);
+  }
   await db.from("app_kv").upsert({ key: "equity_filter", value: { at: new Date().toISOString(), window: EQ.window, all: mergeEq(eqs), strategies: eqs.filter((x) => x.trades > EQ.window).length }, updated_at: new Date().toISOString() }, { onConflict: "key" }).then(() => null, () => null);
   return news;
 }
@@ -718,7 +727,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
     return { ...(strict ? { strict: 1 as const } : {}), ...(q != null && q >= PLAN_RISK.minSqn && q <= SQN.suspect && !losing ? { floor: PLAN_RISK.floor } : {}) };
   };
   const tv = (r: ResearchRow) => { let v = views.get(r.id); if (!v) { v = traderView(r, rows, familyFactor(figAll[r.market], r.family)); views.set(r.id, v); } return v; };
-  let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r)).sort(pilotRank(A0, await liveRegimes(), (r) => tv(r).total));
+  let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r) && !weakIsolated(r, rows) /* 30/11 soir : faible ET isolée → écartée */).sort(pilotRank(A0, await liveRegimes(), (r) => tv(r).total));
   if (A.soft) { // extra souple : si un bot n'a rien, il prend quand même la meilleure stratégie positive sur la période jamais vue
     for (const kind of ["spot", "perps"] as const) {
       if (!AK[kind].soft || good.some((r) => r.kind === kind)) continue;

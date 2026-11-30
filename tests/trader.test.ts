@@ -34,7 +34,7 @@ test("agent trader : diversification — au plus 40 % d'une famille, un par marc
   assert.deepEqual(out2.map((p) => p.asset), ["K", "L", "M", "N", "O", "P", "Q"], "plans gardés conservés, doublon ignoré, autre famille d'abord");
 });
 
-import { equityFilter, mergeEq, sqnLabel, sqnOf, sqnOfList, sqnRank, sqnRisk, strategySqn } from "../supabase/functions/pulse/engine/trader.ts";
+import { equityFilter, mergeEq, randomFilter, sqnLabel, sqnOf, sqnOfList, sqnRank, sqnRisk, strategySqn, weakIsolated } from "../supabase/functions/pulse/engine/trader.ts";
 
 test("qualité (SQN de Van Tharp) : calcul, source réel/test, échelle, classement et taille", () => {
   assert.equal(sqnOf(1, 2, 4), null, "moins de 5 trades : inconnue");
@@ -44,7 +44,7 @@ test("qualité (SQN de Van Tharp) : calcul, source réel/test, échelle, classem
   assert.deepEqual(strategySqn({ test: { meanPct: 0.5, sdPct: 1, trades: 16 }, live: { trades: 12, sqn: 3.1 } }), { sqn: 3.1, from: "réel" });
   assert.deepEqual(strategySqn({ test: { meanPct: 0.5, sdPct: 1, trades: 16 }, live: { trades: 4, sqn: 3.1 } }), { sqn: 2, from: "test" }, "moins de 10 trades réels : le test");
   assert.equal(sqnRank(null), 1); assert.equal(sqnRank(-1), 0.6); assert.equal(sqnRank(1.6), 1); assert.equal(sqnRank(3), 1.2); assert.equal(sqnRank(6), 1.3); assert.equal(sqnRank(9), 0.9, "trop beau : suspect");
-  assert.equal(sqnRisk(null), 1); assert.equal(sqnRisk(0), 0.75); assert.equal(sqnRisk(1.6), 1); assert.equal(sqnRisk(4), 1.25); assert.equal(sqnRisk(6.5), 1.25); assert.equal(sqnRisk(8), 0.9);
+  assert.equal(sqnRisk(null), 1); assert.equal(sqnRisk(0), 0.5); assert.equal(sqnRisk(1.4), 0.5, "SQN < 1,5 : demi-mise"); assert.ok(sqnRisk(1.5) > 0.9); assert.equal(sqnRisk(1.6), 1); assert.equal(sqnRisk(4), 1.25); assert.equal(sqnRisk(6.5), 1.25); assert.equal(sqnRisk(8), 0.9);
   assert.equal(sqnLabel(2.5), "bonne"); assert.equal(sqnLabel(8), "trop belle (suspecte)");
   const v = traderView(row(1, { test: { trades: 16, returnPct: 8, meanPct: 0.5, sdPct: 1, maxDrawdownPct: 0 } }), []);
   assert.equal(v.sqn, 2); assert.match(v.why, /qualité bonne \(SQN 2\.0, test\)/);
@@ -78,4 +78,19 @@ test("risque mis là où la stratégie est bonne : extra souple ciblé, plancher
   const q = loadPerpsConfig({ plans: [{ ...P, strict: 0, floor: -1 }] }).plans[0]!;
   assert.equal(q.strict, undefined); assert.equal(q.floor, undefined);
   assert.ok(loadConfig({}) != null);
+});
+
+test("30/11 soir : stratégie faible ET isolée écartée, faible avec voisines gardée", () => {
+  const mk = (id: number, market: string, sd: number) => ({ id, market, kind: "perps" as const, family: "tendance", verdict: "prometteuse", test: { trades: 20, meanPct: 1, sdPct: sd } });
+  const weak = mk(1, "Perps AAA", 4); // SQN = √20 × 1 / 4 ≈ 1,1
+  const good = mk(2, "Perps BBB", 1.5); // SQN ≈ 3
+  assert.equal(weakIsolated(weak, [weak, good]), true);
+  assert.equal(weakIsolated(good, [weak, good]), false);
+  const twin = mk(3, "Perps AAA", 4);
+  assert.equal(weakIsolated(weak, [weak, twin]), false, "une variante voisine tient : gardée (à demi-mise)");
+});
+test("30/11 soir : filtre « marché hasard » sur papier", () => {
+  const r = randomFilter([{ regime: "hasard", family: "tendance", pnl: -0.5 }, { regime: "hasard", family: "funding", pnl: 0.2 }, { regime: "tendance", family: "tendance", pnl: 1 }, { regime: null, family: "volume", pnl: -0.3 }, { regime: "hasard", family: "squeeze", pnl: 0.4 }]);
+  assert.equal(r.concerned, 2); assert.equal(r.concernedWins, 1); assert.equal(r.concernedLosses, 1);
+  assert.equal(r.pnlConcerned, -0.1); assert.equal(r.pnlAll, 0.8); assert.equal(r.pnlFiltered, 0.9); assert.equal(r.noRegime, 1);
 });

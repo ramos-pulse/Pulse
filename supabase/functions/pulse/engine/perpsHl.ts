@@ -26,6 +26,9 @@ const FLOOR_USD = 5;
 // ---------------------------------------------------------------------------------------------------
 // Règles de taille propres à Hyperliquid (testées dans tests/perpsHl.test.ts)
 // ---------------------------------------------------------------------------------------------------
+/** 30/11 (soir) : en réel, tout trade funding EN GAIN à la fin de sa durée est laissé courir (stop au moins à l'entrée, puis suiveur),
+ *  même si sa stratégie n'a pas le réglage « run ». */
+export const FUNDING_RUN_LIVE = true;
 /** Levier sans risque de liquidation avant le stop : marge de maintien Hyperliquid = moitié de la marge initiale au levier max. */
 export function hlSafeLeverage(dist: number, maxLeverage: number): number {
   const maintenance = 1 / (2 * Math.max(1, maxLeverage));
@@ -288,7 +291,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
               p.holdSince = now; p.stop = ext.stop + (price - ext.price); if (ext.target != null) p.target = ext.target + (price - ext.price); // 28/11 : stop et objectif décalés pareil (bougies d'une autre source que le prix Hyperliquid)
               message = `${p.key} : durée maximale atteinte mais le signal est toujours valable : position prolongée (pas de frais de sortie et de re-entrée).`;
               rangeOut = null;
-            } else if (rangeOut === "funding_temps" && (p.posParams as FundingParams | undefined)?.run && (p.side === "long" ? price > entry : price < entry)) {
+            } else if (rangeOut === "funding_temps" && (FUNDING_RUN_LIVE || (p.posParams as FundingParams | undefined)?.run) && (p.side === "long" ? price > entry : price < entry)) {
               // 29/11 : en gain à la fin de la durée : on laisse courir avec un stop suiveur (au moins à l'entrée) au lieu de fermer
               p.runner = true; p.runnerSince = now; p.best = price;
               p.stop = runnerStop(p.side, p.stop ?? entry, price, atr(c, 14).at(-1)!, (p.posParams as FundingParams).stopAtr, entry);

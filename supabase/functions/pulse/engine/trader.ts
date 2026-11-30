@@ -110,11 +110,39 @@ export function sqnRank(s: number | null): number {
   if (s <= 0) return 0.6;
   return s < 1.6 ? lerp(s, 0, 1.6, 0.6, 1) : s < 3 ? lerp(s, 1.6, 3, 1, 1.2) : lerp(s, 3, 5, 1.2, 1.3);
 }
+/**
+ * 30/11 (soir) — STRATÉGIES FAIBLES : SQN sous WEAK.halfSqn → demi-mise ; SQN faible (< WEAK.isolatedSqn) ET réglage isolé
+ * (aucune variante voisine qui tienne) → écartée par l'agent trader : c'est le profil d'un pic dû au hasard.
+ * Le SQN réel (dès 10 trades) remplace celui du test : une stratégie qui se révèle bonne en réel retrouve sa mise.
+ */
+export const WEAK = { halfSqn: 1.5, halfRisk: 0.5, isolatedSqn: 1.6 };
+export function weakIsolated(r: TraderRow, all: TraderRow[]): boolean {
+  const q = strategySqn(r).sqn;
+  return q != null && q < WEAK.isolatedSqn && neighbors(r, all) === 0;
+}
+/**
+ * 30/11 (soir) — FILTRE « MARCHÉ HASARD », SUR PAPIER : qu'aurait donné le fait de ne pas prendre les entrées des familles
+ * tendance / volume / compression quand le marché était classé « hasard » à l'ouverture ? Rien ne change en réel.
+ */
+export const RANDOM_FILTER = { families: ["tendance", "volume", "squeeze"] };
+export interface RandomFilter { trades: number; noRegime: number; concerned: number; concernedWins: number; concernedLosses: number; pnlAll: number; pnlConcerned: number; pnlFiltered: number }
+export function randomFilter(list: { regime?: string | null; family?: string | null; pnl: number }[]): RandomFilter {
+  const out: RandomFilter = { trades: list.length, noRegime: 0, concerned: 0, concernedWins: 0, concernedLosses: 0, pnlAll: 0, pnlConcerned: 0, pnlFiltered: 0 };
+  for (const t of list) {
+    out.pnlAll += t.pnl;
+    if (!t.regime) out.noRegime++;
+    const hit = t.regime === "hasard" && RANDOM_FILTER.families.includes(t.family ?? "tendance");
+    if (hit) { out.concerned++; out.pnlConcerned += t.pnl; if (t.pnl > 0) out.concernedWins++; else out.concernedLosses++; } else out.pnlFiltered += t.pnl;
+  }
+  const r2 = (x: number) => Math.round(x * 100) / 100;
+  out.pnlAll = r2(out.pnlAll); out.pnlConcerned = r2(out.pnlConcerned); out.pnlFiltered = r2(out.pnlFiltered);
+  return out;
+}
 /** Taille du risque selon la qualité (Tharp : meilleur système = plus de place pour la taille) : ×0,75 à ×1,25. */
 export function sqnRisk(s: number | null): number {
   if (s == null) return 1;
   if (s > SQN.suspect) return 0.9;
-  if (s <= 0) return 0.75;
+  if (s < WEAK.halfSqn) return WEAK.halfRisk; // 30/11 (Ramos : « tu gères ») : qualité trop faible → demi-mise
   return s < 1.6 ? lerp(s, 0, 1.6, 0.75, 1) : lerp(s, 1.6, 4, 1, 1.25);
 }
 export const sqnLabel = (s: number | null) => s == null ? "qualité inconnue" : s > SQN.suspect ? "trop belle (suspecte)" : s >= 5 ? "superbe" : s >= 3 ? "excellente" : s >= 2 ? "bonne" : s >= 1.6 ? "moyenne" : "faible";
