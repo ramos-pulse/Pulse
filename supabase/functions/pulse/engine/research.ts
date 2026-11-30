@@ -44,11 +44,14 @@ export const SPACE = {
   rebond: { drop: [2, 2.5, 3, 4, 5], target: [0.3, 0.5, 0.7, 1], stopAtr: [1, 1.5, 2, 3], hold: [2, 4, 8, 12],
     dropShort: [0, 3, 4, 5, 6], wick: [0, 1], volMult: [0, 2, 3], tmode: ["bougie", "vwap"], smode: ["atr", "meche"], knife: [0, 2, 3],
     fund: [0, 0, 0.00001, 0.00002, 0.00004] }, // 29/11 : rebond + funding (perps seulement ; 0 = sans, 2 fois sur 5)
+  // 30/11 : retournement en V (entrée sur reprise confirmée, jamais au creux)
+  retournement: { look: [6, 8, 12, 16, 24], drop: [3, 4, 5, 6, 8], reclaim: [0.382, 0.5, 0.618], tgt: [0.8, 1], hold: [6, 12, 24, 48], volMult: [0, 0, 1.5, 2, 3],
+    fund: [0, 0, 0, 0.00001, 0.00002] },
 } as const;
 /** Familles proposées selon le bot : le spot n'achète que (pas de range ni de funding). */
 export const FAMILIES: Record<BotKind, Family[]> = {
-  spot: ["tendance", "rsi", "orb", "vwap", "squeeze", "volume", "rebond"],
-  perps: ["tendance", "range", "orb", "vwap", "squeeze", "volume", "funding", "rebond", "grille"],
+  spot: ["tendance", "rsi", "orb", "vwap", "squeeze", "volume", "rebond", "retournement"],
+  perps: ["tendance", "range", "orb", "vwap", "squeeze", "volume", "funding", "rebond", "retournement", "grille"],
 };
 /** Part des stratégies testées avec le filtre « heures actives » (pas d'entrée la nuit ni le week-end). */
 export const HOURS_SHARE = 0; // 28/11 : Ramos veut des bots qui tradent 24 h/24, 7 j/7 — plus de variante « heures actives seulement »
@@ -89,6 +92,7 @@ export function tempo(c: { interval?: string | null; family: Family; params: unk
   else if (c.family === "squeeze") t += Number(p.pct) >= 0.2 ? 1 : 0;
   else if (c.family === "funding") t -= 1;
   else if (c.family === "rebond") t += Number(p.drop) <= 2.5 ? 1 : 0;                                  // rare
+  else if (c.family === "retournement") t += Number(p.look) <= 8 ? 1 : Number(p.look) >= 24 ? -1 : 0;
   else if (c.family === "tendance") t += (b <= 12 ? 1 : b >= 48 ? -1 : 0) + (p.entry === "repli" ? 1 : 0);
   else t += r <= 7 ? 1 : r >= 21 ? -1 : 0;
   return Math.max(0, Math.min(3, t));
@@ -205,9 +209,9 @@ function forKind(c: Candidate, withFunding = c.kind === "perps"): Candidate {
     if (!Number(q.tight)) { delete q.tight; delete q.tr; delete q.tm; }
     c = { ...c, params: q as unknown as Candidate["params"] };
   }
-  if (c.family !== "rebond") return c;
+  if (c.family !== "rebond" && c.family !== "retournement") return c;
   const p = { ...(c.params as unknown as Record<string, unknown>) };
-  if (c.kind === "spot") { p.dropShort = 0; p.fund = 0; }
+  if (c.kind === "spot") { if (c.family === "rebond") p.dropShort = 0; p.fund = 0; }
   if (!withFunding) p.fund = 0;
   return { ...c, params: p as unknown as Candidate["params"] };
 }
@@ -287,7 +291,7 @@ export function simulate(c: Candidate, candles: Candle[], m: Market, ctx: EvalCo
   // 28/11 : bot 1 — entrée refusée si le mouvement visé fait moins de 4 fois l'aller-retour ; pause 5 min (au lieu de 15) pour le rebond
   if (isSetup(c.family)) return backtestSetup(c.family, candles, c.params as SetupParams, { ...o, extra: ctx.extra,
     ...(m.kind === "spot" ? { minEdge: EDGE.mult * 2 * m.feePct, ...(c.family === "rebond" ? { cooldownMs: REBOND_COOLDOWN_MS } : {}) }
-      : c.family === "rebond" ? { minEdge: EDGE.mult * 2 * m.feePct } : {}) }); // bot 2 : filtre de frais pour le rebond seulement (frais bien plus bas)
+      : c.family === "rebond" || c.family === "retournement" ? { minEdge: EDGE.mult * 2 * m.feePct } : {}) }); // bot 2 : filtre de frais pour le rebond seulement (frais bien plus bas)
   return backtest(candles, { ...o, params: c.params as Params });
 }
 /** Exigences de validation (28/11) : 8 trades sur la période jamais vue pour « prometteuse », et 2 tiers gagnés sur 3. */

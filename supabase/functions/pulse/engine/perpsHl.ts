@@ -16,7 +16,7 @@ import {
   hlAccount, hlAsset, hlCancel, hlCredentials, hlFills, hlMarketOrder, hlMids, hlOpenOrders, hlPlaceStop, hlSetLeverage, hlTransfers, HL_RULES,
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
-import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, expectedMove, runnerStop, RUNNER, type FundingParams } from "./setups.ts";
+import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, expectedMove, needsFunding, runnerStop, RUNNER, type FundingParams } from "./setups.ts";
 import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects } from "./strategy.ts";
 
 type Admin = Store;
@@ -280,7 +280,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
           p.stopCandle = closed;
           // durée maximale atteinte mais signal toujours valable dans le même sens : on prolonge (28/11)
           if (rangeOut?.endsWith("_temps")) {
-            const extra = fam === "funding" || (fam === "rebond" && (p.posParams as { fund?: number } | undefined)?.fund) ? { funding: await fundingHistory(p.key, c[0]!.t - 86_400_000).catch(() => []) } : undefined;
+            const extra = needsFunding(fam, p.posParams) ? { funding: await fundingHistory(p.key, c[0]!.t - 86_400_000).catch(() => []) } : undefined;
             const ext = extendOnTime(rangeOut, fam!, c, p.side, sideMult(cfg.bias, "short") > 0, p.posParams as SetupParams, extra);
             if (ext) {
               p.holdSince = now; p.stop = ext.stop + (price - ext.price); if (ext.target != null) p.target = ext.target + (price - ext.price); // 28/11 : stop et objectif décalés pareil (bougies d'une autre source que le prix Hyperliquid)
@@ -396,7 +396,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       if (benched) { mem.lastCandleBy[plan.asset] = closed; notes.push(`${plan.asset} sur le banc après une série difficile`); continue; }
       const c = await getCandles(M.candles, iv, 400, now);
       mem.lastCandleBy[plan.asset] = closed;
-      const extra: Extra = setup === "funding" || (setup === "rebond" && (plan.params as { fund?: number }).fund) ? { funding: await fundingHistory(plan.asset, now - 2 * 86_400_000, now).catch(() => []) } : {};
+      const extra: Extra = needsFunding(setup, plan.params) ? { funding: await fundingHistory(plan.asset, now - 2 * 86_400_000, now).catch(() => []) } : {};
       const sig = setup ? setupSignal(setup, c, sideMult(cfg.bias, "short") > 0, plan.params as SetupParams, extra) : trendSignal(c, sideMult(cfg.bias, "short") > 0, params);
       const mult = sig.side ? sideMult(cfg.bias, sig.side) : 0;
       if (!sig.side || mult === 0) { notes.push(sig.side ? `${plan.asset} : ${sig.side} désactivé par ta barre longs/shorts` : `${plan.asset} : ${sig.reason}`); continue; }
@@ -411,7 +411,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       if (!(price > 0)) { notes.push(`${plan.asset} : prix indisponible`); continue; }
       // 28/11 : rebond — l'objectif doit valoir 4 fois l'aller-retour Hyperliquid (même règle que le chercheur)
       const fee = M.feePct ?? HL_RESEARCH_FEE; // même coût que le chercheur pour ce marché
-      if (setup === "rebond" && expectedMove(sig) < EDGE.mult * 2 * fee) { notes.push(`${plan.asset} : rebond ignoré, objectif à ${(expectedMove(sig) * 100).toFixed(2)} % < ${(EDGE.mult * 2 * fee * 100).toFixed(2)} % (4 × les frais)`); continue; }
+      if ((setup === "rebond" || setup === "retournement") && expectedMove(sig) < EDGE.mult * 2 * fee) { notes.push(`${plan.asset} : ${setup === "rebond" ? "rebond" : "retournement"} ignoré, objectif à ${(expectedMove(sig) * 100).toFixed(2)} % < ${(EDGE.mult * 2 * fee * 100).toFixed(2)} % (4 × les frais)`); continue; }
       const iaP = adviseSignal(admin.iaModel, c, sig.side, (extra as { funding?: { t: number; r: number }[] }).funding); // 29/11 : avis de l'IA, sur papier
       const asset = await hlAsset(plan.asset);
       const dist = Math.abs(sig.price - sig.stop);
@@ -525,7 +525,7 @@ function label(reason?: string) {
   return reason === "stop_hl" ? "stop posé chez Hyperliquid" : reason === "fermee_ailleurs" ? "fermée hors du bot (ou liquidée)" : reason === "objectif" ? "objectif atteint"
     : reason === "trailing_stop" ? "stop suiveur, gain protégé" : reason === "stop_loss" ? "stop loss" : reason === "time_stop" ? "position sans élan"
     : reason === "orb_temps" ? "ORB : objectif non atteint à temps" : reason === "vwap_atteint" ? "retour au prix moyen du jour (VWAP) atteint" : reason === "vwap_temps" ? "VWAP : fin de journée sans retour"
-    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "objectif_faiseur" ? "objectif atteint (ordre faiseur chez Hyperliquid)" : reason === "rebond_temps" ? "rebond : délai écoulé" : reason === "funding_suiveur_temps" ? "funding laissé courir : durée maximale" : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason ?? "sortie";
+    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "objectif_faiseur" ? "objectif atteint (ordre faiseur chez Hyperliquid)" : reason === "rebond_temps" ? "rebond : délai écoulé" : reason === "retournement_temps" ? "retournement en V : délai écoulé" : reason === "funding_suiveur_temps" ? "funding laissé courir : durée maximale" : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason ?? "sortie";
 }
 function errStreak(admin: Admin, mem: Memory, who: string, msg: string) {
   mem.errStreak = (mem.errStreak ?? 0) + 1;

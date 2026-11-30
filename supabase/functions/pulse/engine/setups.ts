@@ -12,8 +12,8 @@
 //  - « suiveuses » (squeeze, volume) : gérées comme la tendance (stop suiveur chandelier, prise partielle, sortie si ça stagne).
 import { activeHour, atr, beStop, exitParams, barMsOf, bollinger, ema, HALF, PARTIAL, perpsChange, rangeExit, rangeSignal, RISK, sanitizeRange, STRATEGY, summarize, tfOf, trailStop, volScale, type BacktestResult, type Candle, type Params, type RangeParams, type Side, type Signal, type SimOpts, lossPause, stopProtects } from "./strategy.ts";
 
-export type SetupFamily = "range" | "orb" | "vwap" | "squeeze" | "volume" | "funding" | "rebond";
-export const SETUP_FAMILIES: readonly SetupFamily[] = ["range", "orb", "vwap", "squeeze", "volume", "funding", "rebond"];
+export type SetupFamily = "range" | "orb" | "vwap" | "squeeze" | "volume" | "funding" | "rebond" | "retournement";
+export const SETUP_FAMILIES: readonly SetupFamily[] = ["range", "orb", "vwap", "squeeze", "volume", "funding", "rebond", "retournement"];
 export const isSetup = (f: unknown): f is SetupFamily => SETUP_FAMILIES.includes(f as SetupFamily);
 /** Familles gérées avec un stop suiveur (comme la tendance). */
 export const TRAILING: readonly SetupFamily[] = ["squeeze", "volume"];
@@ -43,7 +43,21 @@ export interface RebondParams {
   knife?: number;          // anti-couteau : pas de rebond contre une tendance de fond plus forte que ce nombre d'ATR
   fund?: number;           // perps : funding moyen 8 h (par heure) ≥ fund côté de la foule piégée (longs avant une chute, shorts avant une envolée)
 }
-export type SetupParams = RangeParams | OrbParams | VwapParams | SqueezeParams | VolumeParams | FundingParams | RebondParams;
+/**
+ * RETOURNEMENT EN V (30/11) : chute (ou envolée) rapide d'au moins `drop` ATR sur les `look` dernières bougies, puis reprise
+ * CONFIRMÉE : une clôture repasse pour la première fois au-dessus de `reclaim` (38,2 % à 61,8 %) du mouvement — on n'achète
+ * jamais le creux lui-même (Bulkowski : V confirmé à 38,2 % de reprise ; « reclaim » des traders de perps).
+ * Stop juste sous le creux (0,25 ATR), objectif `tgt` × le chemin jusqu'au sommet d'avant la chute, `hold` bougies maximum.
+ * Pas de pause au fond : le creux date de moins de la moitié de la fenêtre.
+ */
+export interface RetournementParams {
+  look: number; drop: number; reclaim: number; tgt: number; hold: number; hours?: "actives";
+  volMult?: number;        // pic de volume au creux : ≥ volMult × la moyenne des 20 bougies d'avant la chute (purge, liquidations)
+  fund?: number;           // perps : funding ≥ fund du côté de la foule piégée au moment du creux (longs avant une chute)
+}
+export type SetupParams = RangeParams | OrbParams | VwapParams | SqueezeParams | VolumeParams | FundingParams | RebondParams | RetournementParams;
+/** 30/11 : la stratégie a besoin de l'historique du funding (perps). */
+export const needsFunding = (family: string | null | undefined, P: unknown) => family === "funding" || ((family === "rebond" || family === "retournement") && Number((P as { fund?: number } | null)?.fund) > 0);
 
 /** Données externes : taux de financement horaires (Hyperliquid, indicateur du positionnement de la foule). */
 export interface Extra { funding?: { t: number; r: number }[] }
@@ -120,6 +134,13 @@ export function sanitizeSetup(family: SetupFamily, raw: unknown): SetupParams | 
       const ds = Number(x.dropShort) > 0 ? num(x.dropShort, 1.5, 10) : null, vm = x.volMult == null ? null : num(x.volMult, 0, 10), kn = x.knife == null ? null : num(x.knife, 0, 10);
       return { drop: d, target: t, stopAtr: s, hold: Math.round(h), ...hrs(x), ...(ds ? { dropShort: ds } : {}), ...(Number(x.wick) === 1 ? { wick: 1 as const } : {}),
         ...(vm && vm >= 1 ? { volMult: vm } : {}), ...(x.tmode === "vwap" ? { tmode: "vwap" as const } : {}), ...(x.smode === "meche" ? { smode: "meche" as const } : {}), ...(kn && kn > 0 ? { knife: kn } : {}),
+        ...(Number(x.fund) > 0 ? { fund: num(x.fund, 0.000005, 0.001)! } : {}) };
+    }
+    case "retournement": {
+      const l = num(x.look, 4, 48), d = num(x.drop, 2, 12), r = num(x.reclaim, 0.25, 0.8), t = num(x.tgt, 0.5, 1.2), h = num(x.hold, 2, 72);
+      if (!(l && d && r && t && h) || t <= r) return null;
+      const vm = x.volMult == null ? null : num(x.volMult, 0, 10);
+      return { look: Math.round(l), drop: d, reclaim: r, tgt: t, hold: Math.round(h), ...hrs(x), ...(vm && vm >= 1 ? { volMult: vm } : {}),
         ...(Number(x.fund) > 0 ? { fund: num(x.fund, 0.000005, 0.001)! } : {}) };
     }
   }
@@ -284,13 +305,50 @@ function rebondSignal(c: Candle[], allowShort: boolean, P: RebondParams, extra?:
     price: last.c, atr: a0, stop, target, candleTime: last.t, score: size / need };
 }
 
+function retournementSignal(c: Candle[], allowShort: boolean, P: RetournementParams, extra?: Extra): SetupSignal {
+  const n = c.length, last = c[n - 1]!, prev = c[n - 2]!, start = n - 1 - P.look;
+  if (start < STRATEGY.atrPeriod + 2) return noSig(c, "retournement : historique insuffisant");
+  const a0 = atr(c.slice(0, start), STRATEGY.atrPeriod).at(-1)!; // volatilité habituelle, mesurée AVANT le mouvement
+  if (!(a0 > 0)) return noSig(c, "retournement : volatilité habituelle inconnue");
+  let best = "";
+  for (const long of allowShort ? [true, false] : [true]) {
+    // extrême du V (creux pour un long, sommet pour un short) parmi les bougies de la fenêtre, la bougie qui confirme exclue
+    let iX = start; for (let i = start; i < n - 1; i++) if (long ? c[i]!.l < c[iX]!.l : c[i]!.h > c[iX]!.h) iX = i;
+    if (iX === start) continue; // pas de mouvement avant l'extrême
+    let iH = start; for (let i = start; i < iX; i++) if (long ? c[i]!.h > c[iH]!.h : c[i]!.l < c[iH]!.l) iH = i;
+    const X = long ? c[iX]!.l : c[iX]!.h, H = long ? c[iH]!.h : c[iH]!.l, leg = Math.abs(H - X), size = leg / a0;
+    if (size < P.drop) { best ||= `retournement : pas de ${long ? "chute" : "envolée"} rapide (${size.toFixed(1)} ATR, seuil ${P.drop})`; continue; }
+    if (n - 1 - iX > Math.max(2, Math.floor(P.look / 2))) { best = `retournement : ${long ? "creux" : "sommet"} trop ancien, pause au fond (pas un V)`; continue; }
+    const level = long ? X + P.reclaim * leg : X - P.reclaim * leg;
+    const over = (v: number) => (long ? v >= level : v <= level);
+    if (!over(last.c)) { best = `retournement : ${long ? "creux" : "sommet"} de ${size.toFixed(1)} ATR, reprise pas encore confirmée (${Math.round(P.reclaim * 100)} % du mouvement)`; continue; }
+    let first = !over(prev.c); for (let i = iX; i < n - 1 && first; i++) if (over(c[i]!.c)) first = false;
+    if (!first) { best = "retournement : reprise déjà confirmée plus tôt (on n'entre qu'au premier passage)"; continue; }
+    if (P.volMult) {
+      const base = c.slice(Math.max(0, start - 20), start), avg = base.reduce((t, x) => t + (x.v ?? 0), 0) / Math.max(1, base.length);
+      const pk = Math.max(...c.slice(Math.max(start, iX - 1), Math.min(n, iX + 2)).map((x) => x.v ?? 0));
+      if (!(avg > 0) || pk < P.volMult * avg) { best = `retournement : pas de pic de volume au ${long ? "creux" : "sommet"} (×${avg > 0 ? (pk / avg).toFixed(1) : "?"}, seuil ×${P.volMult})`; continue; }
+    }
+    if (P.fund) {
+      const f = fundingAt(extra?.funding, c[iX]!.t);
+      if (f == null) { best = "retournement : funding indisponible"; continue; }
+      if (long ? f < P.fund : f > -P.fund) { best = `retournement : funding ${(f * 24 * 365 * 100).toFixed(0)} %/an, pas de foule ${long ? "acheteuse" : "vendeuse"} piégée`; continue; }
+    }
+    const stop = long ? X - 0.25 * a0 : X + 0.25 * a0, target = long ? X + P.tgt * leg : X - P.tgt * leg;
+    if (long ? !(stop < last.c && target > last.c) : !(stop > last.c && target < last.c)) { best = "retournement : stop ou objectif incohérent"; continue; }
+    return { side: long ? "long" : "short", reason: `retournement en V : ${long ? "chute" : "envolée"} de ${size.toFixed(1)} ATR puis reprise de ${Math.round(P.reclaim * 100)} % confirmée, objectif ${long ? "vers le sommet d'avant la chute" : "vers le creux d'avant l'envolée"}`,
+      price: last.c, atr: a0, stop, target, candleTime: last.t, score: size / P.drop };
+  }
+  return noSig(c, best || "retournement : rien");
+}
+
 /** Signal d'une famille, avec les filtres communs (volatilité extrême, heures creuses). */
 export function setupSignal(family: SetupFamily, c: Candle[], allowShort: boolean, P: SetupParams, extra?: Extra): SetupSignal {
   const last = c.at(-1);
   if (!last || c.length < STRATEGY.emaSlow + 5) return noSig(c, `historique insuffisant (${c.length} bougies)`);
   if (family === "range") return rangeSignal(c, allowShort, P as RangeParams);
   const a = atr(c, STRATEGY.atrPeriod).at(-1)!, T = tfOf(c);
-  if (a / last.c > T.maxAtrPct && family !== "rebond") return noSig(c, `marché trop agité (ATR ${((a / last.c) * 100).toFixed(2)} %)`);
+  if (a / last.c > T.maxAtrPct && family !== "rebond" && family !== "retournement") return noSig(c, `marché trop agité (ATR ${((a / last.c) * 100).toFixed(2)} %)`);
   if (a / last.c < T.minAtrPct / 4) return noSig(c, `marché quasi immobile (ATR ${((a / last.c) * 100).toFixed(2)} %)`);
   if ((P as { hours?: string }).hours === "actives" && !activeHour(closeTime(c))) return noSig(c, "heures creuses (nuit ou week-end) : pas d'entrée");
   switch (family) {
@@ -300,6 +358,7 @@ export function setupSignal(family: SetupFamily, c: Candle[], allowShort: boolea
     case "volume": return volumeSignal(c, allowShort, P as VolumeParams);
     case "funding": return fundingSignal(c, allowShort, P as FundingParams, extra);
     case "rebond": return rebondSignal(c, allowShort, P as RebondParams, extra);
+    case "retournement": return retournementSignal(c, allowShort, P as RetournementParams, extra);
   }
 }
 
@@ -320,6 +379,7 @@ export function setupExit(family: SetupFamily, c: Candle[], side: Side, P: Setup
     }
     case "funding": return heldBars >= (P as FundingParams).hold ? "funding_temps" : null;
     case "rebond": return heldBars >= (P as RebondParams).hold ? "rebond_temps" : null;
+    case "retournement": return heldBars >= (P as RetournementParams).hold ? "retournement_temps" : null;
     default: return null; // familles suiveuses : gérées comme la tendance
   }
 }
@@ -437,11 +497,14 @@ export function describeSetup(family: SetupFamily, P: SetupParams, kind: "spot" 
     case "rebond": { const p = P as RebondParams;
       const extra = [p.dropShort ? `envolées ≥ ${p.dropShort} ATR` : "", p.wick ? "mèche de capitulation" : "", p.volMult ? `volume ≥ ×${p.volMult}` : "", p.knife ? `pas contre une tendance > ${p.knife} ATR` : "", p.fund ? `funding ≥ ${(p.fund * 24 * 365 * 100).toFixed(0)} %/an côté foule piégée` : ""].filter(Boolean).join(", ");
       return `rebond après excès : bougie ≥ ${p.drop} fois la bougie habituelle (ATR)${extra ? ` (${extra})` : ""}, objectif ${p.tmode === "vwap" ? "prix moyen du jour" : `${Math.round(p.target * 100)} % de retour`}, stop ${p.smode === "meche" ? "sous la mèche" : `${p.stopAtr} ATR`}, ${p.hold} bougies maximum${both}${h}`; }
+    case "retournement": { const p = P as RetournementParams;
+      const extra = [p.volMult ? `pic de volume ≥ ×${p.volMult}` : "", p.fund ? `funding ≥ ${(p.fund * 24 * 365 * 100).toFixed(0)} %/an côté foule piégée` : ""].filter(Boolean).join(", ");
+      return `retournement en V : mouvement ≥ ${p.drop} ATR en ${p.look} bougies${extra ? ` (${extra})` : ""}, entrée quand ${Math.round(p.reclaim * 100)} % sont repris, stop au-delà de l'extrême, objectif ${Math.round(p.tgt * 100)} % du chemin vers le point de départ, ${p.hold} bougies maximum${both}${h}`; }
     case "funding": { const p = P as FundingParams; return `funding extrême ≥ ${(p.level * 24 * 365 * 100).toFixed(0)} %/an : pari contre la foule si le prix confirme, stop ${p.stopAtr} ATR, objectif 2 × le risque, ${p.hold} bougies maximum`; }
   }
 }
 
-export const FAMILY_NAMES: Record<string, string> = { tendance: "tendance", rsi: "RSI", range: "range", orb: "ORB", vwap: "VWAP", squeeze: "compression", volume: "volume", funding: "funding", rebond: "rebond" };
+export const FAMILY_NAMES: Record<string, string> = { tendance: "tendance", rsi: "RSI", range: "range", orb: "ORB", vwap: "VWAP", squeeze: "compression", volume: "volume", funding: "funding", rebond: "rebond", retournement: "retournement en V" };
 
 /** 29/11 : réglages de sortie en clair (descriptions des stratégies). */
 export function exitText(p: { half?: number; hr?: number; hf?: number; tight?: number; tr?: number; tm?: number }): string {

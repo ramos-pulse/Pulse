@@ -23,7 +23,7 @@ import { getPrices, getQuote } from "./engine/jupiter.ts";
 import { dexPrices } from "./engine/dex.ts";
 import { mergePartials, type TradeRow } from "./engine/trades.ts";
 import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engine/bandit.ts";
-import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams } from "./engine/setups.ts";
+import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams, needsFunding } from "./engine/setups.ts";
 import { fundingHistory } from "./engine/funding.ts";
 import { backtestGrid, type GridParams } from "./engine/grid.ts";
 import { AI, FEATURES as AI_FEATURES, loadModel, paperScore, samples as aiSamples, train as aiTrain, type AiModel, type Sample } from "./engine/ai.ts";
@@ -545,7 +545,7 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
  * TEST SUR PAPIER (28/11) : une stratégie « rebond » (nouvelle famille, scalping lent du bot 1) ne pilote le bot qu'après
  * avoir été revérifiée au moins 3 jours après sa découverte, sur un historique qui contient ces jours nouveaux, et tenu.
  */
-const PAPER = { families: ["rebond"], days: 3 };
+const PAPER = { families: ["rebond", "retournement"], days: 3 }; // 30/11 : retournement en V, nouvelle famille → toujours en rodage
 /**
  * 30/11 RODAGE : piège n° 1 du trading algorithmique, le « bon » backtest dû au hasard (des milliers de réglages essayés par
  * jour ; bot 2 : 6 gagnants sur 19 trades, souvent des stratégies « nouvelles »). Un réglage douteux — moins de ROD.minTrades
@@ -594,7 +594,7 @@ const REGIME_FIT = { match: 1.4, mismatch: 0.6 };
 function regimeFit(r: ResearchRow, regimes: Map<string, string>) {
   const reg = regimes.get(`${r.product}|${r.kind}|${r.interval}`);
   if (!reg || reg === "hasard") return 1;
-  const meanRev = r.family === "range" || r.family === "rsi" || r.family === "vwap" || r.family === "rebond";
+  const meanRev = r.family === "range" || r.family === "rsi" || r.family === "vwap" || r.family === "rebond" || r.family === "retournement";
   if (r.family === "orb" || r.family === "squeeze" || r.family === "volume" || r.family === "funding") return reg === "tendance" ? 1.2 : 1; // cassures : utiles partout
   return (reg === "tendance") === !meanRev ? REGIME_FIT.match : REGIME_FIT.mismatch;
 }
@@ -1593,7 +1593,7 @@ async function researchSim(id: number) {
     ?? researchMarkets().find((x) => x.kind === r.kind && x.interval === iv && x.symbol === (r.symbol ?? r.market.replace(/^(Spot|Perps) /, "").split(" ")[0]));
   if (!m) throw new Error("marché introuvable");
   const candles = await getCandles(m.product, iv, HISTORY[iv]);
-  const ctx: { extra?: Extra } = r.family === "funding" || (r.family === "rebond" && (r.params as { fund?: number }).fund) ? { extra: { funding: await fundingHistory(m.symbol, candles[0]!.t - 86_400_000).catch(() => []) } } : {};
+  const ctx: { extra?: Extra } = needsFunding(r.family, r.params) ? { extra: { funding: await fundingHistory(m.symbol, candles[0]!.t - 86_400_000).catch(() => []) } } : {};
   const res = simulate({ market: r.market, product: r.product, symbol: m.symbol, kind: r.kind, interval: iv, family: r.family, params: r.params }, candles, m, ctx);
   let eq = 1; const curve = res.log.map((t) => ({ t: t.t, v: Math.round((eq *= 1 + t.pnlPct / 100) * 10000) / 10000 }));
   const step = Math.max(1, Math.floor(candles.length / 300));
