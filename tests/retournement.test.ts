@@ -41,6 +41,9 @@ test("retournement : chute trop petite, pause au fond, volume ordinaire → rien
   for (let i = 0; i < 10; i++) c.push({ t: T0 + c.length * H, o: p, h: p * 1.001, l: p * 0.999, c: p, v: 1000 });
   for (let i = 0; i < 8; i++) { const o = p; p = o * 1.012; c.push({ t: T0 + c.length * H, o, h: p * 1.001, l: o * 0.999, c: p, v: 1000 }); }
   for (let k = 255; k <= c.length; k++) assert.equal(setupSignal("retournement", c.slice(0, k), false, P).side, null, `pause au fond (${k})`);
+  // « V étendu » (pause: 1) : la même pause est acceptée, une seule entrée
+  const ext = Array.from({ length: c.length - 254 }, (_, i) => setupSignal("retournement", c.slice(0, 255 + i), false, { ...P, pause: 1 }).side).filter(Boolean);
+  assert.deepEqual(ext, ["long"], "V étendu : pause acceptée");
   // volume : le V standard a un pic ×4 au creux ; exigé ×5 → rien, ×3 → signal
   const v = vSeries();
   const any = (q: RetournementParams) => Array.from({ length: v.length - 244 }, (_, i) => setupSignal("retournement", v.slice(0, 245 + i), false, q).side).some(Boolean);
@@ -55,6 +58,8 @@ test("retournement : chute trop petite, pause au fond, volume ordinaire → rien
 test("retournement : nettoyage, sortie, description, funding, exploration par le chercheur", () => {
   assert.equal(sanitizeSetup("retournement", { look: 12, drop: 4, reclaim: 0.6, tgt: 0.5, hold: 12 }), null, "objectif sous le niveau d'entrée : refusé");
   assert.deepEqual(sanitizeSetup("retournement", { look: 12.4, drop: 4, reclaim: 0.382, tgt: 1, hold: 12, volMult: 0, fund: 0 }), { look: 12, drop: 4, reclaim: 0.382, tgt: 1, hold: 12 });
+  assert.equal((sanitizeSetup("retournement", { ...P, pause: 1 }) as RetournementParams).pause, 1);
+  assert.match(describeSetup("retournement", { ...P, pause: 1 }, "spot"), /V étendu/);
   assert.equal(setupExit("retournement", vSeries(), "long", P, 12, 0), "retournement_temps");
   assert.equal(setupExit("retournement", vSeries(), "long", P, 11, 0), null);
   assert.match(describeSetup("retournement", P, "perps"), /retournement en V : mouvement ≥ 4 ATR en 12 bougies.*38 % sont repris/);

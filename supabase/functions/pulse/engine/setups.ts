@@ -54,6 +54,7 @@ export interface RetournementParams {
   look: number; drop: number; reclaim: number; tgt: number; hold: number; hours?: "actives";
   volMult?: number;        // pic de volume au creux : ≥ volMult × la moyenne des 20 bougies d'avant la chute (purge, liquidations)
   fund?: number;           // perps : funding ≥ fund du côté de la foule piégée au moment du creux (longs avant une chute)
+  pause?: 1;               // « V étendu » (Bulkowski : bien plus fiable, 9e sur 39 contre 30e) : pause au fond acceptée, fenêtre doublée
 }
 export type SetupParams = RangeParams | OrbParams | VwapParams | SqueezeParams | VolumeParams | FundingParams | RebondParams | RetournementParams;
 /** 30/11 : la stratégie a besoin de l'historique du funding (perps). */
@@ -141,7 +142,7 @@ export function sanitizeSetup(family: SetupFamily, raw: unknown): SetupParams | 
       if (!(l && d && r && t && h) || t <= r) return null;
       const vm = x.volMult == null ? null : num(x.volMult, 0, 10);
       return { look: Math.round(l), drop: d, reclaim: r, tgt: t, hold: Math.round(h), ...hrs(x), ...(vm && vm >= 1 ? { volMult: vm } : {}),
-        ...(Number(x.fund) > 0 ? { fund: num(x.fund, 0.000005, 0.001)! } : {}) };
+        ...(Number(x.fund) > 0 ? { fund: num(x.fund, 0.000005, 0.001)! } : {}), ...(Number(x.pause) === 1 ? { pause: 1 as const } : {}) };
     }
   }
 }
@@ -306,7 +307,7 @@ function rebondSignal(c: Candle[], allowShort: boolean, P: RebondParams, extra?:
 }
 
 function retournementSignal(c: Candle[], allowShort: boolean, P: RetournementParams, extra?: Extra): SetupSignal {
-  const n = c.length, last = c[n - 1]!, prev = c[n - 2]!, start = n - 1 - P.look;
+  const n = c.length, last = c[n - 1]!, prev = c[n - 2]!, start = n - 1 - (P.pause ? 2 * P.look : P.look);
   if (start < STRATEGY.atrPeriod + 2) return noSig(c, "retournement : historique insuffisant");
   const a0 = atr(c.slice(0, start), STRATEGY.atrPeriod).at(-1)!; // volatilité habituelle, mesurée AVANT le mouvement
   if (!(a0 > 0)) return noSig(c, "retournement : volatilité habituelle inconnue");
@@ -315,10 +316,12 @@ function retournementSignal(c: Candle[], allowShort: boolean, P: RetournementPar
     // extrême du V (creux pour un long, sommet pour un short) parmi les bougies de la fenêtre, la bougie qui confirme exclue
     let iX = start; for (let i = start; i < n - 1; i++) if (long ? c[i]!.l < c[iX]!.l : c[i]!.h > c[iX]!.h) iX = i;
     if (iX === start) continue; // pas de mouvement avant l'extrême
-    let iH = start; for (let i = start; i < iX; i++) if (long ? c[i]!.h > c[iH]!.h : c[i]!.l < c[iH]!.l) iH = i;
+    const h0 = Math.max(start, iX - P.look); // la chute elle-même reste rapide : au plus `look` bougies
+    if (iX === h0) continue;
+    let iH = h0; for (let i = h0; i < iX; i++) if (long ? c[i]!.h > c[iH]!.h : c[i]!.l < c[iH]!.l) iH = i;
     const X = long ? c[iX]!.l : c[iX]!.h, H = long ? c[iH]!.h : c[iH]!.l, leg = Math.abs(H - X), size = leg / a0;
     if (size < P.drop) { best ||= `retournement : pas de ${long ? "chute" : "envolée"} rapide (${size.toFixed(1)} ATR, seuil ${P.drop})`; continue; }
-    if (n - 1 - iX > Math.max(2, Math.floor(P.look / 2))) { best = `retournement : ${long ? "creux" : "sommet"} trop ancien, pause au fond (pas un V)`; continue; }
+    if (!P.pause && n - 1 - iX > Math.max(2, Math.floor(P.look / 2))) { best = `retournement : ${long ? "creux" : "sommet"} trop ancien, pause au fond (pas un V)`; continue; }
     const level = long ? X + P.reclaim * leg : X - P.reclaim * leg;
     const over = (v: number) => (long ? v >= level : v <= level);
     if (!over(last.c)) { best = `retournement : ${long ? "creux" : "sommet"} de ${size.toFixed(1)} ATR, reprise pas encore confirmée (${Math.round(P.reclaim * 100)} % du mouvement)`; continue; }
@@ -498,7 +501,7 @@ export function describeSetup(family: SetupFamily, P: SetupParams, kind: "spot" 
       const extra = [p.dropShort ? `envolées ≥ ${p.dropShort} ATR` : "", p.wick ? "mèche de capitulation" : "", p.volMult ? `volume ≥ ×${p.volMult}` : "", p.knife ? `pas contre une tendance > ${p.knife} ATR` : "", p.fund ? `funding ≥ ${(p.fund * 24 * 365 * 100).toFixed(0)} %/an côté foule piégée` : ""].filter(Boolean).join(", ");
       return `rebond après excès : bougie ≥ ${p.drop} fois la bougie habituelle (ATR)${extra ? ` (${extra})` : ""}, objectif ${p.tmode === "vwap" ? "prix moyen du jour" : `${Math.round(p.target * 100)} % de retour`}, stop ${p.smode === "meche" ? "sous la mèche" : `${p.stopAtr} ATR`}, ${p.hold} bougies maximum${both}${h}`; }
     case "retournement": { const p = P as RetournementParams;
-      const extra = [p.volMult ? `pic de volume ≥ ×${p.volMult}` : "", p.fund ? `funding ≥ ${(p.fund * 24 * 365 * 100).toFixed(0)} %/an côté foule piégée` : ""].filter(Boolean).join(", ");
+      const extra = [p.pause ? "pause au fond acceptée (V étendu)" : "", p.volMult ? `pic de volume ≥ ×${p.volMult}` : "", p.fund ? `funding ≥ ${(p.fund * 24 * 365 * 100).toFixed(0)} %/an côté foule piégée` : ""].filter(Boolean).join(", ");
       return `retournement en V : mouvement ≥ ${p.drop} ATR en ${p.look} bougies${extra ? ` (${extra})` : ""}, entrée quand ${Math.round(p.reclaim * 100)} % sont repris, stop au-delà de l'extrême, objectif ${Math.round(p.tgt * 100)} % du chemin vers le point de départ, ${p.hold} bougies maximum${both}${h}`; }
     case "funding": { const p = P as FundingParams; return `funding extrême ≥ ${(p.level * 24 * 365 * 100).toFixed(0)} %/an : pari contre la foule si le prix confirme, stop ${p.stopAtr} ATR, objectif 2 × le risque, ${p.hold} bougies maximum`; }
   }

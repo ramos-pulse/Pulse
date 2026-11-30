@@ -46,7 +46,7 @@ export const SPACE = {
     fund: [0, 0, 0.00001, 0.00002, 0.00004] }, // 29/11 : rebond + funding (perps seulement ; 0 = sans, 2 fois sur 5)
   // 30/11 : retournement en V (entrée sur reprise confirmée, jamais au creux)
   retournement: { look: [6, 8, 12, 16, 24], drop: [3, 4, 5, 6, 8], reclaim: [0.382, 0.5, 0.618], tgt: [0.8, 1], hold: [6, 12, 24, 48], volMult: [0, 0, 1.5, 2, 3],
-    fund: [0, 0, 0, 0.00001, 0.00002] },
+    fund: [0, 0, 0, 0.00001, 0.00002], pause: [0, 1] }, // pause = « V étendu » (pause au fond acceptée)
 } as const;
 /** Familles proposées selon le bot : le spot n'achète que (pas de range ni de funding). */
 export const FAMILIES: Record<BotKind, Family[]> = {
