@@ -247,7 +247,7 @@ export function normCdf(x: number): number {
  * Avec M essais indépendants, la meilleure stratégie au hasard dépasse t avec la probabilité 1 − Φ(t)^M.
  * Les stratégies d'un même marché se ressemblent beaucoup : on compte ~1 essai indépendant pour 20 testés.
  */
-export const LUCK = { correlated: 20, reject: 0.5, rejectAggressive: 0.8 };
+export const LUCK = { correlated: 20, reject: 0.5, rejectAggressive: 0.5 }; // 30/11 : agressif 0,8 → 0,5 (trop de stratégies « probablement de la chance »)
 export function luckProbability(s: { trades: number; meanPct?: number; sdPct?: number }, tested: number): number | null {
   if (s.meanPct == null || s.sdPct == null || s.trades < 2) return null;
   if (s.meanPct <= 0) return 1;

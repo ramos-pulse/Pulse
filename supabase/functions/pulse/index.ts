@@ -523,9 +523,10 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
     .neq("verdict", "rejetée").or(`validated_at.is.null,validated_at.lt.${before}`).order("score", { ascending: false }).limit(40);
   const paperBefore = new Date(Date.now() - PAPER.days * 86_400_000).toISOString(); // une stratégie au papier est revérifiée dès 3 jours
   const { data: paper } = await db.from("research").select("*").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval)
-    .in("family", PAPER.families).in("verdict", ["prometteuse", "à surveiller"]).is("validated_at", null).lt("created_at", paperBefore).order("score", { ascending: false }).limit(REVALIDATE.perCycle);
-  const rows = [...((paper ?? []) as ResearchRow[]), ...((data ?? []) as ResearchRow[]).filter((r) => !((paper ?? []) as ResearchRow[]).some((x) => x.id === r.id))].filter((r) => r.verdict === "prometteuse" || r.verdict === "à surveiller")
-    .filter((r) => (r.validated_at ?? r.created_at) < (PAPER.families.includes(r.family) && !r.validated_at ? paperBefore : before)).slice(0, REVALIDATE.perCycle);
+    .in("verdict", ["prometteuse", "à surveiller"]).is("validated_at", null).lt("created_at", paperBefore).order("score", { ascending: false }).limit(40);
+  const onPaper = ((paper ?? []) as ResearchRow[]).filter(doubtful).slice(0, REVALIDATE.perCycle); // 30/11 : tout réglage douteux en rodage, pas seulement « rebond »
+  const rows = [...onPaper, ...((data ?? []) as ResearchRow[]).filter((r) => !onPaper.some((x) => x.id === r.id))].filter((r) => r.verdict === "prometteuse" || r.verdict === "à surveiller")
+    .filter((r) => (r.validated_at ?? r.created_at) < (doubtful(r) && !r.validated_at ? paperBefore : before)).slice(0, REVALIDATE.perCycle);
   const out: string[] = [];
   for (const r of rows) {
     if (!more()) break;
@@ -545,7 +546,15 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
  * avoir été revérifiée au moins 3 jours après sa découverte, sur un historique qui contient ces jours nouveaux, et tenu.
  */
 const PAPER = { families: ["rebond"], days: 3 };
-const paperPassed = (r: ResearchRow) => !PAPER.families.includes(r.family) || (!!r.validated_at && Date.parse(r.validated_at) - Date.parse(r.created_at) >= PAPER.days * 86_400_000);
+/**
+ * 30/11 RODAGE : piège n° 1 du trading algorithmique, le « bon » backtest dû au hasard (des milliers de réglages essayés par
+ * jour ; bot 2 : 6 gagnants sur 19 trades, souvent des stratégies « nouvelles »). Un réglage douteux — moins de ROD.minTrades
+ * trades sur la période jamais vue, ou plus de ROD.maxLuck de probabilité d'être de la chance — ne pilote un bot qu'après avoir
+ * été revérifié au moins PAPER.days jours après sa découverte, sur des données plus récentes, et avoir tenu. Déjà confirmé en réel : dispensé.
+ */
+export const ROD = { minTrades: 8, maxLuck: 0.3 };
+const doubtful = (r: ResearchRow) => !r.live?.confirmed && (PAPER.families.includes(r.family) || (r.test.trades ?? 0) < ROD.minTrades || (r.test.luck ?? 0) > ROD.maxLuck);
+const paperPassed = (r: ResearchRow) => !doubtful(r) || (!!r.validated_at && Date.parse(r.validated_at) - Date.parse(r.created_at) >= PAPER.days * 86_400_000);
 
 // ------------------------------------------------------------------ pilote automatique
 /** Critères stricts : seule une stratégie solide sur la période jamais vue peut piloter un bot. */
@@ -560,7 +569,7 @@ function qualifies(r: ResearchRow, a: AgentSettings = { aggressive: false, nerve
   // « fraîche » = créée ou re-validée sur des données récentes depuis moins de 10 jours (re-validation chaque semaine)
   const young = Date.now() - Date.parse(r.validated_at ?? r.created_at) < QUALIFY.maxAgeDays * 86_400_000;
   if (!young || r.verdict === "déçue en réel" || r.verdict === "périmée" || r.live?.failed) return false;
-  if (!paperPassed(r)) return false; // 28/11 : rebond — d'abord revérifié sur des données nouvelles avant l'argent réel
+  if (!paperPassed(r)) return false; // 28/11 rebond, 30/11 tout réglage douteux : d'abord revérifié sur des données nouvelles avant l'argent réel
   if ((r.params as { hours?: string } | null)?.hours === "actives") return false;
   if (r.family === "orb" && (r.params as { session?: string } | null)?.session !== "utc") return false; // ORB Europe / Wall Street : muette le week-end // 24 h/24 demandé : pas de stratégie qui s'arrête la nuit et le week-end
   const luck = r.test.luck;
@@ -631,7 +640,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   if (A.soft) { // extra souple : si un bot n'a rien, il prend quand même la meilleure stratégie positive sur la période jamais vue
     for (const kind of ["spot", "perps"] as const) {
       if (!AK[kind].soft || good.some((r) => r.kind === kind)) continue;
-      const fallback = rows.filter((r) => r.kind === kind && r.family !== "grille" && r.verdict !== "déçue en réel" && r.verdict !== "périmée" && !r.live?.failed && (r.test.returnPct ?? 0) > 0 && (r.test.trades ?? 0) >= 2 && (kind === "spot" || (r.train.profitFactor ?? 0) >= EXTRA_SOFT.minTrainPF)).slice(0, 3);
+      const fallback = rows.filter((r) => r.kind === kind && r.family !== "grille" && r.verdict !== "déçue en réel" && r.verdict !== "périmée" && !r.live?.failed && paperPassed(r) /* 30/11 : le rodage vaut aussi en extra souple */ && (r.test.returnPct ?? 0) > 0 && (r.test.trades ?? 0) >= 2 && (kind === "spot" || (r.train.profitFactor ?? 0) >= EXTRA_SOFT.minTrainPF)).slice(0, 3);
       good = [...good, ...fallback];
     }
   }
