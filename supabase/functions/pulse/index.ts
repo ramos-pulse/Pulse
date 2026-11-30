@@ -29,6 +29,8 @@ import { backtestGrid, type GridParams } from "./engine/grid.ts";
 import { AI, FEATURES as AI_FEATURES, loadModel, paperScore, samples as aiSamples, train as aiTrain, type AiModel, type Sample } from "./engine/ai.ts";
 import { addToLab, labBias, labView, loadLab, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState } from "./engine/exitlab.ts";
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
+import { NEWS, newsBlock, newsText, nextEvents, parseCalendar, type EcoEvent } from "./engine/calendar.ts";
+import { researchFee, summarizeTca, type TcaFill, type TcaSummary } from "./engine/tca.ts";
 import { diversify, equityFilter, EQ, mergeEq, sqnOfList, sqnRisk, strategySqn, traderView, TRADER, type EqFilter } from "./engine/trader.ts";
 import { familyFactor, FIG, FIG_STD, merge as mergeFig, studyEvents, summarize as summarizeFig, type FigSummary } from "./engine/figstats.ts";
 import { backtestFundingCarousel, backtestTokenCarousel, CAROUSEL, CAROUSEL_RUN_MS, carouselValid, loadCarouselState, shuffledGrid, stepPaper, stepTrack, TOKEN_CAROUSEL, type CarouselMarket, type CarouselResult, type CarouselState, type FundingCarousel, type TokenCarousel, type TokenSeries } from "./engine/carousel.ts";
@@ -116,6 +118,22 @@ async function freshWatch(store: DbStore, out: string): Promise<string> {
   }
   return out;
 }
+/** 30/11 DESK CALENDRIER ÉCONOMIQUE : flux relu toutes les 6 h (gardé dans app_kv), en mémoire 10 min entre deux passages. */
+let CAL: { at: number; events: EcoEvent[]; ok: boolean } | null = null;
+async function calendarState(): Promise<{ at: number; events: EcoEvent[]; ok: boolean }> {
+  if (CAL && Date.now() - CAL.at < 10 * 60_000) return CAL;
+  const { data } = await db.from("app_kv").select("value").eq("key", "calendar").limit(1);
+  const kept = data?.[0]?.value as { fetchedAt?: number; events?: EcoEvent[]; ok?: boolean } | undefined;
+  if (kept?.fetchedAt && Date.now() - kept.fetchedAt < (kept.ok === false ? NEWS.refreshMs / 6 : NEWS.refreshMs)) return (CAL = { at: Date.now(), events: kept.events ?? [], ok: kept.ok !== false });
+  let events = kept?.events ?? [], ok = false;
+  try {
+    const r = await fetch(NEWS.url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(8000) });
+    if (r.ok) { const parsed = parseCalendar(await r.json()); if (parsed.length) { events = parsed; ok = true; } }
+  } catch { /* flux indisponible : on garde l'ancien, rien n'est bloqué en plus */ }
+  await db.from("app_kv").upsert({ key: "calendar", value: { fetchedAt: Date.now(), events, ok }, updated_at: new Date().toISOString() }, { onConflict: "key" }).then(() => null, () => null);
+  return (CAL = { at: Date.now(), events, ok });
+}
+const calendar = async () => (await calendarState()).events;
 /** 30/11 : dernière erreur notée au journal par bot (une ligne toutes les 30 min au plus pour la même erreur). */
 const ERR_LOGGED: Partial<Record<BotKind, { msg: string; at: number }>> = {};
 async function tickBot(kind: BotKind): Promise<string> {
@@ -127,6 +145,7 @@ async function tickBot(kind: BotKind): Promise<string> {
   store.closeDone = (key) => { done.push(key); };
   if (kind === "perps" && onHl()) store.extraPlans = await carouselPlans(store).catch(() => []);
   store.iaModel = await iaModel().catch(() => null); // 29/11 : avis de l'IA sur papier
+  { const ev = newsBlock(await calendar().catch(() => []), Date.now()); store.news = ev ? newsText(ev, Date.now()) : null; } // 30/11 : desk calendrier économique
   try {
     if (store.closeRequests.size) await updateCloseRequests(() => {}).catch(() => null); // purge des demandes périmées
     let out = kind === "spot" ? await runTick(store) : await perpsTick(store);
@@ -365,6 +384,12 @@ async function learnFromBots(): Promise<string[]> {
     await db.from("research").update(patch).eq("id", id);
   }
   if (news.length) await notify(`Chercheur : ${news.join(" ; ")}`);
+  // 30/11 ANALYSTE DES COÛTS : chaque entrée du bot 2 comparée au prix du marché au moment de la décision
+  type OpenRow = TradeRow & { action?: string; side?: string; price?: number | null; detail?: Record<string, unknown> | null };
+  const fills: TcaFill[] = ((data ?? []) as OpenRow[]).filter((t) => t.bot === "perps" && t.action === "open" && t.price && Number((t.detail as Record<string, unknown> | null)?.arrivee) > 0)
+    .map((t) => { const d = t.detail!; return { t: Date.parse(t.created_at), asset: String(t.asset ?? t.symbol ?? ""), side: t.side === "short" ? "short" as const : "long" as const, arrival: Number(d.arrivee), fill: Number(t.price), makerPct: Number(d.entree_faiseur_pct) || 0 }; });
+  const tca = summarizeTca(fills); TCA_NOW = tca;
+  await db.from("app_kv").upsert({ key: "tca", value: { at: new Date().toISOString(), ...tca, researchFeePct: Math.round(researchFee(HL_RESEARCH_FEE, undefined, tca) * 1e6) / 1e4, assumedPct: HL_RESEARCH_FEE * 100 }, updated_at: new Date().toISOString() }, { onConflict: "key" }).then(() => null, () => null);
   // 30/11 : filtre de la courbe de capital, sur papier seulement (comparaison « avec / sans » sur les vrais trades)
   await db.from("app_kv").upsert({ key: "equity_filter", value: { at: new Date().toISOString(), window: EQ.window, all: mergeEq(eqs), strategies: eqs.filter((x) => x.trades > EQ.window).length }, updated_at: new Date().toISOString() }, { onConflict: "key" }).then(() => null, () => null);
   return news;
@@ -381,8 +406,10 @@ const RESEARCH_MARKETS: Market[] = INTERVALS.flatMap((interval) => [
 ]);
 /** Marchés perps étudiés : ceux de la plateforme active (Jupiter : SOL, ETH, BTC ; Hyperliquid : les plus échangés du jour). */
 const PERPS_COSTS = { jupiter: { feePct: 0.0012, hourlyCost: 0.00008 }, hyperliquid: { feePct: HL_RESEARCH_FEE, hourlyCost: 0.00002 } }; // HL : 0,045 % + glissement ; funding moyen
+/** 30/11 : dernier bilan de l'analyste des coûts (le chercheur compte le coût MESURÉ dès 20 entrées). */
+let TCA_NOW: TcaSummary | null = null;
 const perpsResearchMarkets = (): Market[] => INTERVALS.flatMap((interval) => perpsMarkets().map((a) => ({ name: `Perps ${a.asset}${interval === "15m" ? " · 15 min" : ""}`, product: a.candles, symbol: a.asset,
-  kind: "perps" as const, interval, ...PERPS_COSTS[onHl() ? "hyperliquid" : "jupiter"], ...(onHl() && a.feePct ? { feePct: a.feePct } : {}), cap: PERPS_RULES.maxLeverage })));
+  kind: "perps" as const, interval, ...PERPS_COSTS[onHl() ? "hyperliquid" : "jupiter"], ...(onHl() ? { feePct: researchFee(HL_RESEARCH_FEE, a.feePct, TCA_NOW) } : {}), cap: PERPS_RULES.maxLeverage })));
 /** Historique utilisé : 90 jours en 1 h, 60 jours en 15 min (2/3 pour régler, 1/3 jamais vu pour valider : 20 jours en 15 min). */
 const HISTORY: Record<Interval, number> = { "1h": 2160, "15m": 5760 };
 /** Re-validation : chaque stratégie retenue est rejouée sur les données récentes au moins une fois par semaine. */
@@ -421,6 +448,7 @@ async function loadResearchStats(): Promise<ResearchStats> {
   // première fois : reconstruites depuis les 3 derniers jours de recherche
   const st = emptyStats();
   const { data: rows } = await db.from("research").select("product, kind, interval, family, verdict, origin, created_at").gt("created_at", new Date(Date.now() - 3 * 86_400_000).toISOString()).limit(20000);
+  if (!TCA_NOW) TCA_NOW = await db.from("app_kv").select("value").eq("key", "tca").limit(1).then((x) => (x.data?.[0]?.value as TcaSummary | undefined) ?? null, () => null); // 30/11 : coûts mesurés
   const all = researchMarkets();
   const by = new Map<string, { m: Market; rows: { family: Family; verdict: string; origin: string }[]; last: number }>();
   for (const r of (rows ?? []) as { product: string; kind: BotKind; interval: Interval; family: Family; verdict: string; origin: string; created_at: string }[]) {
@@ -979,6 +1007,8 @@ async function agentsBoard() {
     },
     math,
     figstats: await figBoard().catch(() => null),
+    tca: await db.from("app_kv").select("value").eq("key", "tca").limit(1).then((x) => x.data?.[0]?.value ?? null, () => null), // 30/11 : analyste des coûts
+    calendar: await calendarState().then((c) => ({ ok: c.ok, next: nextEvents(c.events, Date.now()), block: (() => { const e = newsBlock(c.events, Date.now()); return e ? newsText(e, Date.now()) : null; })(), windowMin: NEWS.windowMin }), () => null), // 30/11 : desk calendrier
     equityFilter: await db.from("app_kv").select("value").eq("key", "equity_filter").limit(1).then((x) => x.data?.[0]?.value ?? null, () => null), // 30/11 : sur papier
     ...(await lot2Board().catch(() => ({}))),
   };

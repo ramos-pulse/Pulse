@@ -112,6 +112,8 @@ nav svg{width:22px;height:22px}nav button.on{color:var(--lime)}
 .cpage{position:fixed;inset:0;z-index:35;background:var(--bg);display:none;overflow-y:auto;padding:calc(10px + env(safe-area-inset-top)) 16px calc(24px + var(--sb));box-sizing:border-box}.cpage.on{display:block}.cpage>div{max-width:560px;margin:0 auto}
 .cph{display:flex;align-items:center;gap:10px}.cph .bk{width:44px;height:44px;border-radius:14px;background:var(--card2);font-size:20px}.cph .nm{font:700 20px var(--sans)}
 .tfs{display:flex;gap:4px;margin:12px 0 8px}.tfs button{flex:1;min-height:38px;border-radius:10px;font:600 14px var(--mono);color:var(--muted)}.tfs button.on{background:var(--card2);color:var(--text)}
+.floor{margin:26px 0 2px;font:700 13px var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--text);border-top:1px solid var(--line);padding-top:14px}.floor small{display:block;font:400 11px var(--mono);letter-spacing:.04em;text-transform:none;color:var(--muted);margin-top:3px}
+.role{font:400 12px var(--mono);color:var(--muted);margin:-8px 0 8px}
 .cgo{width:34px;height:34px;border-radius:10px;background:var(--card2);font-size:15px;flex:none}.sheet p{color:var(--muted);margin:0 0 14px}
 .toast{position:fixed;left:50%;bottom:calc(96px + var(--sb));transform:translateX(-50%);background:var(--card2);border:1px solid var(--line);padding:11px 18px;border-radius:14px;z-index:40;max-width:90vw}
 #login{display:none;min-height:100vh;align-items:center;justify-content:center;padding:24px}
@@ -914,7 +916,7 @@ function renderAg() {
       ${r.verdict === "déçue en réel" || r.verdict === "périmée" ? `<p class="sub" style="margin:8px 0 0">${esc(r.why)}</p>` : ""}
       <button class="btn sm" style="width:100%;margin-top:14px" data-sim="${r.id}">📊 Voir le backtest</button>
       ${r.family === "grille" ? `<p class="sub" style="margin:8px 0 0">Grille : suivie à blanc sur les vrais prix (carte « Grille · bot 2 · à blanc »), pas encore tradée en réel.</p>` : `<button class="btn sm" style="width:100%;margin-top:8px" data-apply="${r.id}" data-desc="${esc(r.description)}" data-kind="${r.kind}">${r.kind === "spot" ? "Ajouter au bot spot" : "Appliquer au bot perps"}</button>`}</div>`).join("");
-  el.innerHTML = `${AG ? "" : `<div class="skel" style="height:180px;margin-top:20px"></div>`}${mathCard()}${figCard()}${eqCard()}${swapCard()}${lot2Cards()}<div class="eyebrow">Le Chercheur</div>
+  el.innerHTML = `${AG ? "" : `<div class="skel" style="height:180px;margin-top:20px"></div>`}${AG ? deskBoard() : ""}${mathCard()}${figCard()}${eqCard()}${tcaCard()}${calCard()}${swapCard()}${lot2Cards()}<div class="eyebrow">Le Chercheur</div>
     <div class="card"><div class="agh">${avatar("search", AG_BUSY || (AG?.lastAt && Date.now() - new Date(AG.lastAt) < 90000))}<div class="status run" style="font-size:12px;letter-spacing:.12em">Recherche en continu</div></div>
       <div class="big" style="font-size:40px">${AG ? nf(AG.tested, 0) : "…"}<small>stratégies testées</small></div>
       <div class="sub">Toutes les 5 minutes, il invente et teste de nouvelles stratégies (tendance, RSI, range, ORB, VWAP, compression, volume, funding), puis les juge sur une période qu'il n'a jamais vue, et re-teste chaque semaine celles qu'il garde.${AG?.lastAt ? ` Dernière recherche il y a ${ago(AG.lastAt)}.` : ""}</div>
@@ -934,21 +936,84 @@ function renderAg() {
   foldLongText(el);
 }
 /**
- * 30/11 : volet Agents rangé par importance — d'abord ce qui décide des trades et la sécurité, puis la recherche,
- * les analyses, les agents d'appoint, et ce qui est sur papier ou coupé. Chaque bloc = un titre + ses cartes.
+ * 30/11 : le volet Agents organisé comme une salle de marché — front office (décide et trade), middle office (contrôle),
+ * back office (soutien) — chaque bloc avec son poste. Ordre par importance dans chaque étage.
  */
-const AG_ORDER = ["Agent trader", "Chien de garde", "Le Chercheur", "Ses meilleures découvertes", "Réglages des agents", "Statisticien des figures", "Agent mathématicien",
-  "Agent sélectionneur", "Réel contre test", "Apprentissage des sorties", "Filtre de courbe de capital · sur papier", "Agent nouveaux tokens", "Carrousels", "IA prédictive · sur papier", "Grille · bot 2 · à blanc",
-  "Apprentissage · bandit sur papier", "Agent swap", "Agent arbitrage · éclaireur", "Parler au chercheur"];
+const FLOORS = [
+  { name: "Front office", sub: "ceux qui décident et tradent", posts: [
+    ["Agent trader", "Chef de desk : choisit les stratégies des deux bots"],
+    ["Le Chercheur", "Recherche quantitative : invente et valide les stratégies"],
+    ["Ses meilleures découvertes", "Le carnet du chercheur"],
+    ["Statisticien des figures", "Recherche : figures de Bulkowski sur nos marchés"],
+    ["Agent mathématicien", "Stratégiste : régime de chaque marché"],
+    ["Calendrier économique", "Desk macro : pas d'entrée autour des grandes annonces"],
+    ["Agent sélectionneur", "Choix des tokens du bot 1"],
+    ["Agent nouveaux tokens", "Trader des tokens tout juste lancés"],
+    ["Réglages des agents", "Consignes du desk"] ] },
+  { name: "Middle office", sub: "ceux qui contrôlent", posts: [
+    ["Chien de garde", "Risk manager : surveille les bots et l'argent"],
+    ["Analyste des coûts", "Post-trade : ce que chaque entrée a vraiment coûté"],
+    ["Réel contre test", "Contrôle des résultats"],
+    ["Apprentissage des sorties", "Contrôle des résultats : sorties"],
+    ["Filtre de courbe de capital · sur papier", "Contrôle des résultats : sur papier"],
+    ["Carrousels", "Allocation du risque"],
+    ["IA prédictive · sur papier", "Labo : sur papier"],
+    ["Grille · bot 2 · à blanc", "Labo : sur papier"],
+    ["Apprentissage · bandit sur papier", "Labo : sur papier"] ] },
+  { name: "Back office", sub: "ceux qui soutiennent", posts: [
+    ["Agent swap", "Nettoyeur : récupère les restes du wallet"],
+    ["Agent arbitrage · éclaireur", "Éclaireur (coupé)"] ] },
+  { name: "Discussion", sub: "", posts: [["Parler au chercheur", ""]] },
+];
+const POST_OF = new Map([["Tableau de la salle", { fi: -1, pi: 0, role: "" }], ...FLOORS.flatMap((f, fi) => f.posts.map(([t, role], pi) => [t, { fi, pi, role }]))]);
 function agOrder(el) {
   const groups = [], lead = [];
   for (const node of [...el.children]) {
     if (node.classList.contains("eyebrow")) groups.push({ title: node.textContent.trim(), nodes: [node] });
     else if (groups.length) groups.at(-1).nodes.push(node); else lead.push(node);
   }
-  const rank = g => { const i = AG_ORDER.indexOf(g.title); return i < 0 ? AG_ORDER.length : i; };
-  groups.map((g, i) => ({ g, i })).sort((a, b) => rank(a.g) - rank(b.g) || a.i - b.i).forEach(({ g }) => g.nodes.forEach(n => el.appendChild(n)));
-  lead.forEach(n => el.insertBefore(n, el.firstChild)); // squelette de chargement : reste en haut
+  const at = g => POST_OF.get(g.title) ?? { fi: FLOORS.length, pi: 0, role: "" };
+  groups.map((g, i) => ({ g, i, p: at(g) })).sort((a, b) => a.p.fi - b.p.fi || a.p.pi - b.p.pi || a.i - b.i).forEach(({ g, p }, k, all) => {
+    if (p.fi >= 0 && p.fi < FLOORS.length && (k === 0 || all[k - 1].p.fi !== p.fi) && FLOORS[p.fi].sub) { // en-tête d'étage
+      const h = document.createElement("div"); h.className = "floor"; h.innerHTML = `${esc(FLOORS[p.fi].name)}<small>${esc(FLOORS[p.fi].sub)}</small>`; el.appendChild(h); }
+    if (p.role) { const r = document.createElement("div"); r.className = "role"; r.textContent = p.role; g.nodes[0].after(r); g.nodes.splice(1, 0, r); }
+    g.nodes.forEach(n => el.appendChild(n));
+  });
+  lead.forEach(n => el.insertBefore(n, el.firstChild)); // squelette de chargement et tableau de la salle : restent en haut
+}
+/** 30/11 : tableau de la salle — un voyant par poste. */
+function deskBoard() {
+  const now = Date.now(), fresh = (iso, min) => iso && now - new Date(iso) < min * 60000;
+  const dot = c => `<span class="dot ${c === "ok" ? "ok" : c === "warn" ? "warn" : c === "bad" ? "bad" : ""}"></span>`;
+  const bot = k => { const st = S?.bots?.[k]?.status; return st === "running" ? "ok" : st === "paused" ? "warn" : st === "error" ? "bad" : "off"; };
+  const C = AGS?.calendar, T = AGS?.tca, tr = AG?.trader;
+  const rows = [
+    ["Bot 1 (trader spot)", bot("spot"), S?.bots?.spot?.status === "running" ? "en marche" : S?.bots?.spot?.status === "paused" ? "en pause" : S?.bots?.spot?.status || "—"],
+    ["Bot 2 (trader perps)", bot("perps"), S?.bots?.perps?.status === "running" ? "en marche" : S?.bots?.perps?.status === "paused" ? "en pause" : S?.bots?.perps?.status || "—"],
+    ["Agent trader (chef de desk)", tr ? (fresh(tr.at, 20) ? "ok" : "warn") : "off", tr ? `choix ${ago(tr.at)}` : "pas encore de choix"],
+    ["Chercheur", AG?.lastAt ? (fresh(AG.lastAt, 20) ? "ok" : "warn") : "off", AG?.lastAt ? `dernière recherche ${ago(AG.lastAt)}` : "—"],
+    ["Calendrier économique", !C ? "off" : C.block ? "warn" : C.ok ? "ok" : "bad", !C ? "—" : C.block ? "entrées suspendues" : !C.ok ? "flux indisponible : rien n'est bloqué" : C.next?.length ? `prochaine : ${esc(C.next[0].title)}, ${new Date(C.next[0].t).toLocaleString("fr-FR", { weekday: "short", hour: "2-digit", minute: "2-digit" })}` : "aucune grande annonce cette semaine"],
+    ["Analyste des coûts", !T ? "off" : T.n >= 20 ? "ok" : "warn", !T ? "—" : T.n >= 20 ? `${nf(T.perSidePct, 3)} % par côté, mesuré` : `${T.n} entrée(s) mesurée(s), il en faut 20`],
+  ];
+  return `<div class="eyebrow">Tableau de la salle</div><div class="card" style="padding:10px 16px">${rows.map(([n, c, t]) => `<div class="row" style="padding:7px 0"><div class="l1" style="font-size:14px;display:flex;align-items:center;gap:8px">${dot(c)}${n}</div><div class="r l2" style="font-size:12px;max-width:55%;white-space:normal;text-align:right;overflow-wrap:anywhere">${t}</div></div>`).join("")}</div>`;
+}
+/** 30/11 : analyste des coûts (post-trade). */
+function tcaCard() {
+  const T = AGS?.tca; if (!T) return "";
+  return `<div class="eyebrow">Analyste des coûts</div><div class="card">
+    <p class="sub" style="margin:0 0 8px">Chaque entrée du bot 2 comparée au prix du marché au moment de la décision : frais réels (faiseur ou preneur) et glissement. Dès 20 entrées, le chercheur compte ce coût mesuré au lieu de son hypothèse (${nf(T.assumedPct, 3)} % par côté).</p>
+    ${T.n ? `<div class="grid g3"><div><div class="k">Entrées</div><div class="v">${T.n}</div><div class="l2" style="font-size:12px">${nf(T.makerPct, 0)} % en faiseur</div></div><div><div class="k">Entrée</div><div class="v">${nf(T.entryPct, 3)} %</div><div class="l2" style="font-size:12px">frais ${nf(T.feePct, 3)} · gliss. ${sg(T.slipPct, 3)}</div></div><div><div class="k">Par côté</div><div class="v ${T.perSidePct > T.assumedPct ? "down" : "up"}">${nf(T.perSidePct, 3)} %</div><div class="l2" style="font-size:12px">sortie comptée ${nf(T.exitPct, 3)} %</div></div></div>
+      ${T.worst?.length ? `<p class="sub" style="margin:8px 0 0;font-size:12px">Plus gros glissement : ${T.worst.map(w => `${esc(w.asset)} ${sg(w.slipPct, 3)} %`).join(" · ")}</p>` : ""}
+      <p class="sub" style="margin:6px 0 0;font-size:12px">Coût compté par le chercheur : ${nf(T.researchFeePct, 3)} % par côté${T.n < 20 ? " (hypothèse, en attendant 20 entrées)" : " (mesuré)"}. Mis à jour ${ago(T.at)}.</p>` : `<p class="sub" style="margin:0;font-size:12px">Les mesures commencent avec les prochaines entrées du bot 2.</p>`}</div>`;
+}
+/** 30/11 : desk calendrier économique. */
+function calCard() {
+  const C = AGS?.calendar; if (!C) return "";
+  return `<div class="eyebrow">Calendrier économique</div><div class="card">
+    <p class="sub" style="margin:0 0 8px">Autour des grandes annonces américaines (inflation, Fed, emploi…), aucune nouvelle position ${C.windowMin} min avant et après : les mouvements y sont brusques et touchent les stops au hasard. Les positions ouvertes gardent leurs stops.</p>
+    ${C.block ? `<div class="warnbox" style="margin:0 0 8px;padding:8px 12px;font-size:13px">⏸ ${esc(C.block)}</div>` : ""}
+    ${!C.ok ? `<p class="sub" style="margin:0 0 6px;font-size:12px">⚠ Flux du calendrier indisponible pour l'instant : rien n'est bloqué.</p>` : ""}
+    ${C.next?.length ? C.next.map(e => `<div class="row" style="padding:6px 0"><div class="l1" style="font-size:14px">${esc(e.title)}</div><div class="r l2">${new Date(e.t).toLocaleString("fr-FR", { weekday: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" })}</div></div>`).join("") : `<p class="sub" style="margin:0;font-size:12px">Aucune grande annonce américaine prévue cette semaine.</p>`}</div>`;
 }
 async function sendChat() {
   const txt = $("#chatIn").value.trim(); if (!txt || AG_BUSY) return;

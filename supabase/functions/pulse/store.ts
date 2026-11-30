@@ -49,6 +49,8 @@ export interface Store {
   extraPlans?: PerpsPlan[];
   /** 29/11 : modèle de l'IA prédictive (avis sur papier à chaque entrée). */
   iaModel?: AiModel | null;
+  /** 30/11 : desk calendrier économique — raison de suspendre les nouvelles entrées (annonce américaine proche), ou null. */
+  news?: string | null;
 }
 
 const LOCK_MS = 140_000;
@@ -58,6 +60,7 @@ export class DbStore implements Store {
   closeDone?: (key: string) => void;
   extraPlans?: PerpsPlan[];
   iaModel?: AiModel | null;
+  news?: string | null;
   private dirty: Partial<BotState> = {};
   private inserts: (TradeRow & { bot: BotKind })[] = [];
   private messages: string[] = [];

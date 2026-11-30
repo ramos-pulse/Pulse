@@ -442,6 +442,13 @@ export async function runTick(admin: Admin): Promise<string> {
       }
     }
 
+    // 30/11 desk calendrier économique : pas de nouvel achat autour d'une grande annonce américaine
+    if (admin.news) {
+      for (const c of choices) mem.seen[c.seenKey] = c.closed;
+      mem.signal = `${pick.token.symbol} : signal d'achat ignoré, ${admin.news}`;
+      return await hold(`Calendrier économique : ${admin.news}.`);
+    }
+
     // 7. Entrée : taille au risque (hors coffre, risque total plafonné), cotation vérifiée, swap, confirmation.
     const T = tradable(value, b.usdc, mem.vault);
     const room = TOTAL_RISK.spot - openRisk(held, b, value);

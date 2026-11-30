@@ -409,6 +409,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       if (wind === undefined) { const m = marketOf("BTC"); wind = btcWind(await getCandles(m?.candles ?? "hl:BTC", "1h", WIND.hours + 3, now).catch(() => [])); }
       const windWhy = windBlocks(plan.asset, sig.side, plan.family, wind);
       if (windWhy) { notes.push(`${plan.asset} : ${windWhy}`); continue; }
+      if (admin.news) { notes.push(`${plan.asset} : ${admin.news}`); continue; } // 30/11 : desk calendrier économique
       const price = mids[plan.asset] ?? 0;
       if (!(price > 0)) { notes.push(`${plan.asset} : prix indisponible`); continue; }
       // 28/11 : rebond — l'objectif doit valoir 4 fois l'aller-retour Hyperliquid (même règle que le chercheur)
@@ -454,7 +455,8 @@ export async function runHlTick(admin: Admin): Promise<string> {
       }
       mine[plan.asset] = pos;
       admin.addTrade("perps", { action: "open", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: fill.avgPx, reason: sig.reason, source,
-        detail: { pourquoi: pos.why, stop: fillStop, strategie: source, levier: lev, plateforme: "Hyperliquid", entree_faiseur_pct: Math.round((fill.makerSize / fill.size) * 100), ...(iaP != null ? { ia_p: iaP } : {}) } });
+        detail: { pourquoi: pos.why, stop: fillStop, strategie: source, levier: lev, plateforme: "Hyperliquid", entree_faiseur_pct: Math.round((fill.makerSize / fill.size) * 100),
+          arrivee: price, signal_px: sig.price, /* 30/11 analyste des coûts : prix du marché à la décision, et clôture de la bougie du signal */ ...(iaP != null ? { ia_p: iaP } : {}) } });
       mem.signal = `${plan.asset} : ${sig.reason}`;
       await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value,
         last_message: `${sig.side === "long" ? "Long" : "Short"} ${plan.asset} ouvert à ${fmt(fill.avgPx)} $ (${L.name.toLowerCase()}) : ${pos.sizeUsd!.toFixed(2)} $ x${lev}, risque ${(size.risk * 100).toFixed(1)} %, stop ${fmt(fillStop)} $ posé chez Hyperliquid.` });
