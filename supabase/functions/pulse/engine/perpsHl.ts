@@ -17,7 +17,7 @@ import {
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, EDGE_FAMILIES, FAMILY_NAMES, expectedMove, needsFunding, runnerStop, RUNNER, type FundingParams } from "./setups.ts";
-import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects } from "./strategy.ts";
+import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
 
 type Admin = Store;
 type PerpsRow = BotState;
@@ -420,9 +420,9 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const dist = Math.abs(sig.price - sig.stop);
       const stop = sig.side === "long" ? price - dist : price + dist;
       const conv = conviction(plan.score);
-      const confidence = riskFactor(plan.confidence) * (plan.form ?? 1) * (cfg.extraSoft ? EXTRA_SOFT.riskMult : 1); // 29/11 : × la forme en réel (carrousel de risque)
+      const confidence = riskFactor(plan.confidence) * (plan.form ?? 1) * extraSoftMult(cfg.extraSoft, plan); // 29/11 : × la forme en réel ; 30/11 : extra souple ÷2 seulement pour les stratégies qui ne passent que grâce à lui
       const vol = volScale(c);
-      const wanted = Math.min(L.maxRisk, Math.min(L.maxRisk, riskPerTrade(brain) * L.riskMult * conv) * mult * confidence * vol) * dayLock(mem.dayStartValue, value) * ss.mult; // 29/11 : × cliquet de journée × 3e position du même sens (moitié) // 29/11 : la forme ne dépasse jamais le plafond par trade
+      const wanted = Math.min(L.maxRisk, Math.min(L.maxRisk, riskPerTrade({ ...brain, riskMult: brainMult(brain.riskMult, plan) }) * L.riskMult * conv) /* 30/11 : plancher du cerveau pour une bonne stratégie */ * mult * confidence * vol) * dayLock(mem.dayStartValue, value) * ss.mult; // 29/11 : × cliquet de journée × 3e position du même sens (moitié) // 29/11 : la forme ne dépasse jamais le plafond par trade
       const room = L.maxRisk * TOTAL_RISK.perpsMult - openRisk(held, value);
       const risk = Math.min(wanted, room);
       if (risk < 0.002) { notes.push(`${plan.asset} : risque total des positions déjà au plafond`); continue; }

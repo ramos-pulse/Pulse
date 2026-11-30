@@ -11,7 +11,7 @@ import { currentPerpsValue, getPerpsWalletAddress, liquidatePerps, runPerpsTick 
 import { currentHlValue, getHlAddress, HL_RESEARCH_FEE, liquidateHl, runHlTick } from "./engine/perpsHl.ts";
 import { hlAccount, hlAgents, hlCredentials, hlMarkets, hlMids, hlOpenOrders, hlSpotBalances } from "./engine/hyperliquid.ts";
 import { currentValue, getWalletAddress, liquidate, runTick } from "./engine/spot.ts";
-import { SOL_MINT, USDC_MINT, tradable, formOf, FORM, AGGR_LEVELS, AGGRESSIVE, BREAKER_STEPS, dayKey, effectiveAggr, LEVERAGES, marketFilter, type Candle, migratePositions, NERVE_LEVELS, PARTIAL, VAULT_STEPS, backtest, backtestRsi, loadConfig, loadMemory, loadPerpsConfig, PERPS_ASSETS, PERPS_RULES, PRESETS, RISK, RULES, sanitizeRsi, sanitizeTrend, STRATEGY, TOKENS, researchSide, EXTRA_SOFT, allTokens, setExtraTokens, perpsMarkets, setPerpsMarkets, PERPS_PLANS_MAX, type PerpsMarket, type TokenInfo, type Memory, type Interval, type Params, type PerpsPlan, type RsiParams, type SpotPlan } from "./engine/strategy.ts";
+import { SOL_MINT, USDC_MINT, tradable, formOf, FORM, PLAN_RISK, AGGR_LEVELS, AGGRESSIVE, BREAKER_STEPS, dayKey, effectiveAggr, LEVERAGES, marketFilter, type Candle, migratePositions, NERVE_LEVELS, PARTIAL, VAULT_STEPS, backtest, backtestRsi, loadConfig, loadMemory, loadPerpsConfig, PERPS_ASSETS, PERPS_RULES, PRESETS, RISK, RULES, sanitizeRsi, sanitizeTrend, STRATEGY, TOKENS, researchSide, EXTRA_SOFT, allTokens, setExtraTokens, perpsMarkets, setPerpsMarkets, PERPS_PLANS_MAX, type PerpsMarket, type TokenInfo, type Memory, type Interval, type Params, type PerpsPlan, type RsiParams, type SpotPlan } from "./engine/strategy.ts";
 import { candidateKey, setExitBias, describe, evaluate, mutate, randomCandidate, seeded, simulate, tempo, type Candidate, type Market, pickMarket, recordCycle, familyWeights, mathShare, emptyStats, marketKey, type ResearchStats, FAMILIES, type Family, recordIdeas, ideaChance, MATH_GRID } from "./engine/research.ts";
 import { DbStore, notify, pushHook, type BotKind, type BotState } from "./store.ts";
 import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffordable, jupTokens, arbScan, bestPools, FRESH, freshCandidates, freshRefusal, impersonates, rankSelection, SELECT, selectionCandidates } from "./engine/agents.ts";
@@ -31,7 +31,7 @@ import { addToLab, labBias, labView, loadLab, RULES as EXIT_RULES, EXIT_LAB, typ
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
 import { NEWS, newsBlock, newsText, nextEvents, parseCalendar, type EcoEvent } from "./engine/calendar.ts";
 import { researchFee, summarizeTca, type TcaFill, type TcaSummary } from "./engine/tca.ts";
-import { diversify, equityFilter, EQ, mergeEq, sqnOfList, sqnRisk, strategySqn, traderView, TRADER, type EqFilter } from "./engine/trader.ts";
+import { diversify, equityFilter, EQ, mergeEq, SQN, sqnOfList, sqnRisk, strategySqn, traderView, TRADER, type EqFilter } from "./engine/trader.ts";
 import { familyFactor, FIG, FIG_STD, merge as mergeFig, studyEvents, summarize as summarizeFig, type FigSummary } from "./engine/figstats.ts";
 import { backtestFundingCarousel, backtestTokenCarousel, CAROUSEL, CAROUSEL_RUN_MS, carouselValid, loadCarouselState, shuffledGrid, stepPaper, stepTrack, TOKEN_CAROUSEL, type CarouselMarket, type CarouselResult, type CarouselState, type FundingCarousel, type TokenCarousel, type TokenSeries } from "./engine/carousel.ts";
 
@@ -709,6 +709,14 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   // 30/11 AGENT TRADER : note de trader de chaque stratégie (calculée une fois), qui s'ajoute au classement du pilote
   const figAll = await loadFigStats().catch(() => ({} as FigStore)), views = new Map<number, ReturnType<typeof traderView>>();
   FIG_CACHE = figAll; // 30/11 : « V encadré » (qualifies le lit)
+  // 30/11 RISQUE MIS LÀ OÙ LA STRATÉGIE EST BONNE : passe-t-elle les critères normaux (extra souple sans effet) ? mérite-t-elle
+  // le plancher du cerveau (bonne qualité, pas en perte en réel) ?
+  const planRisk = (src: string): { strict?: 1; floor?: number } => {
+    const r = rows.find((x) => src === `chercheur #${x.id} · ${x.market}`); if (!r) return {};
+    const strict = qualifies(r, { ...AK[r.kind], soft: false }), q = strategySqn(r).sqn;
+    const losing = !!r.live && (r.live.trades ?? 0) >= 3 && (r.live.pnlUsd ?? 0) < 0;
+    return { ...(strict ? { strict: 1 as const } : {}), ...(q != null && q >= PLAN_RISK.minSqn && q <= SQN.suspect && !losing ? { floor: PLAN_RISK.floor } : {}) };
+  };
   const tv = (r: ResearchRow) => { let v = views.get(r.id); if (!v) { v = traderView(r, rows, familyFactor(figAll[r.market], r.family)); views.set(r.id, v); } return v; };
   let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r)).sort(pilotRank(A0, await liveRegimes(), (r) => tv(r).total));
   if (A.soft) { // extra souple : si un bot n'a rien, il prend quand même la meilleure stratégie positive sur la période jamais vue
@@ -733,9 +741,10 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
     for (const capped of [true, false]) for (const r of spotRows) { // 1er passage : familles plafonnées ; 2e : places restantes complétées
       if (plans.length >= SPOT_PLANS.max) break; const pl = toSpotPlan(r);
       if (!plans.some((x) => x.symbol === pl.symbol) && geckoOk(plans, pl.symbol) && (!capped || plans.filter((x) => x.family === pl.family).length < famCap)) plans.push(pl); }
+    plans.splice(0, plans.length, ...plans.map((p) => ({ ...p, ...planRisk(p.source) })));
     const sig = (l: SpotPlan[]) => l.map((p) => `${p.source}:${p.confidence}`).join("|");
     const before = sig(spotCfg.plans), after = sig(plans);
-    const forms = (l: { form?: number }[]) => l.map((p) => p.form ?? 1).join("|"); // 30/11 : risque (forme × qualité) mis à jour sans notification
+    const forms = (l: { form?: number; strict?: 1; floor?: number }[]) => l.map((p) => `${p.form ?? 1}/${p.strict ?? 0}/${p.floor ?? 0}`).join("|"); // 30/11 : risque (forme × qualité, extra souple ciblé, plancher) mis à jour sans notification
     if (before === after && forms(plans) !== forms(spotCfg.plans)) await setBot("spot", { config: { ...spotCfg, plans } });
     if (before !== after) {
       await setBot("spot", { config: { ...spotCfg, plans } });
@@ -751,8 +760,9 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
       const filled = diversify(perpsRows.map(toPerpsPlan), max, (p) => p.asset, (p) => p.family ?? "tendance", plans);
       plans.splice(0, plans.length, ...filled);
     }
+    plans.splice(0, plans.length, ...plans.map((p) => ({ ...p, ...planRisk(p.source) })));
     const sig = (l: PerpsPlan[]) => l.map((p) => `${p.source}:${p.confidence}`).join("|");
-    const forms = (l: { form?: number }[]) => l.map((p) => p.form ?? 1).join("|");
+    const forms = (l: { form?: number; strict?: 1; floor?: number }[]) => l.map((p) => `${p.form ?? 1}/${p.strict ?? 0}/${p.floor ?? 0}`).join("|");
     if (sig(plans) === sig(perpsCfg.plans) && forms(plans) !== forms(perpsCfg.plans)) await setBot("perps", { config: { ...perpsCfg, plans, plan: plans[0] ?? null } });
     if (sig(plans) !== sig(perpsCfg.plans)) {
       await setBot("perps", { config: { ...perpsCfg, plans, plan: plans[0] ?? null } });
@@ -761,7 +771,10 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   }
   // 30/11 : journal de l'agent trader (pourquoi chaque stratégie suivie a été choisie), affiché dans l'app
   const journal = (kind: "spot" | "perps", sources: string[]) => sources.map((src) => { const r = rows.find((x) => src === `chercheur #${x.id} · ${x.market}`); const v = r ? tv(r) : null;
-    return { source: src, family: r?.family ?? null, note: v ? Math.round(v.total * 100) / 100 : null, why: (r && vHalf(r) ? "V en réel encadré : rodage sauté (le V marche sur ce marché d'après le statisticien), risque ÷2 jusqu'à 10 trades réels · " : "") + (v?.why ?? "choisie avant l'agent trader") }; });
+    return { source: src, family: r?.family ?? null, note: v ? Math.round(v.total * 100) / 100 : null, why: (r && vHalf(r) ? "V en réel encadré : rodage sauté (le V marche sur ce marché d'après le statisticien), risque ÷2 jusqu'à 10 trades réels · " : "")
+      + (() => { const pr = planRisk(src), soft = kind === "spot" ? loadConfig(fresh2.spot.config).extraSoft : loadPerpsConfig(fresh2.perps.config).extraSoft; // 30/11 : risque expliqué
+        return [soft ? (pr.strict ? "passe les critères normaux : pas de ÷2 de l'extra souple" : "ne passe que grâce à l'extra souple : risque ÷2") : "", pr.floor ? `bonne qualité : le cerveau ne descend pas sous ${Math.round(pr.floor * 100)} %` : ""].filter(Boolean).map((x) => x + " · ").join(""); })()
+      + (v?.why ?? "choisie avant l'agent trader") }; });
   const fresh2 = await readBots();
   await db.from("app_kv").upsert({ key: "trader", value: { at: new Date().toISOString(), spot: journal("spot", loadConfig(fresh2.spot.config).plans.map((p) => p.source ?? "")), perps: journal("perps", loadPerpsConfig(fresh2.perps.config).plans.map((p) => p.source ?? "")), maxFamilyShare: TRADER.maxFamilyShare }, updated_at: new Date().toISOString() }, { onConflict: "key" }).then(() => null, () => null);
   if (changes.length) await notify(`Agent trader : ${changes.join(" ; ")}`);

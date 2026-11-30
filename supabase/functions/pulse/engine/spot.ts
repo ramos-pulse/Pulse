@@ -13,7 +13,7 @@ import { FRESH, freshAffordable, freshStake, pumpWait } from "./agents.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type SetupParams, extendOnTime, EDGE, expectedMove, FAMILY_NAMES } from "./setups.ts";
 import { COSTS, spotFee } from "./costs.ts";
 import { adviseSignal } from "./ai.ts";
-import { addToVault, applyTransfer, beStop, dayLock, exitRecord, trackPeak, trackTrough, conviction, pruneSignal, atr, detectTransfer, DEFAULT_PARAMS, dayKey, exitCheck, loadConfig, loadMemory, marketFilter, migratePositions, missionEnd, PARTIAL, PRESETS, RISK, riskFactor, riskGate, EXTRA_SOFT, cooldownMs, exitSlippageBps, floorOf, solReserveAlert, volScale, groupOf, LIQUIDITY, type SpotFamily, rsiExitSignal, rsiSignal, RULES, sampleCurve, SOL_MINT, TOKENS, allTokens, type TokenInfo, TOTAL_RISK, tradable, trailStop, trendSignal, USDC_MINT, type Interval, type Memory, type Params, type Position, type RsiParams, type Signal, type SpotConfig, type SpotStrategy, lossPause, stopProtects, spotOrderSize } from "./strategy.ts";
+import { extraSoftMult, brainMult, addToVault, applyTransfer, beStop, dayLock, exitRecord, trackPeak, trackTrough, conviction, pruneSignal, atr, detectTransfer, DEFAULT_PARAMS, dayKey, exitCheck, loadConfig, loadMemory, marketFilter, migratePositions, missionEnd, PARTIAL, PRESETS, RISK, riskFactor, riskGate, EXTRA_SOFT, cooldownMs, exitSlippageBps, floorOf, solReserveAlert, volScale, groupOf, LIQUIDITY, type SpotFamily, rsiExitSignal, rsiSignal, RULES, sampleCurve, SOL_MINT, TOKENS, allTokens, type TokenInfo, TOTAL_RISK, tradable, trailStop, trendSignal, USDC_MINT, type Interval, type Memory, type Params, type Position, type RsiParams, type Signal, type SpotConfig, type SpotStrategy, lossPause, stopProtects, spotOrderSize } from "./strategy.ts";
 
 type Admin = Store;
 type BotRow = BotState;
@@ -393,7 +393,7 @@ export async function runTick(admin: Admin): Promise<string> {
         if (isStale(c, plan.interval, now)) { notes.push(`${token!.symbol} : prix pas à jour (dernière bougie trop ancienne), pas d'entrée, nouvel essai dans 1 min`); continue; }
         const sig = rsi ? rsiSignal(c, rp) : setup ? setupSignal(setup, c, false, plan.params as SetupParams) : trendSignal(c, false, plan.params as Params);
         // stratégie non confirmée en réel : 75 % ; marché agité : taille réduite
-        const raw = (rsi ? rp.riskPct / 100 : riskPerTrade(brain)) * riskFactor(plan.confidence) * volScale(c) * (cfg.extraSoft ? EXTRA_SOFT.riskMult : 1) * conviction(plan.score); // mise selon la confiance
+        const raw = (rsi ? rp.riskPct / 100 : riskPerTrade({ ...brain, riskMult: brainMult(brain.riskMult, plan) })) * riskFactor(plan.confidence) * volScale(c) * extraSoftMult(cfg.extraSoft, plan) * conviction(plan.score); // 30/11 : plancher du cerveau, extra souple ciblé // mise selon la confiance
         // 29/11 carrousel de risque : × la forme en réel ; à la hausse, jamais au-delà du plafond absolu par trade (2 %)
         const form = plan.form ?? 1, risk = (form > 1 ? Math.min(raw * form, Math.max(raw, rsi ? rp.riskPct / 100 : RISK.perTrade * BRAIN.maxMult)) : raw * form) * dayLock(mem.dayStartValue, value); // 29/11 : × cliquet de journée
         // 28/11 « ça vaut les frais » : même règle que le chercheur — le mouvement visé doit valoir 4 fois l'aller-retour du token

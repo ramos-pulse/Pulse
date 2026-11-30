@@ -65,8 +65,19 @@ export const asInterval = (v: unknown): Interval => (v === "15m" ? "15m" : "1h")
 /** Un « plan » choisi par le chercheur : quel token, quelle stratégie, quels réglages, quelle unité de temps. */
 export type Confidence = "nouvelle" | "confirmée";
 export type SpotFamily = "tendance" | "rsi" | Exclude<SetupFamily, "range" | "funding">;
-export interface SpotPlan { symbol: string; family: SpotFamily; params: Params | RsiParams | SetupParams; interval: Interval; source: string; score: number; confidence: Confidence; form?: number }
-export interface PerpsPlan { asset: string; family?: "tendance" | SetupFamily; params: Params | SetupParams; interval: Interval; source: string; score: number; confidence: Confidence; form?: number }
+export interface SpotPlan { symbol: string; family: SpotFamily; params: Params | RsiParams | SetupParams; interval: Interval; source: string; score: number; confidence: Confidence; form?: number; strict?: 1; floor?: number }
+export interface PerpsPlan { asset: string; family?: "tendance" | SetupFamily; params: Params | SetupParams; interval: Interval; source: string; score: number; confidence: Confidence; form?: number; strict?: 1; floor?: number }
+/**
+ * 30/11 RISQUE MIS LÀ OÙ LA STRATÉGIE EST BONNE :
+ *  - strict : la stratégie passe les critères NORMAUX → l'extra souple ne divise pas son risque par 2 (seulement celles qui
+ *    ne passent que grâce à lui) ;
+ *  - floor : plancher du « cerveau » pour une stratégie de bonne qualité qui ne perd pas en réel : la réduction de risque
+ *    du bot entier après des pertes ne la fait pas descendre sous ce niveau (la stratégie qui perd garde sa propre réduction, la forme).
+ */
+export const PLAN_RISK = { floor: 0.6, minSqn: 2 };
+export const extraSoftMult = (on: boolean, plan: { strict?: 1 }) => (on && !plan.strict ? EXTRA_SOFT.riskMult : 1);
+export const brainMult = (brainRisk: number, plan: { floor?: number }) => Math.max(brainRisk, Math.min(1, Math.max(0, plan.floor ?? 0)));
+const asPlanRisk = (x: Record<string, unknown>) => ({ ...(Number(x.strict) === 1 ? { strict: 1 as const } : {}), ...(Number(x.floor) > 0 ? { floor: Math.min(1, Number(x.floor)) } : {}) });
 /**
  * CARROUSEL DE RISQUE (29/11) : la mise d'une stratégie suit sa forme en RÉEL (au moins FORM.minTrades vrais trades) :
  * gains / pertes ≥ 2 → ×1,5 ; ≤ 0,5 → ×0,5 ; entre les deux, progressif ; en perte nette, jamais plus de ×1. Le plafond du risque
@@ -519,7 +530,7 @@ export function sanitizePerpsPlan(raw: unknown): PerpsPlan | null {
   const fam = isSetup(x.family) ? x.family : isRange(x.params) ? "range" : null;
   const params = fam ? sanitizeSetup(fam, x.params) : sanitizeTrend(x.params);
   if (!params) return null;
-  return { asset: String(x.asset), ...(fam ? { family: fam } : {}), params, interval: asInterval(x.interval), source: String(x.source ?? "").slice(0, 120), score: Number(x.score) || 0, confidence: asConfidence(x.confidence), ...asForm(x.form) };
+  return { asset: String(x.asset), ...(fam ? { family: fam } : {}), params, interval: asInterval(x.interval), source: String(x.source ?? "").slice(0, 120), score: Number(x.score) || 0, confidence: asConfidence(x.confidence), ...asForm(x.form), ...asPlanRisk(x) };
 }
 
 /** Part de la taille normale accordée à un côté (1 = 100 %, 0 = côté désactivé). Le côté favorisé garde 100 %. */
@@ -1028,7 +1039,7 @@ export function sanitizeSpotPlans(raw: unknown): SpotPlan[] {
     const family: SpotFamily = x.family === "rsi" ? "rsi" : isSetup(x.family) && !PERPS_ONLY.includes(x.family) ? x.family as SpotFamily : "tendance";
     const params = family === "rsi" ? sanitizeRsi(x.params as Partial<RsiParams>) : family === "tendance" ? sanitizeTrend(x.params) : sanitizeSetup(family, x.params);
     if (!params) continue;
-    out.push({ symbol: String(x.symbol), family, params, interval: asInterval(x.interval), source: String(x.source ?? "").slice(0, 120), score: Number(x.score) || 0, confidence: asConfidence(x.confidence), ...asForm(x.form) });
+    out.push({ symbol: String(x.symbol), family, params, interval: asInterval(x.interval), source: String(x.source ?? "").slice(0, 120), score: Number(x.score) || 0, confidence: asConfidence(x.confidence), ...asForm(x.form), ...asPlanRisk(x) });
   }
   return out;
 }

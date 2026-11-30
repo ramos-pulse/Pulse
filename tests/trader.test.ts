@@ -61,3 +61,21 @@ test("filtre de courbe de capital (papier) : saute les trades quand la courbe es
   assert.equal(f.skippedWins + f.skippedLosses, f.skipped);
   const m = mergeEq([f, f]); assert.equal(m.trades, 32); assert.equal(m.pnlAll, 6);
 });
+
+import { brainMult, extraSoftMult, EXTRA_SOFT, PLAN_RISK, loadPerpsConfig, loadConfig } from "../supabase/functions/pulse/engine/strategy.ts";
+
+test("risque mis là où la stratégie est bonne : extra souple ciblé, plancher du cerveau, réglages gardés", () => {
+  assert.equal(extraSoftMult(true, {}), EXTRA_SOFT.riskMult, "ne passe que grâce à l'extra souple : ÷2");
+  assert.equal(extraSoftMult(true, { strict: 1 }), 1, "passe les critères normaux : risque plein");
+  assert.equal(extraSoftMult(false, {}), 1);
+  assert.equal(brainMult(0.36, {}), 0.36, "sans plancher : réduction du cerveau");
+  assert.equal(brainMult(0.36, { floor: PLAN_RISK.floor }), 0.6, "bonne stratégie : pas sous 60 %");
+  assert.equal(brainMult(1.2, { floor: 0.6 }), 1.2, "le plancher ne réduit jamais");
+  assert.equal(brainMult(0.4, { floor: 5 }), 1, "plancher borné à 100 %");
+  const P = { asset: "SOL", params: { breakout: 24, trailAtr: 3, minTrend: 1 }, interval: "15m", source: "x", score: 1, confidence: "nouvelle", strict: 1, floor: 0.6 };
+  const p = loadPerpsConfig({ plans: [P] }).plans[0]!;
+  assert.equal(p.strict, 1); assert.equal(p.floor, 0.6);
+  const q = loadPerpsConfig({ plans: [{ ...P, strict: 0, floor: -1 }] }).plans[0]!;
+  assert.equal(q.strict, undefined); assert.equal(q.floor, undefined);
+  assert.ok(loadConfig({}) != null);
+});
