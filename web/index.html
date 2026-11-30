@@ -1,0 +1,1306 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#08100c">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Pulse · Poste de contrôle</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#08100c;--card:#0e1712;--card2:#142119;--line:#1e2d24;--text:#e8f0e9;--muted:#7f9386;--lime:#c8f560;--amber:#f2b54f;--red:#ef5350;--green:#4ade80;--blue:#7cb8ff;--onlime:#0b1405;--track:#1b2a1f;
+  --mono:"JetBrains Mono",ui-monospace,Menlo,monospace;--sans:"Space Grotesk",-apple-system,Roboto,sans-serif;--sb:env(safe-area-inset-bottom)}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 var(--sans)}
+body{padding-bottom:calc(80px + var(--sb));overflow-x:clip}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+a{color:var(--blue)}
+.top{position:sticky;top:0;z-index:10;background:linear-gradient(var(--bg) 75%,transparent);padding:calc(14px + env(safe-area-inset-top)) 18px 10px;display:flex;justify-content:space-between;align-items:center}
+.brand{font:600 12px var(--mono);letter-spacing:.3em;color:var(--lime)}
+.live{display:flex;gap:7px;align-items:center;font:12px var(--mono);color:var(--muted)}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--muted);flex:none}
+.dot.ok{background:var(--lime);box-shadow:0 0 10px var(--lime);animation:p 2s infinite}.dot.bad{background:var(--red)}.dot.warn{background:var(--amber)}
+@keyframes p{50%{opacity:.45}}
+main{max-width:560px;margin:0 auto;padding:4px 16px 20px}
+.page{display:none}.page.on{display:block}
+.eyebrow{font:600 12px var(--mono);letter-spacing:.3em;color:var(--amber);margin:24px 4px 12px;text-transform:uppercase}
+.card{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:20px;margin-bottom:14px}
+.status{display:flex;align-items:center;gap:10px;font:600 14px var(--mono);letter-spacing:.2em;text-transform:uppercase}
+.status.run{color:var(--lime)}.status.pause{color:var(--amber)}.status.off{color:var(--muted)}.status.win{color:var(--green)}
+.big{font:700 clamp(40px,13vw,54px)/1 var(--mono);letter-spacing:-.03em;margin:18px 0 8px}
+.big small{font-size:.55em;margin-left:8px}
+.sub{color:var(--muted)}
+.sub{font-size:12.5px !important;line-height:1.45}
+.btn.sm{min-height:34px;font-size:13px}
+.bar{height:9px;border-radius:9px;background:#1b2a1f;overflow:hidden;margin:16px 0 2px}.bar i{display:block;height:100%;background:var(--lime);min-width:5px;border-radius:9px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px 14px;margin-top:18px}
+.k{font:12.5px var(--mono);color:var(--muted)}
+.v{font:600 16.5px var(--mono);margin-top:3px;overflow-wrap:anywhere}
+.v.txt{font:500 15px var(--sans)}
+.sep{height:1px;background:var(--line);margin:18px 0}
+.up{color:var(--green)}.down{color:var(--red)}.mut{color:var(--muted)}.amber{color:var(--amber)}
+.think{margin-top:18px;padding:14px;border-radius:14px;background:var(--card2);font-style:italic;color:#cfe0d3}
+.think b{font-style:normal;display:block;font:600 11px var(--mono);letter-spacing:.2em;color:var(--lime);margin-bottom:6px}
+.range{position:relative;height:30px;margin:16px 2px 2px}
+.range .t{position:absolute;top:12px;left:0;right:0;height:6px;border-radius:6px;background:linear-gradient(90deg,rgba(239,83,80,.6),#24352a 50%,rgba(74,222,128,.6))}
+.range .e{position:absolute;top:6px;width:2px;height:18px;background:var(--muted)}
+.range .n{position:absolute;top:5px;width:20px;height:20px;margin-left:-10px;border-radius:50%;background:var(--text);border:4px solid var(--bg)}
+.rl{display:flex;justify-content:space-between;font:11.5px var(--mono);color:var(--muted)}
+.btns{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 0 14px}
+.btn{min-height:54px;border-radius:16px;background:var(--card2);border:1px solid var(--line);font:600 16px var(--sans);padding:0 14px}
+.btn.go{background:var(--lime);color:#0b1405;border-color:var(--lime)}.btn.red{background:var(--red);color:#fff;border-color:var(--red)}
+.btn.sm{min-height:40px;font-size:14px;border-radius:12px}
+.btn:active{transform:scale(.98)}.btn:focus-visible{outline:3px solid var(--lime);outline-offset:2px}
+.addr{font:13.5px var(--mono);overflow-wrap:anywhere;margin:10px 0}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:13px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+.l1{font:600 14px var(--mono);letter-spacing:.05em}.l2{font:12px var(--mono);color:var(--muted);margin-top:3px}
+.r{text-align:right;font:600 14.5px var(--mono);white-space:nowrap}
+#p-home .eyebrow{margin:14px 4px 8px;font-size:11px;letter-spacing:.22em}
+#p-home .card{padding:14px 16px;border-radius:18px;margin-bottom:10px}
+#p-home .status{font-size:12px;letter-spacing:.14em}
+#p-home .big{font-size:clamp(28px,9vw,36px);margin:10px 0 4px}
+#p-home .bar{margin:8px 0 0;height:6px}
+#p-home .grid{grid-template-columns:repeat(4,1fr);gap:8px 10px;margin-top:10px}
+#p-home .grid.g3{grid-template-columns:repeat(3,1fr)}
+#p-home .k{font-size:10.5px}
+#p-home .v{font-size:13px}
+#p-home .v.txt{font-size:13.5px;line-height:1.4}
+#p-home .sep{margin:10px 0}
+#p-home .btns{gap:10px;margin:0 0 10px}
+#p-home .btns .btn{min-height:44px;font-size:14.5px}
+#p-home .think{margin-top:10px;padding:10px 12px;font-size:13px}
+#p-home details{margin-top:8px}
+#p-home summary{font:600 11px var(--mono);letter-spacing:.14em;color:var(--muted);cursor:pointer;list-style:none;padding:4px 0}
+#p-home summary::-webkit-details-marker{display:none}
+#p-home details[open] summary{color:var(--lime)}
+.sum{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0 2px}
+.sum a{display:block;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px;color:inherit;text-decoration:none}
+.sum .n{font:700 22px/1.1 var(--mono);margin:6px 0 2px}
+.sum .t{font:600 10.5px var(--mono);letter-spacing:.14em;color:var(--muted);text-transform:uppercase;display:flex;align-items:center;gap:6px}
+[data-tip]{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;cursor:help}
+[data-tip] .k::after,.k[data-tip]::after{content:" ⓘ";opacity:.55}
+.tip{position:fixed;z-index:60;max-width:min(300px,86vw);background:#e9f5d8;color:#0c130e;border-radius:12px;padding:10px 12px;font:500 13px/1.4 var(--sans);box-shadow:0 10px 30px rgba(0,0,0,.5);pointer-events:none}
+.pill{font:600 10.5px var(--mono);letter-spacing:.1em;padding:4px 9px;border-radius:99px;background:var(--card2);color:var(--muted)}
+.chips{display:flex;gap:8px;margin-bottom:14px;overflow-x:auto}
+.chip{padding:9px 15px;border-radius:99px;background:var(--card);border:1px solid var(--line);font:13px var(--mono);white-space:nowrap}
+.chip.on{background:var(--lime);color:#0b1405;border-color:var(--lime)}
+table{width:100%;border-collapse:collapse;font:12.5px var(--mono)}th,td{padding:8px 4px;border-bottom:1px solid var(--line);text-align:right}th:first-child,td:first-child{text-align:left}th{color:var(--muted);font-weight:400}
+.note{font-size:13px;color:var(--muted);text-align:center;margin:6px 10px 18px}
+.warnbox{border:1px solid rgba(242,181,79,.4);background:rgba(242,181,79,.08);color:#f6d79a;border-radius:16px;padding:12px 14px;font-size:12.5px;line-height:1.45;margin-bottom:14px}
+.field{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}.field:last-child{border-bottom:0}
+input[type=checkbox]{accent-color:var(--lime)}
+input[type=range]{width:100%;accent-color:var(--lime);padding:0;border:0;background:none;height:36px}
+input{background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:12px;padding:12px;font:16px var(--mono);width:130px;text-align:right}
+.bubble{max-width:86%;padding:11px 14px;border-radius:16px;margin:8px 0;white-space:pre-wrap;line-height:1.45;font-size:15px}
+.bubble.me{margin-left:auto;background:var(--lime);color:#0b1405;border-bottom-right-radius:5px}
+.bubble.ai{background:var(--card2);border:1px solid var(--line);border-bottom-left-radius:5px}
+.chatbox{display:flex;gap:8px;margin-top:12px;align-items:flex-end}
+.chatbox textarea{flex:1;min-height:48px;max-height:140px;resize:none;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:14px;padding:12px;font:16px var(--sans)}
+.pill.ok{background:rgba(74,222,128,.15);color:var(--green)}.pill.live{background:rgba(239,83,80,.15);color:var(--red)}.pill.mid{background:rgba(242,181,79,.14);color:var(--amber)}
+nav{position:fixed;left:0;right:0;bottom:0;z-index:20;background:rgba(8,16,12,.95);backdrop-filter:blur(14px);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,1fr);padding:8px 6px calc(8px + var(--sb))}
+nav button{display:flex;flex-direction:column;align-items:center;gap:3px;font:11px var(--mono);color:var(--muted);min-height:44px}
+nav svg{width:22px;height:22px}nav button.on{color:var(--lime)}
+.sheet-bg{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:30;display:none;align-items:flex-end}.sheet-bg.on{display:flex}
+.sheet{width:100%;max-width:560px;margin:0 auto;background:var(--card);border-radius:24px 24px 0 0;padding:24px 20px calc(20px + var(--sb))}
+.sheet h3{margin:0 0 6px;font:600 20px var(--sans)}.sheet p{color:var(--muted);margin:0 0 14px}
+.toast{position:fixed;left:50%;bottom:calc(96px + var(--sb));transform:translateX(-50%);background:var(--card2);border:1px solid var(--line);padding:11px 18px;border-radius:14px;z-index:40;max-width:90vw}
+#login{display:none;min-height:100vh;align-items:center;justify-content:center;padding:24px}
+#login input{width:100%;text-align:left;margin:16px 0}
+/* ---- thèmes ---- */
+[data-theme=light]{--bg:#f3f6f1;--card:#fff;--card2:#eef3ea;--line:#d9e3d4;--text:#0f1a12;--muted:#5b6d60;--lime:#3d7a08;--amber:#a86a12;--red:#d23c38;--green:#178a46;--blue:#2563eb;--onlime:#fff;--track:#e1e9dc}
+[data-theme=oled]{--bg:#000;--card:#060908;--card2:#0c120e;--line:#151e18;--track:#111a14}
+[data-theme=light] .think{color:#2c3d31}[data-theme=light] .tip{background:#10170f;color:#eef5ea}
+[data-theme=light] .warnbox{color:#7a4f0d}
+.btn.go,.chip.on,.bubble.me{color:var(--onlime)}
+nav{background:color-mix(in srgb,var(--bg) 94%,transparent) !important}
+.bar,.seg i{background:var(--track)}
+/* ---- statut vivant ---- */
+.dot.pulse{position:relative}.dot.pulse::after{content:"";position:absolute;inset:-5px;border-radius:50%;border:2px solid currentColor;color:inherit;opacity:0;animation:ring 1.8s infinite}
+.dot.ok.pulse::after{color:var(--lime)}.dot.alert{background:var(--amber);box-shadow:0 0 10px var(--amber)}.dot.alert.pulse::after{color:var(--amber)}
+@keyframes ring{0%{transform:scale(.6);opacity:.8}100%{transform:scale(1.7);opacity:0}}
+/* ---- accueil ---- */
+.hero{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:16px 16px 10px;margin:10px 0 10px}
+.hero .t{font:600 10.5px var(--mono);letter-spacing:.2em;color:var(--muted);display:flex;align-items:center;gap:8px}
+.hero .n{font:700 clamp(34px,11vw,44px)/1.05 var(--mono);letter-spacing:-.03em;margin:8px 0 2px}
+.hero .n small{font-size:.5em;margin-left:6px}
+.periods{display:flex;gap:6px;margin:10px 0 4px}.periods button{font:600 11px var(--mono);padding:6px 10px;border-radius:99px;background:var(--card2);color:var(--muted)}.periods button.on{background:var(--lime);color:var(--onlime)}
+.chart{position:relative;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.chart svg{display:block;width:100%}
+.chart .cur{position:absolute;top:0;bottom:16px;width:1px;background:var(--text);opacity:.5;display:none;pointer-events:none}
+.chart .lbl{position:absolute;top:-4px;transform:translateX(-50%);background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:4px 8px;font:600 11.5px var(--mono);white-space:nowrap;display:none;pointer-events:none;z-index:2}
+.flash-up{animation:fu 1s}.flash-down{animation:fd 1s}
+@keyframes fu{0%{box-shadow:0 0 0 2px var(--green) inset}100%{box-shadow:none}}@keyframes fd{0%{box-shadow:0 0 0 2px var(--red) inset}100%{box-shadow:none}}
+/* ---- réglages rapides sur la carte d'un bot ---- */
+.srow{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap}
+.qs{display:flex;flex-direction:column;align-items:flex-end;gap:6px;margin-left:auto}
+.qs .lev{display:flex;gap:4px}.qs .lev button{font:600 10.5px var(--mono);padding:5px 7px;border-radius:8px;background:var(--card2);color:var(--muted);border:1px solid var(--line)}
+.qs .lev button.on{background:var(--lime);color:var(--onlime);border-color:var(--lime)}.qs .lev button.hot.on{background:var(--amber);border-color:var(--amber)}
+.seg{display:flex;align-items:center;gap:6px;font:600 9.5px var(--mono);letter-spacing:.08em;color:var(--muted)}
+.seg span.bars{display:flex;gap:3px}.seg i{display:block;width:16px;height:8px;border-radius:3px;cursor:pointer}
+.seg i.on{background:var(--lime)}.seg i.on.hot{background:var(--amber)}.seg i.on.red{background:var(--red)}
+.qs .tg{font:600 10px var(--mono);padding:5px 8px;border-radius:8px;background:var(--card2);color:var(--muted);border:1px solid var(--line)}.qs .tg.on{background:var(--amber);color:#1a1205;border-color:var(--amber)}
+/* ---- barre stop → objectif ---- */
+.pbar{position:relative;height:34px;margin:14px 2px 0}
+.pbar .t{position:absolute;top:13px;left:0;right:0;height:8px;border-radius:8px;background:linear-gradient(90deg,rgba(239,83,80,.55),var(--track) 45%,rgba(74,222,128,.55))}
+.pbar .f{position:absolute;top:13px;height:8px;border-radius:8px}
+.pbar .m{position:absolute;top:7px;width:2px;height:20px;background:var(--muted)}
+.pbar .n{position:absolute;top:6px;width:22px;height:22px;margin-left:-11px;border-radius:50%;background:var(--text);border:4px solid var(--card);transition:left .6s}
+.pl{display:flex;justify-content:space-between;font:10.5px var(--mono);color:var(--muted);margin-top:2px}
+/* ---- squelettes de chargement ---- */
+.skel{background:linear-gradient(90deg,var(--card) 25%,var(--card2) 50%,var(--card) 75%);background-size:200% 100%;animation:sk 1.3s infinite;border-radius:14px}
+@keyframes sk{to{background-position:-200% 0}}
+/* ---- agents ---- */
+.agh{display:flex;align-items:center;gap:12px}
+.ava{width:42px;height:42px;border-radius:14px;display:grid;place-items:center;background:var(--card2);border:1px solid var(--line);flex:none;position:relative}
+.ava svg{width:24px;height:24px;color:var(--lime)}
+.ava .zz{position:absolute;right:-4px;bottom:-4px;display:flex;gap:2px;background:var(--card);border:1px solid var(--line);border-radius:99px;padding:3px 4px}
+.ava .zz b{width:4px;height:4px;border-radius:50%;background:var(--lime);animation:bob 1.2s infinite}.ava .zz b:nth-child(2){animation-delay:.2s}.ava .zz b:nth-child(3){animation-delay:.4s}
+@keyframes bob{0%,60%,100%{transform:translateY(0);opacity:.5}30%{transform:translateY(-3px);opacity:1}}
+.mrow{padding:12px 0;border-bottom:1px solid var(--line)}.mrow:last-child{border-bottom:0}
+.mrow .top2{display:flex;justify-content:space-between;align-items:center;gap:8px}
+/* ---- micro ---- */
+#mic{position:fixed;right:16px;bottom:calc(84px + var(--sb));z-index:25;width:52px;height:52px;border-radius:50%;background:var(--card2);border:1px solid var(--line);display:grid;place-items:center;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+#mic svg{width:24px;height:24px;color:var(--lime)}#mic.on{background:var(--lime)}#mic.on svg{color:var(--onlime)}#mic.on::after{content:"";position:absolute;inset:-6px;border-radius:50%;border:2px solid var(--lime);animation:ring 1.4s infinite}
+/* ---- mini-jeu ---- */
+.game .score{display:flex;justify-content:space-between;font:600 12px var(--mono);color:var(--muted);margin-bottom:8px}
+.game .res{font:700 18px var(--sans);text-align:center;margin:8px 0;min-height:26px}
+@media (prefers-reduced-motion:reduce){.dot.ok,.dot.pulse::after,.skel,.ava .zz b,#mic.on::after{animation:none}}
+</style>
+</head>
+<body>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem("pulse_theme")||"dark"}catch(e){}</script>
+<div id="login"><div class="card" style="width:100%;max-width:400px">
+  <div class="brand">PULSE</div>
+  <h2 style="margin:14px 0 4px;font:600 24px var(--sans)">Connexion</h2>
+  <div class="sub">Adresse de ton projet Supabase (ou juste son identifiant) et ton DASHBOARD_TOKEN.</div>
+  <input id="srv" type="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://xxxx.supabase.co" style="margin-bottom:0">
+  <input id="tok" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="DASHBOARD_TOKEN">
+  <label style="display:flex;gap:8px;align-items:center;font-size:14px;color:var(--muted);margin:-6px 0 14px"><input type="checkbox" id="showTok" style="width:auto"> Afficher le mot de passe</label>
+  <button class="btn go" style="width:100%" id="loginBtn">Entrer</button>
+  <div id="loginErr" class="warnbox" style="display:none;margin:14px 0 0"></div>
+</div></div>
+
+<div id="app" style="display:none">
+  <div class="top"><div class="brand">POSTE DE CONTRÔLE</div><div class="live"><span class="dot" id="dot"></span><span id="fresh">connexion…</span></div></div>
+  <main>
+    <div id="alerts"></div>
+    <section class="page on" id="p-home"><div class="skel" style="height:150px;margin:10px 0"></div><div class="sum"><div class="skel" style="height:110px"></div><div class="skel" style="height:110px"></div></div><div class="skel" style="height:260px;margin-top:22px"></div><div class="skel" style="height:260px;margin-top:22px"></div></section>
+    <section class="page" id="p-hist"></section>
+    <section class="page" id="p-bt"></section>
+    <section class="page" id="p-ag"></section>
+    <section class="page" id="p-set"></section>
+  </main>
+  <nav id="nav">
+    <button data-p="home" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12l9-8 9 8M5 10v10h14V10"/></svg>Missions</button>
+    <button data-p="hist"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Historique</button>
+    <button data-p="bt"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 20h18M6 16l4-5 4 3 5-7"/></svg>Backtest</button>
+    <button data-p="ag"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6M11 8v6"/></svg>Agents</button>
+    <button data-p="set"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>Réglages</button>
+  </nav>
+</div>
+
+<div class="sheet-bg" id="sheet"><div class="sheet" id="sheetBody"></div></div>
+<button id="mic" aria-label="Commande vocale" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+
+<script>
+{
+const OPEN = new Set();
+document.addEventListener("toggle", e => { const d = e.target; if (d.dataset?.d) d.open ? OPEN.add(d.dataset.d) : OPEN.delete(d.dataset.d); }, true);
+let TOKEN = "", BASE = "", S = null, PAGE = "home", HF = "all", BT = null, lastOk = 0, seen = 0;
+try { TOKEN = localStorage.getItem("pulse_token") || ""; BASE = localStorage.getItem("pulse_base") || ""; if (BASE && !/\.[a-z]+\/functions/.test(BASE)) BASE = serverUrl(BASE); seen = Number(localStorage.getItem("pulse_seen") || 0); } catch (e) {}
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const nf = (n, d = 2) => n == null || !isFinite(n) ? "—" : Number(n).toLocaleString("fr-FR", {minimumFractionDigits: d, maximumFractionDigits: d});
+const px = n => { if (n == null || !isFinite(n)) return "—"; const a = Math.abs(n); return a >= 100 ? nf(n, 2) : a >= 1 ? nf(n, 4) : Number(n).toPrecision(5).replace(".", ","); };
+const sg = (n, d = 2) => n == null || !isFinite(n) ? "—" : (n > 0 ? "+" : "") + nf(n, d);
+const cl = n => n > 0 ? "up" : n < 0 ? "down" : "mut";
+const ago = iso => { if (!iso) return "—"; const s = Math.max(0, (Date.now() - new Date(iso)) / 1000); return s < 60 ? `${s|0} s` : s < 3600 ? `${(s/60)|0} min` : s < 86400 ? `${(s/3600)|0} h` : `${(s/86400)|0} j`; };
+const hhmm = iso => iso ? new Date(iso).toLocaleTimeString("fr-FR", {hour: "2-digit", minute: "2-digit"}) : "—";
+function left(iso) { if (!iso) return "—"; let s = (new Date(iso) - Date.now()) / 1000; if (s <= 0) return "dépassée";
+  const d = Math.floor(s / 86400); s -= d * 86400; const h = Math.floor(s / 3600); s -= h * 3600; const m = Math.floor(s / 60);
+  return `${d}j ${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`; }
+
+function toast(m) { const t = document.createElement("div"); t.className = "toast"; t.textContent = m; document.body.appendChild(t); setTimeout(() => t.remove(), 2600); }
+function sheet(htmlStr) { $("#sheetBody").innerHTML = htmlStr; $("#sheet").classList.add("on"); }
+function closeSheet() { $("#sheet").classList.remove("on"); }
+$("#sheet").addEventListener("click", e => { if (e.target.id === "sheet") closeSheet(); });
+
+async function api(path, opts = {}) {
+  let r;
+  try { r = await fetch(BASE + path, {...opts, headers: {"x-token": TOKEN, "content-type": "application/json"}}); }
+  catch (e) { throw new Error(`Serveur injoignable (${BASE}). Vérifie l'identifiant du projet, ou la fonction n'a pas démarré.`); }
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { showLogin(j.error === "token invalide" ? "Mot de passe (DASHBOARD_TOKEN) incorrect." : (j.error || "Accès refusé.")); throw new Error("auth"); }
+  if (!r.ok) { const m = j.error || j.message || j.msg || `Erreur serveur ${r.status}`; if (lastOk) toast(m); throw new Error(m); }
+  return j;
+}
+function showLogin(err) { $("#login").style.display = "flex"; $("#app").style.display = "none";
+  const box = $("#loginErr"); if (box) { box.style.display = err ? "block" : "none"; box.textContent = err || ""; } if (BASE) $("#srv").value = BASE.replace(/\/functions\/v1\/pulse$/, ""); }
+/** Accepte « abcd1234 », « abcd1234.supabase.co » ou l'URL complète. */
+function serverUrl(v) {
+  v = v.trim().replace(/\s+/g, "").replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  if (!v) return "";
+  if (!v.includes(".")) v += ".supabase.co";          // « abcd » → « abcd.supabase.co », avec ou sans https://
+  return "https://" + v + "/functions/v1/pulse"; }
+$("#showTok").onchange = e => { $("#tok").type = e.target.checked ? "text" : "password"; };
+$("#loginBtn").onclick = () => { BASE = serverUrl($("#srv").value); TOKEN = $("#tok").value.trim();
+  if (!BASE || !TOKEN) return toast("Remplis les deux champs");
+  try { localStorage.setItem("pulse_token", TOKEN); localStorage.setItem("pulse_base", BASE); } catch (e) {}
+  const box = $("#loginErr"); box.style.display = "block"; box.textContent = "Connexion…"; refresh(); };
+
+$("#nav").onclick = e => { const b = e.target.closest("button"); if (b) go(b.dataset.p); };
+function go(p) { PAGE = p; if (p === "set") $("#p-set").innerHTML = ""; if (p === "ag") loadAg(); if (p === "hist") loadReport(); if (p === "home") loadCurve(); document.querySelectorAll("#nav button").forEach(x => x.classList.toggle("on", x.dataset.p === p));
+  document.querySelectorAll(".page").forEach(x => x.classList.toggle("on", x.id === "p-" + p)); render(); scrollTo(0, 0); }
+
+async function refresh() {
+  try { S = await api("/api/state"); lastOk = Date.now(); $("#login").style.display = "none"; $("#app").style.display = "block"; $("#mic").style.display = "grid"; notifyNew(); if (!CURVE) loadCurve(); if (!SCRUB) render(); else fresh(); }
+  catch (e) { if (!lastOk && e.message !== "auth") showLogin(e.message); fresh(); }
+}
+function fresh() { const s = lastOk ? (Date.now() - lastOk) / 1000 : 999, ok = s < 10;
+  $("#dot").className = "dot " + (ok ? "ok" : "bad"); $("#fresh").textContent = ok ? "en direct" : lastOk ? `hors ligne · ${s|0} s` : "connexion…"; }
+
+async function notifyNew() {
+  const all = ["spot", "perps"].flatMap(k => S.bots[k].trades).filter(t => new Date(t.created_at).getTime() > seen);
+  if (!all.length) return;
+  seen = Math.max(...all.map(t => new Date(t.created_at).getTime())); try { localStorage.setItem("pulse_seen", seen); } catch (e) {}
+  try { navigator.vibrate?.([35, 60, 35]); } catch (e) {} // petite vibration à chaque trade
+  for (const t of all.slice(0, 3)) {
+    const act = (t.action || t.side || "").toUpperCase();
+    const msg = `${{BUY: "ACHAT", SELL: "VENTE", OPEN: "OUVERTURE", CLOSE: "FERMETURE", DEPOSIT: "DÉPÔT", WITHDRAW: "RETRAIT"}[act] || act} ${t.symbol || t.asset || ""}${t.pnl_usd != null ? " · " + sg(t.pnl_usd) + " $" : ""}`;
+    if (document.hidden && "Notification" in window && Notification.permission === "granted") {
+      const reg = await navigator.serviceWorker?.getRegistration(); reg?.showNotification("Pulse", {body: msg, icon: "icon-192.png"});
+    } else toast(msg);
+  }
+}
+
+const STATUS = {running: ["run", "En mission"], paused: ["pause", "En pause"], stopped: ["off", "Arrêté"], success: ["win", "Mission réussie"], destroyed: ["off", "Terminée"]};
+
+/** Alertes : pilote sans stratégie, capital trop faible pour le nombre de positions. */
+function alerts(kind, b) {
+  const c = b.config || {}, sc = S.bots.spot.config || {}, out = [];
+  const plans = kind === "spot" ? (c.plans || []) : (c.plans || []);
+  if ((b.status === "running" || b.status === "paused") && c.autopilot && !plans.length)
+    out.push(`Pilote automatique sans stratégie : aucune ne passe tes réglages, ce bot ne tradera pas.${sc.nerve === 3 ? " Ton réglage « Très nerveux » écarte toutes les stratégies lentes : essaie « Nerveux »." : sc.researchAggressive ? "" : " Le mode agressif des agents (Agents) accepterait plus de stratégies, mais moins sûres."}`);
+  const v = Number(b.last_value_usd) - Number(b.vault || 0), n = c.maxPositions || 3;
+  if (v > 0 && kind === "perps") {
+    const min = S.rules.perps?.minCollateralUsd ?? 10, fit = Math.floor(v / min);
+    if (fit < Math.min(n, Math.max(1, plans.length || 1))) out.push(fit < 1 ? `Capital trop faible : Jupiter exige ${min} $ de collatéral par position, il n'y a que ${nf(v)} $. Aucune position perps possible.` : `Capital : ${nf(v)} $ permet au plus ${fit} position(s) perps (${min} $ de collatéral minimum chacune), pas ${n}.`);
+  }
+  if (v > 0 && kind === "spot" && v / n < 4) out.push(`Capital faible : ${nf(v)} $ pour ${n} positions, soit ${nf(v / n)} $ chacune (ordre minimum 2 $). Réduis le nombre de positions dans Réglages → Protections, ou ajoute des USDC.`);
+  return out.map(t => `<div class="warnbox" style="margin-top:10px">⚠ ${esc(t)}</div>`).join("");
+}
+function bilanCard() {
+  const b = S.bilan; if (!b) return "";
+  return `<div class="card" style="padding:10px 16px"><details data-d="bilan" style="margin:0"><summary>▸ BILAN DU SOIR · ${new Date(b.created_at).toLocaleDateString("fr-FR", {weekday: "long", day: "numeric", month: "long"}).toUpperCase()}</summary>
+    <p class="sub" style="margin:8px 0 0;font-size:13px !important">${esc(b.detail)}</p></details></div>`;
+}
+/** Les deux sommes en haut de l'écran, d'un coup d'œil. */
+function summary() {
+  const tile = (k, label) => { const b = S.bots[k], [sc, st] = STATUS[b.status] || ["off", b.status];
+    const v = b.last_value_usd, start = b.start_value_usd, g = v != null && start ? v - start : null;
+    const pos = (b.positions || []).map(p => k === "perps" ? `${p.side === "short" ? "SHORT" : "LONG"} ${p.symbol}` : p.symbol).join(", ");
+    return `<a href="#card-${k}"><div class="t"><span class="dot ${dotClass(k)}"></span>${label} · ${st}</div>
+      <div class="n" data-roll="tile-${k}" data-v="${v ?? ""}">${nf(v)} $</div><div class="k ${g == null ? "" : cl(g)}">${g == null ? "—" : `${sg(g)} $ (${sg(g / start * 100)} %)`}${pos ? ` · ${esc(pos)}` : ""}</div>${spark(b.curve)}</a>`; };
+  const br = S.protections?.breakerTrippedAt ? `<div class="warnbox" style="margin-top:10px">⚠ Disjoncteur déclenché ${ago(new Date(S.protections.breakerTrippedAt).toISOString())} : les deux bots ont été arrêtés après une perte de plus de ${S.protections.breakerPct} %. Relance une mission quand tu es prêt.</div>` : "";
+  return `${hero()}<div class="sum">${tile("spot", "Bot 1")}${tile("perps", "Bot 2")}</div>${br}${staleWarn()}`;
+}
+/** Courbe du capital (mini graphique) : vert si au-dessus du point de départ, rouge sinon. */
+function spark(c) {
+  if (!c || c.length < 2) return `<div class="l2" style="margin-top:6px;font-size:11px">courbe dans 1 h</div>`;
+  const W = 140, H = 34, vs = c.map(x => x.v), lo = Math.min(...vs), hi = Math.max(...vs), t0 = c[0].t, t1 = c.at(-1).t;
+  const X = t => ((t - t0) / Math.max(1, t1 - t0) * W).toFixed(1), Y = v => (hi > lo ? H - 2 - (v - lo) / (hi - lo) * (H - 4) : H / 2).toFixed(1);
+  const up = vs.at(-1) >= vs[0], col = up ? "var(--green)" : "var(--red)";
+  const pts = c.map(x => `${X(x.t)},${Y(x.v)}`).join(" ");
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="none" style="display:block;margin-top:6px">
+    <polygon points="0,${H} ${pts} ${W},${H}" fill="${col}" opacity=".12"/><polyline points="${pts}" fill="none" stroke="${col}" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>
+    <div class="l2" style="font-size:10.5px;display:flex;justify-content:space-between"><span>${ago(new Date(t0).toISOString())}</span><span>${nf(lo)}–${nf(hi)} $</span></div>`;
+}
+
+function missionCard(kind, title) {
+  const b = S.bots[kind], m = b.memory, br = b.brain, [sc, st] = STATUS[b.status] || ["off", b.status];
+  const value = b.last_value_usd, start = b.start_value_usd, goal = b.goal_usd;
+  const gain = value != null && start ? value - start : null;
+  const prog = value != null && goal ? Math.min(100, value / goal * 100) : 0;
+  const list = b.positions || [];
+  const inPos = list.length > 0;
+  const posBlock = p => {
+    const cur = p.live?.price, entry = p.entry, stop = p.stop, side = p.side;
+    return `<div class="sep"></div>
+      <div class="grid g3" style="margin-top:0">
+        <div><div class="k">Position</div><div class="v">${kind === "perps" ? (side === "short" ? "SHORT ▼ " : "LONG ▲ ") : ""}${esc(p.symbol)}${p.interval === "15m" ? ' <span class="mut" style="font-weight:400">15m</span>' : ""}</div></div>
+        <div><div class="k">Résultat${kind === "perps" ? " (cours)" : ""}</div><div class="v ${cl(p.live?.pnlPct)}">${sg(p.live?.pnlPct)} %</div></div>
+        <div><div class="k">Depuis</div><div class="v">${p.openedAt ? ago(new Date(p.openedAt).toISOString()) : "—"}</div></div>
+        <div><div class="k">Entrée</div><div class="v">${px(entry)} $</div></div>
+        <div><div class="k">Cours</div><div class="v">${px(cur)} $</div></div>
+        <div data-tip="${p.partialDone ? (kind === "spot" ? "La moitié a déjà été vendue avec un gain, et le stop du reste est au prix d'entrée : cette position ne peut plus perdre." : "Le gain a atteint 1,5 fois le risque : le stop est remonté au prix d'entrée, la position ne peut plus perdre.") : "Le stop suit le prix : il ne descend jamais, il monte quand la position gagne."}"><div class="k">Stop</div><div class="v amber">${px(stop)} $${p.partialDone ? " 🔒" : ""}</div></div>
+      </div>
+      ${posBar(p)}
+      <button class="btn sm" style="width:100%;margin-top:10px" data-chart="${kind}|${esc(p.symbol)}|${p.interval === "15m" ? "15m" : "1h"}">📈 Graphique et trades</button>`;
+  };
+  const pos = list.map(posBlock).join("");
+  const running = b.status === "running", paused = b.status === "paused";
+  const wallet = S.wallets[kind];
+  return `<div class="eyebrow" id="card-${kind}">${title}</div>
+  <div class="card">
+    <div class="srow"><div class="status ${sc}"><span class="dot ${dotClass(kind)}"></span>${st}${m.pending ? ' <span class="pill">tx en cours</span>' : ""}</div>${quickSettings(kind)}</div>
+    <div class="big" data-roll="big-${kind}" data-v="${value ?? ""}">${nf(value)}<small>$</small></div>
+    <div class="sub">sur un objectif de ${nf(goal, 0)} $${start ? ` · départ ${nf(start)} $` : ""}</div>
+    <div class="bar"><i style="width:${prog}%"></i></div>
+    <div class="grid">
+      <div><div class="k">Gain</div><div class="v ${cl(gain)}">${gain == null ? "—" : `${sg(gain)} $<br>${sg(gain / start * 100)} %`}</div></div>
+      <div><div class="k">Échéance</div><div class="v amber">${left(b.end_at)}</div></div>
+      <div><div class="k">Contrôle</div><div class="v">${hhmm(b.last_tick_at)}</div></div>
+      <div><div class="k">Risque</div><div class="v">${br ? nf(br.risk * 100, 1) + " %" : "—"}${br && br.streak ? ` <span class="${br.streak > 0 ? "up" : "down"}">${br.streak > 0 ? "▲" + br.streak : "▼" + -br.streak}</span>` : ""}</div></div>
+    </div>
+    ${alerts(kind, b)}
+    ${b.vault ? `<div class="l2" style="margin-top:8px" data-tip="Coffre à gains : une part de chaque gain est mise de côté et n'est plus jamais retradée. Elle reste dans le wallet du bot, tu peux la retirer quand tu veux.">🔐 Coffre : <b>${nf(b.vault)} $</b> mis de côté, jamais retradés</div>` : ""}
+    <div class="sep"></div>
+    <div class="k">Dernière action</div><div class="v txt">${esc(b.last_message)}</div>
+    ${pos}
+    ${m.mindset || (!inPos && m.signal) ? `<details data-d="think-${kind}"><summary>▸ CE QUE PENSE LE BOT</summary>
+      ${m.mindset ? `<div class="think">${esc(m.mindset)}</div>` : ""}
+      ${!inPos && m.signal ? `<div class="k" style="margin-top:10px">Dernière analyse</div><div class="l2" style="line-height:1.5">${esc(m.signal)}</div>` : ""}</details>` : ""}
+  </div>
+  <div class="btns">
+    ${running ? `<button class="btn" data-act="pause" data-k="${kind}">Pause</button>`
+      : `<button class="btn go" data-act="start" data-k="${kind}">${paused ? "Reprendre" : "Lancer la mission"}</button>`}
+    <button class="btn red" data-act="stop" data-k="${kind}">Arrêt d'urgence</button>
+  </div>
+  <div class="card" style="padding:10px 16px"><details data-d="wallet-${kind}" style="margin:0"><summary>▸ ${kind === "spot" ? "PORTEFEUILLE DU ROBOT" : "PORTEFEUILLE PERPS"}</summary>
+    ${wallet ? `<div class="addr">${esc(wallet)}</div><button class="btn sm" data-copy="${esc(wallet)}">Copier l'adresse</button>
+      <a class="btn sm" style="margin-top:8px;display:block;text-align:center;text-decoration:none" href="https://solscan.io/account/${encodeURIComponent(wallet)}#portfolio" target="_blank" rel="noopener">Voir ses jetons sur Solscan</a>
+      <button class="btn sm" style="margin-top:8px" data-rebase="${kind}">Remettre le gain à zéro</button>
+      <p class="sub" style="margin:12px 0 0">Dépose des USDC (Solana) + environ 0,03 SOL pour les frais. ${kind === "perps" ? "Minimum 10 $ d'USDC pour ouvrir une position." : ""}</p>`
+      : `<p class="sub" style="margin:8px 0 0">Secret ${kind === "spot" ? "BOT_WALLET_PRIVATE_KEY" : "PERPS_WALLET_PRIVATE_KEY"} absent dans Supabase (Edge Functions → Secrets).</p>`}
+  </details></div>`;
+}
+
+function render() {
+  fresh(); if (!S) return;
+  let a = "";
+  if (!S.secrets.customRpc) a += `<div class="warnbox">RPC Solana public utilisé : ajoute le secret SOLANA_RPC_URL (ton lien Helius) dans Supabase.</div>`;
+  $("#alerts").innerHTML = a;
+  const sc = S.bots.spot.config || {};
+  const spotStrat = sc.autopilot ? `Pilote auto${sc.plans?.length ? " · " + sc.plans.map(p => p.symbol + (p.interval === "15m" ? " 15m" : "")).join(", ") : " · en attente"}`
+    : sc.plans?.length ? `Chercheur · ${sc.plans.map(p => p.symbol).join(", ")}` : sc.strategy === "rsi" ? (sc.rsi.naive ? "RSI naïf" : "RSI") : "Tendance";
+  if (PAGE === "home") { $("#p-home").innerHTML = summary() + missionCard("spot", `Bot 1 · Spot Solana · ${spotStrat}`) + missionCard("perps", `Bot 2 · Perps · ${perpsLabel()}`) + bilanCard() + rulesNote();
+    document.querySelectorAll("#p-home details[data-d]").forEach(d => { d.open = OPEN.has(d.dataset.d); }); // volets ouverts conservés au rafraîchissement
+    rolls(); bindChart(); }
+  if (PAGE === "hist") renderHist();
+  if (PAGE === "bt") renderBt();
+  if (PAGE === "ag" && !$("#p-ag").innerHTML) renderAg();
+  if (PAGE === "set" && !$("#p-set").innerHTML) renderSet(); // dessinée une seule fois : une saisie en cours n'est jamais effacée
+}
+
+function biasText(b) {
+  if (b === 0) return "Longs et shorts à égalité";
+  if (b === 100) return "Longs seulement";
+  if (b === -100) return "Shorts seulement";
+  return b > 0 ? `Longs à 100 %, shorts à ${100 - b} %` : `Shorts à 100 %, longs à ${100 + b} %`;
+}
+function perpsLabel() {
+  const c = S.bots.perps.config || {aggr: 1, maxLev: 3, bias: 0};
+  const lvl = c.autopilot && !c.pilotAggressive ? Math.min(c.aggr ?? 1, 1) : (c.aggr ?? 1);
+  const plan = c.plans?.length ? ` · ${c.plans.map(p => p.asset + (p.interval === "15m" ? " 15m" : "")).join(", ")}` : "";
+  return `${c.autopilot ? "Pilote auto" + (plan || " · en attente") : plan.replace(/^ · /, "")}${c.autopilot || plan ? " · " : ""}${S.rules.aggrLevels?.[lvl]?.name || ""} · x${c.maxLev ?? 3} max${c.bias ? " · " + biasText(c.bias) : ""}`;
+}
+function perpsCard() {
+  const c = S.bots.perps.config || {aggr: 1, maxLev: 3, bias: 0}, levs = S.rules.leverages || [3, 5, 10, 100, 250];
+  return `<div class="eyebrow">Bot perps · agressivité, levier et direction</div><div class="card">
+    <div class="k">Agressivité</div>
+    <input type="range" id="paggr" min="0" max="${(S.rules.aggrLevels || []).length - 1}" step="1" value="${c.aggr ?? 1}">
+    <div class="rl"><span>− Prudent</span><span>Très agressif +</span></div>
+    <div class="v txt" id="paggrName" style="margin-top:10px;text-align:center">${esc(S.rules.aggrLevels?.[c.aggr ?? 1]?.name || "")}</div>
+    <p class="sub" id="pmodeTxt" style="margin:6px 0 4px">${modeText(c.aggr ?? 1)}</p>
+    <div class="sep"></div>
+    <div class="k">Levier maximum</div>
+    <div class="chips" style="margin:8px 0 0">${levs.map(l => `<button class="chip ${c.maxLev === l ? "on" : ""}" data-lev="${l}">x${l}</button>`).join("")}</div>
+    <p class="sub" id="levTxt" style="margin:6px 0 4px">${levText(c.maxLev)}</p>
+    <div class="sep"></div>
+    <div class="k">Longs / shorts</div>
+    <input type="range" id="pbias" min="-100" max="100" step="25" value="${c.bias}">
+    <div class="rl"><span>Shorts</span><span>Équilibré</span><span>Longs</span></div>
+    <div class="v txt" id="pbiasTxt" style="margin-top:10px;text-align:center">${biasText(c.bias)}</div>
+    <p class="sub" style="margin:8px 0 0">Le côté favorisé garde sa taille normale, l'autre est réduit, ou coupé à fond de barre. Le bot n'entre toujours que sur un vrai signal.</p>
+    <button class="btn go sm" style="width:100%;margin-top:14px" id="savePerps" data-lev="${c.maxLev}">Enregistrer</button>
+  </div>`;
+}
+function modeText(i) {
+  const L = S.rules.aggrLevels?.[i]; if (!L) return "";
+  const c = S.bots.perps.config || {};
+  const capped = c.autopilot && !c.pilotAggressive && i > 1;
+  return `${i >= 3 ? "⚠ " : ""}Risque ×${String(L.riskMult).replace(".", ",")} (jusqu'à ${nf(L.maxRisk * 100, 1)} % du capital perdu si le stop est touché), perte max ${nf(L.dailyLoss * 100, 1)} % par jour.${i >= 3 ? " Il trade même quand aucun réglage n'a fait ses preuves sur 60 jours." : ""}${capped ? " Pilote automatique actif : plafonné à « Normal » tant que le mode agressif du chercheur est coupé (Agents)." : ""}`;
+}
+function levText(l) {
+  return `Levier jusqu'à x${l}. La perte au stop dépend de l'agressivité, pas du levier : plus de levier = moins de collatéral bloqué. Le bot réduit toujours le levier pour que son stop soit touché bien avant la liquidation${l >= 100 ? " ; à x" + l + ", une variation d'environ " + nf(100 / l, 1) + " % contre toi suffirait à liquider, donc il ne l'atteindra qu'avec un stop très serré" : ""}.`;
+}
+function rulesNote() {
+  const st = S.rules.strategy, r = S.rules.risk, c = S.bots.spot.config;
+  if (c?.strategy === "rsi") { const p = c.rsi;
+    return `<div class="note">Bot spot · stratégie RSI en bougies 1 h · ${p.naive ? `achat RSI sous ${p.entry}, vente RSI au-dessus de 70, sans filtre de tendance` : `achat quand le RSI(${p.rsiPeriod}) passe sous ${p.entry} au-dessus de la MM${p.smaPeriod}, sortie RSI au-dessus de ${p.exit}`} · stop sous le creux des ${p.swingBars} dernières bougies · risque ${String(p.riskPct).replace(".", ",")} % par trade · une position à la fois</div>`; }
+  return `<div class="note">Suivi de tendance en bougies 1 h · entrée sur cassure en tendance forte · stop initial ${st.stopAtr} ATR puis stop suiveur · risque ${nf(r.perTrade * 100, 1)} % du capital par trade · perte max ${r.dailyLoss * 100} % par jour</div>`;
+}
+
+function renderHist() {
+  const rows = ["spot", "perps"].flatMap(k => S.bots[k].trades.map(t => ({...t, k}))).filter(t => HF === "all" || t.k === HF)
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  const closes = rows.filter(t => t.pnl_usd != null), wins = closes.filter(t => t.pnl_usd > 0);
+  const gw = wins.reduce((s, t) => s + t.pnl_usd, 0), gl = -closes.filter(t => t.pnl_usd <= 0).reduce((s, t) => s + t.pnl_usd, 0);
+  const net = gw - gl, pf = gl ? gw / gl : gw ? Infinity : 0;
+  $("#p-hist").innerHTML = `${reportCard()}<div class="eyebrow">Historique</div>
+    <div class="chips">${[["all", "Tout"], ["spot", "Spot"], ["perps", "Perps"]].map(([k, l]) => `<button class="chip ${HF === k ? "on" : ""}" data-hf="${k}">${l}</button>`).join("")}</div>
+    <div class="card"><div class="grid" style="margin-top:0">
+      <div><div class="k">Trades clôturés</div><div class="v">${closes.length}</div></div>
+      <div><div class="k">Gagnants</div><div class="v">${closes.length ? nf(wins.length / closes.length * 100, 0) + " %" : "—"}</div></div>
+      <div><div class="k">Résultat net</div><div class="v ${cl(net)}">${sg(net)} $</div></div>
+      <div><div class="k">Profit factor</div><div class="v ${pf >= 1 ? "up" : "down"}">${closes.length ? (pf === Infinity ? "∞" : nf(pf)) : "—"}</div></div>
+    </div></div>
+    <div class="card">${rows.map(t => { const act = (t.side || t.action || "").toUpperCase(), sell = act === "SELL" || act === "CLOSE";
+      const label = {BUY: "ACHAT", SELL: "VENTE", OPEN: "OUVRE", CLOSE: "FERME", DEPOSIT: "DÉPÔT", WITHDRAW: "RETRAIT"}[act] || act;
+      const amt = t.amount_usd ?? t.collateral_usd;
+      return `<div class="row" data-tr="${t.k}:${t.id}" style="cursor:pointer"><div><div class="l1"><span class="${act === "DEPOSIT" || act === "WITHDRAW" ? "mut" : sell ? "amber" : "up"}">${label}</span> ${t.k === "perps" && t.side ? esc(t.side.toUpperCase()) + " " : ""}${esc(t.symbol || t.asset)}</div>
+        <div class="l2">${new Date(t.created_at).toLocaleString("fr-FR", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})} · ${esc(t.reason || "")}</div></div>
+        <div class="r">${amt != null ? nf(amt) + " $" : ""}${t.pnl_usd != null ? `<div class="${cl(t.pnl_usd)}">${sg(t.pnl_usd)} $</div>` : ""}
+        ${t.signature ? `<div class="l2"><a href="https://solscan.io/tx/${esc(t.signature)}" target="_blank" rel="noopener">tx ↗</a></div>` : ""}</div></div>`; }).join("") || `<div class="sub">Aucun trade pour l'instant.</div>`}</div>`;
+}
+
+/** « Pourquoi ce trade ? » : raison de l'entrée ou de la sortie, stratégie, stop, durée. */
+function whyTrade(t, k) {
+  const d = t.detail || {}, act = (t.side || t.action || "").toUpperCase(), sell = act === "SELL" || act === "CLOSE";
+  const line = (label, v) => v == null || v === "" ? "" : `<div class="row"><div class="l2">${label}</div><div class="r" style="text-align:right;max-width:62%">${v}</div></div>`;
+  sheet(`<h3>Pourquoi ce trade ?</h3>
+    <p><b>${{BUY: "Achat", SELL: "Vente", OPEN: "Ouverture", CLOSE: "Fermeture", DEPOSIT: "Dépôt", WITHDRAW: "Retrait"}[act] || act} ${esc(t.symbol || t.asset || "")}</b>${k === "perps" && t.side ? ` (${esc(t.side)})` : ""} · ${new Date(t.created_at).toLocaleString("fr-FR", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})}</p>
+    <p>${esc(d.pourquoi || t.reason || "Raison non enregistrée (trade antérieur à cette mise à jour).")}</p>
+    ${sell && d.entree_pourquoi ? `<p class="sub">Entrée : ${esc(d.entree_pourquoi)}</p>` : ""}
+    ${line("Résultat", t.pnl_usd != null ? `<span class="${cl(t.pnl_usd)}">${sg(t.pnl_usd)} $</span>` : "")}
+    ${line("Montant", (t.amount_usd ?? t.collateral_usd) != null ? nf(t.amount_usd ?? t.collateral_usd) + " $" : "")}
+    ${line("Prix d'entrée", d.entree != null ? px(d.entree) + " $" : "")}
+    ${line("Stop", d.stop != null ? px(d.stop) + " $" : "")}
+    ${line("Levier", d.levier != null ? "x" + d.levier : "")}
+    ${line("Durée", d.duree_h != null ? nf(d.duree_h, 1) + " h" : "")}
+    ${line("Stratégie", esc(d.strategie || t.source || ""))}
+    ${line("Coffre après", d.coffre ? nf(d.coffre) + " $" : "")}
+    ${t.signature ? `<p style="margin-top:12px"><a href="https://solscan.io/tx/${esc(t.signature)}" target="_blank" rel="noopener">Voir la transaction ↗</a></p>` : ""}
+    <div class="btns" style="margin-top:12px"><button class="btn" id="sheetCancel">Fermer</button></div>`);
+}
+
+function renderBt() {
+  const el = $("#p-bt");
+  let body = `<div class="eyebrow">Détente</div><div class="card"><div class="agh">${avatar("game")}<div><div class="v txt" style="font-weight:600">🎮 Devine la bougie</div>
+      <div class="l2">${GAME.best ? `Record : ${GAME.best} bonnes réponses d'affilée` : "Hausse ou baisse ? Sur de vrais graphiques passés, sans argent."}</div></div></div>
+      <button class="btn go sm" style="width:100%;margin-top:12px" id="gameStart">Jouer</button></div>
+    <div class="eyebrow">Backtest · 60 jours</div>
+    <div class="card"><p class="sub" style="margin-top:0">Rejoue la stratégie sur les vrais prix des 60 derniers jours, frais inclus, avec les 3 réglages que le bot choisit chaque jour. Simulation du passé : ça ne garantit pas le futur.</p>
+    <button class="btn go" style="width:100%" id="btRun">${BT === "loading" || BT?.partial ? "Calcul en cours…" : "Lancer le backtest"}</button></div>`;
+  if (BT && BT !== "loading") {
+    body += BT.results.map(r => r.error ? `<div class="card"><div class="l1">${esc(r.market)}</div><div class="l2">${esc(r.error)}</div></div>` :
+      `<div class="card"><div class="l1">${esc(r.market)} <span class="mut">· ${r.days} j</span></div>
+      <div style="overflow-x:auto"><table style="margin-top:10px"><tr><th>Réglage</th><th>Trades</th><th>Gagn.</th><th>PF</th><th>Rend.</th><th>DD</th></tr>
+      ${r.presets.map(p => `<tr><td>${esc(p.name)}</td><td>${p.trades}</td><td>${nf(p.winRate, 0)}%</td><td class="${(p.profitFactor ?? 9) >= 1.1 ? "up" : "down"}">${p.profitFactor == null ? "∞" : nf(p.profitFactor)}</td><td class="${cl(p.returnPct)}">${sg(p.returnPct, 1)}%</td><td>${nf(p.maxDrawdownPct, 1)}%</td></tr>`).join("")}</table></div></div>`).join("");
+    body += `<div class="note">PF = profit factor (gains ÷ pertes). Au-dessus de 1,1 : le réglage est rentable sur la période. Le bot n'utilise que ceux-là.</div>`;
+  }
+  // rapport d'apprentissage du bot
+  const reps = ["spot", "perps"].flatMap(k => Object.entries(S.bots[k].brain?.report || {}).map(([m, r]) => ({m, r, k})));
+  if (reps.length) body += `<div class="eyebrow">Ce que le bot a appris aujourd'hui</div><div class="card"><table><tr><th>Marché</th><th>Réglage</th><th>PF</th><th>Rend.</th><th>DD</th></tr>
+    ${reps.map(({m, r}) => `<tr><td>${esc(m)}</td><td>${esc(r.preset)}</td><td>${nf(r.pf)}</td><td class="${cl(r.ret)}">${sg(r.ret, 1)}%</td><td>${nf(r.dd, 1)}%</td></tr>`).join("")}</table></div>`;
+  el.innerHTML = body;
+}
+
+function renderSet() {
+  const s = S.secrets, ok = v => v ? '<span class="up">✓</span>' : '<span class="down">✗</span>';
+  const g = k => S.bots[k];
+  $("#p-set").innerHTML = `<div class="eyebrow">Objectifs</div>
+    ${["spot", "perps"].map(k => `<div class="card"><div class="v txt" style="font-weight:600">${k === "spot" ? "Bot 1 · Spot" : "Bot 2 · Perps"}</div>
+      <label class="field"><span>Objectif ($)</span><input type="number" inputmode="decimal" id="goal-${k}" value="${g(k).goal_usd}"></label>
+      <label class="field"><span>Échéance dans (jours)</span><input type="number" inputmode="numeric" id="days-${k}" placeholder="${g(k).end_at ? Math.max(0, Math.ceil((new Date(g(k).end_at) - Date.now()) / 86400000)) : 30}"></label>
+      <button class="btn sm" style="width:100%;margin-top:12px" data-goal="${k}">Enregistrer</button></div>`).join("")}
+    ${protectionsCard()}
+    ${strategyCard()}
+    ${perpsCard()}
+    <div class="eyebrow">Connexions</div>
+    <div class="card" style="font:14px/2 var(--mono)">${ok(s.spotWallet)} Wallet spot<br>${ok(s.perpsWallet)} Wallet perps<br>${ok(s.customRpc)} RPC Solana privé<br>${ok(s.telegram)} Telegram<br>${ok(s.cron)} Tick automatique chaque minute</div>
+    <div class="eyebrow">Apparence</div>
+    <div class="card"><div class="chips" style="margin:0">${[["dark", "Sombre"], ["light", "Clair"], ["oled", "Noir pur (OLED)"]].map(([k, l]) => `<button class="chip ${THEME === k ? "on" : ""}" data-th="${k}">${l}</button>`).join("")}</div>
+      <p class="sub" style="margin:8px 0 0">Noir pur : idéal sur les écrans OLED, économise la batterie.</p></div>
+    <div class="eyebrow">Notifications sur le téléphone</div>
+    <div class="card">
+      <p class="sub" style="margin:0 0 6px">Trades, alertes (chien de garde, sandwich, réserve de SOL) et bilan du soir, même app fermée.</p>
+      <div class="field"><span>Notifications push</span><button class="btn sm" id="pushOn">${PUSH_ON ? "Activées ✓" : "Activer"}</button></div>
+      ${PUSH_ON ? `<div class="field"><span>Envoyer un test</span><button class="btn sm" id="pushTest">Tester</button></div>` : ""}
+      <p class="sub" style="margin:8px 0 0">Sur Brave : si rien n'arrive, active « Utiliser les services Google pour la messagerie push » dans Réglages → Confidentialité et sécurité, puis réessaie.</p>
+    </div>
+    <div class="eyebrow">Commande vocale</div>
+    <div class="card">
+      <p class="sub" style="margin:0 0 6px">Bouton micro en bas à droite. Exemples : « mets le bot 2 en pause », « levier x5 », « agressivité prudent », « solde », « reprends le bot 1 ». Les ordres sensibles (levier x100 et plus, très agressif, arrêt d'urgence) demandent une confirmation.</p>
+      <label class="field"><span>« Hey Pulse » (app ouverte)</span><input type="checkbox" id="wakeOn" ${WAKE ? "checked" : ""} style="width:26px;height:26px"></label>
+      <p class="sub" style="margin:8px 0 0">${SR ? "L'écoute ne marche que quand l'app est ouverte à l'écran, et consomme un peu plus de batterie." : "⚠ Ce navigateur ne fournit pas la reconnaissance vocale (c'est le cas de Brave). Le micro ouvre une zone de texte : appuie sur le micro de ton clavier pour dicter. « Hey Pulse » et la reconnaissance directe marchent dans Chrome."}</p>
+    </div>
+    <div class="eyebrow">Application</div>
+    <div class="card">
+      <div class="field"><span>Notifications (app ouverte)</span><button class="btn sm" id="notif">${"Notification" in window && Notification.permission === "granted" ? "Activées ✓" : "Activer"}</button></div>
+      <div class="field"><span>Installer l'app</span><button class="btn sm" id="install">Installer</button></div>
+      <div class="field"><span>Se déconnecter</span><button class="btn sm" id="logout">Quitter</button></div>
+    </div>${rulesNote()}`;
+}
+
+function protectionsCard() {
+  const sc = S.bots.spot.config || {}, pc = S.bots.perps.config || {}, R = S.rules;
+  const chips = (group, vals, cur, fmt) => `<div class="chips" style="margin:6px 0 0">${vals.map(v => `<button class="chip ${v === cur ? "on" : ""}" data-pr="${group}" data-v="${v}">${fmt(v)}</button>`).join("")}</div>`;
+  const tog = (id, on, label) => `<label class="field"><span>${label}</span><input type="checkbox" id="${id}" ${on ? "checked" : ""} style="width:26px;height:26px"></label>`;
+  return `<div class="eyebrow">Protections</div><div class="card" id="protCard">
+    <div class="k" data-tip="Nombre de positions ouvertes en même temps. Avec plusieurs positions, la perte totale si tous les stops sont touchés reste plafonnée (3 % du capital en spot, 1,5 fois le risque max en perps).">Positions simultanées</div>
+    <div class="l2" style="margin-top:6px">Bot 1 · spot</div>${chips("sp-max", [1, 2, 3], sc.maxPositions ?? 3, v => v)}
+    <div class="l2" style="margin-top:8px">Bot 2 · perps (une par marché : SOL, ETH, BTC)</div>${chips("pp-max", [1, 2, 3], pc.maxPositions ?? 3, v => v)}
+    <div class="sep"></div>
+    <div class="k" data-tip="Part de chaque gain mise de côté : elle reste dans le wallet du bot mais n'est plus jamais retradée. Une mauvaise série ne peut pas reprendre ces gains.">Coffre à gains</div>
+    <div class="l2" style="margin-top:6px">Bot 1 · spot</div>${chips("sp-vault", R.vaultSteps || [0, 25, 50, 75], sc.vaultPct ?? 25, v => v ? v + " %" : "aucun")}
+    <div class="l2" style="margin-top:8px">Bot 2 · perps</div>${chips("pp-vault", R.vaultSteps || [0, 25, 50, 75], pc.vaultPct ?? 25, v => v ? v + " %" : "aucun")}
+    <div class="sep"></div>
+    <div class="k" data-tip="Si la valeur totale des deux bots baisse de plus de ce pourcentage depuis le départ, tout s'arrête : positions fermées, bots arrêtés, alerte envoyée.">Disjoncteur global</div>
+    ${chips("breaker", R.breakerSteps || [0, 10, 15, 20, 30], sc.breakerPct ?? 15, v => v ? "−" + v + " %" : "coupé")}
+    <div class="sep"></div>
+    ${tog("prSpPartial", sc.partialTp !== false, "Prise de bénéfices partielle (spot)")}
+    <p class="sub" style="margin:0 0 6px">À +${String(R.partial?.atR ?? 1.5).replace(".", ",")} fois le risque, la moitié est vendue et le stop du reste passe au prix d'entrée.</p>
+    ${tog("prPpPartial", pc.partialTp !== false, "Sécuriser les gains (perps)")}
+    <p class="sub" style="margin:0 0 6px">À +${String(R.partial?.atR ?? 1.5).replace(".", ",")} fois le risque, le stop passe au prix d'entrée : la position ne peut plus perdre.</p>
+    ${tog("prFilter", sc.marketFilter !== false, "Filtre BTC (spot)")}
+    <p class="sub" style="margin:0 0 6px">Pas d'achat spot quand le Bitcoin perd 6 % en 24 h, ou 3 % en étant sous sa moyenne 200 h.</p>
+    <button class="btn go sm" style="width:100%;margin-top:10px" id="saveProt">Enregistrer les protections</button>
+  </div>`;
+}
+function strategyCard() {
+  const c = S.bots.spot.config || {strategy: "tendance", rsi: {}}, p = c.rsi, rsi = c.strategy === "rsi";
+  const f = (id, label, v, step = "1") => `<label class="field"><span>${label}</span><input type="number" inputmode="decimal" step="${step}" id="${id}" value="${v}"></label>`;
+  return `<div class="eyebrow">Stratégie du bot spot</div><div class="card">
+    <div class="chips" style="margin-bottom:6px">
+      <button class="chip ${!rsi ? "on" : ""}" data-strat="tendance">Suivi de tendance</button>
+      <button class="chip ${rsi ? "on" : ""}" data-strat="rsi">RSI</button></div>
+    <p class="sub" style="margin:8px 0 4px">${rsi ? "Achète les excès de baisse dans une tendance haussière, revend au rebond." : "Achète les cassures en tendance forte, laisse courir avec un stop suiveur. Le bot ajuste lui-même ses réglages chaque jour."}</p>
+    <div id="rsiFields" style="${rsi ? "" : "display:none"}">
+      ${f("r-period", "Période du RSI", p.rsiPeriod)}
+      ${f("r-entry", "Seuil d'entrée (RSI sous…)", p.entry)}
+      ${f("r-exit", "Seuil de sortie (RSI au-dessus de…)", p.exit)}
+      ${f("r-sma", "Période de la moyenne", p.smaPeriod)}
+      ${f("r-swing", "Bougies pour le creux (stop)", p.swingBars)}
+      ${f("r-risk", "Risque par trade (%)", p.riskPct, "0.1")}
+      <label class="field"><span>Mode naïf<br><small class="mut">RSI sous le seuil = achat, au-dessus de 70 = vente, sans filtre de tendance</small></span><input type="checkbox" id="r-naive" ${p.naive ? "checked" : ""} style="width:26px;height:26px"></label>
+    </div>
+    <button class="btn go sm" style="width:100%;margin-top:14px" id="saveStrat" data-sel="${c.strategy}">Enregistrer la stratégie</button>
+    ${S.bots.spot.position_mint ? `<p class="sub" style="margin:10px 0 0">Une position est ouverte : elle reste gérée avec les règles de la stratégie qui l'a ouverte.</p>` : ""}
+  </div>`;
+}
+
+// ---------------------------------------------------------------- agent chercheur
+let AG = null, AGS = null, CHAT = [], AG_BUSY = false, SW_BUSY = false;
+try { CHAT = JSON.parse(localStorage.getItem("pulse_chat") || "[]"); } catch (e) {}
+async function loadAg() { try { [AG, AGS] = await Promise.all([api("/api/research"), api("/api/agents")]); } catch (e) {} if (PAGE === "ag") renderAg(); }
+function mathCard() {
+  const m = AGS?.math; if (!m) return "";
+  const pct = x => x == null ? "—" : `${nf(x, 1)} %`;
+  const reg = { "tendance": ["ok", "Tendance"], "retour à la moyenne": ["mid", "Retour moy."], "hasard": ["", "Hasard"] };
+  // une ligne par marché : nom, unité, régime actuel ; les chiffres (Hurst, demi-vie) passent en info-bulle
+  const rows = m.insights.map(x => { const now_ = x.live_regime || x.regime, [c, label] = reg[now_] || ["", now_];
+    const name = String(x.market).replace(/ · 15 min$/, "").replace(/^(Spot|Perps) /, "");
+    const tip = `Hurst ${nf(x.hurst)}${x.half_life ? ` · demi-vie ${nf(x.half_life, 0)} bougies` : ""}${x.significant ? " · effet significatif" : ""}`;
+    return `<div class="row" style="padding:7px 0" data-tip="${esc(tip)}"><div class="l1" style="font-size:14px">${esc(name)} <span class="mut" style="font-weight:400">${/^Perps/.test(x.market) ? "perps" : "spot"} · ${x.interval === "15m" ? "15 min" : "1 h"}</span></div><span class="pill ${c}">${label}</span></div>`; }).join("");
+  const trend = m.insights.filter(x => (x.live_regime || x.regime) === "tendance").length;
+  return `<div class="eyebrow">Agent mathématicien</div><div class="card">
+    <div class="agh">${avatar("math", true)}<div class="status run" style="font-size:12px;letter-spacing:.12em">Analyse les marchés à chaque cycle</div></div>
+    <p class="sub" style="margin:10px 0 0">Il dit si chaque marché suit une tendance, revient à la moyenne ou joue au hasard, et propose des réglages au chercheur.</p>
+    <div class="grid"><div><div class="k">Ses idées validées</div><div class="v">${pct(m.stats.math.rate)}</div><div class="l2">${m.stats.math.promising} / ${m.stats.math.tested}</div></div>
+      <div><div class="k">Idées du chercheur</div><div class="v">${pct(m.stats.chercheur.rate)}</div><div class="l2">${m.stats.chercheur.promising} / ${m.stats.chercheur.tested}</div></div></div>
+    ${rows ? `<details data-d="math-list" style="margin:10px 0 0"><summary>▸ ${m.insights.length} MARCHÉS · ${trend} EN TENDANCE</summary>${rows}</details>` : `<p class="sub" style="margin:10px 0 0">Première analyse dans les 5 minutes.</p>`}
+  </div>`;
+}
+function swapCard() {
+  const w = AGS?.swap; if (!w) return "";
+  const line = r => `<div class="row"><div><div class="l1">${r.action === "vente" ? "VENTE" : "RÉCUP"} <span class="mut" style="font-weight:400">${r.wallet === "spot" ? "spot" : "perps"}</span></div><div class="l2">${esc(r.detail)}</div></div>
+    <div class="r">${r.action === "vente" ? `${nf(r.usd)} $` : `+${nf(r.sol, 4)} SOL`}<div class="l2">${ago(r.created_at)}${r.signature ? ` · <a href="https://solscan.io/tx/${esc(r.signature)}" target="_blank" rel="noopener">tx ↗</a>` : ""}</div></div></div>`;
+  return `<div class="eyebrow">Agent swap</div><div class="card">
+    <div class="agh">${avatar("swap", SW_BUSY)}<div class="status ${w.auto ? "run" : "off"}" style="font-size:12px;letter-spacing:.12em">${w.auto ? "Nettoyage automatique" : "Automatique coupé"}</div></div>
+    <p class="sub" style="margin:10px 0 0">Comme le bouton « Reclaim » de Jupiter, mais tout seul, sur les wallets des bots : il revend les restes de tokens (au moins ${nf(w.rules.minSellUsd)} $) en USDC et ferme les comptes de tokens vides pour récupérer le SOL de caution. Il ne détruit jamais de tokens et ne touche ni à l'USDC ni aux positions en cours.</p>
+    <div class="grid"><div><div class="k">SOL récupéré</div><div class="v up">+${nf(w.totals.sol, 4)}</div></div><div><div class="k">Restes revendus</div><div class="v">${nf(w.totals.usd)} $</div></div>
+      <div><div class="k">Dernier passage</div><div class="v">${w.lastRun ? "il y a " + ago(w.lastRun) : "jamais"}</div></div><div><div class="k">Prochain</div><div class="v">${w.auto ? (w.nextRun ? new Date(w.nextRun).toLocaleString("fr-FR", {weekday: "short", hour: "2-digit", minute: "2-digit"}) : "dans 5 min") : "—"}</div></div></div>
+    <label class="field" style="margin-top:8px"><span>Une fois par jour, tout seul</span><input type="checkbox" data-swapauto="1" ${w.auto ? "checked" : ""} style="width:26px;height:26px"></label>
+    <button class="btn go sm" style="width:100%;margin-top:12px" id="swapRun">${SW_BUSY ? "Nettoyage en cours… (jusqu'à 2 min)" : "Nettoyer maintenant"}</button>
+    ${w.log.length ? `<div class="sep"></div>${w.log.map(line).join("")}` : ""}
+    ${w.runs[0] ? `<p class="sub" style="margin:10px 0 0;font-size:13px">Dernier passage : ${esc(w.runs[0].detail)}</p>` : ""}
+  </div>`;
+}
+const TIPS = {
+  test: "Gain (ou perte) de la stratégie, frais inclus, sur la dernière partie de l'historique, qu'elle n'a jamais vue pendant son réglage : 30 jours en bougies 1 h, 20 jours en 15 min. Le test rejoue exactement ce que fait le bot réel (prise de bénéfices partielle, pause après une perte, filtre BTC). C'est le test honnête.",
+  pf: "Profit factor : total des gains ÷ total des pertes sur la période jamais vue. Au-dessus de 1 on gagne, au-dessus de 1,3 c'est solide. Le 2e chiffre est le nombre de trades : plus il est grand, plus le résultat est fiable.",
+  train: "Profit factor sur la première partie de l'historique, celle qui a servi à régler la stratégie. S'il est bien plus faible que sur la période jamais vue, le bon résultat récent tient peut-être de la chance.",
+  dd: "Plus forte baisse du capital, d'un sommet au creux suivant, pendant la période jamais vue. Plus c'est bas, plus la stratégie est tranquille à vivre.",
+  luck: "Probabilité, calculée par le mathématicien, que ce résultat soit dû au hasard : avec des milliers de stratégies essayées, certaines gagnent par pure chance. Sous 20 % : talent probable. Au-dessus de 50 % : probablement de la chance, le pilote l'écarte.",
+  conf: "Nouvelle : tradée avec 75 % du risque normal tant que les vrais trades ne l'ont pas confirmée. Confirmée : elle a gagné en réel (profit factor ≥ 1,2 sur au moins 6 trades), elle passe à 100 %. Chaque semaine, la stratégie est re-testée sur les données récentes : si elle ne tient plus, elle est « périmée » et retirée.",
+};
+const FAM = { tendance: "tendance", rsi: "RSI", range: "range", orb: "ORB", vwap: "VWAP", squeeze: "compression", volume: "volume", funding: "funding" };
+/** Ce que fait une stratégie, en mots simples (bulle sur sa description). */
+function explain(r) {
+  const p = r.params || {}, iv = r.interval === "15m" ? "bougies de 15 minutes (scalping)" : "bougies d'une heure";
+  const span = n => r.interval === "15m" ? `${n} bougies de 15 min (${nf(n / 4, n % 4 ? 1 : 0)} h)` : `${n} h`;
+  if (r.family === "range") return `Range (marché sans tendance), sur ${iv}. Le bot trace des bandes de Bollinger autour de la moyenne des ${p.bbPeriod} dernières bougies (± ${String(p.bbK).replace(".", ",")} écart-type). Quand le prix sort sous la bande basse, il achète (long) ; au-dessus de la bande haute, il vend (short), en pariant sur le retour à la moyenne, qui est son objectif. Stop fixe à ${String(p.stopAtr).replace(".", ",")} ATR. Il ne le fait que si le marché n'est PAS en tendance (force < ${String(p.maxTrend).replace(".", ",")} ATR), et il sort si le retour n'arrive pas à temps.${p.hours === "actives" ? " Heures actives seulement (lundi-vendredi, 8 h – 22 h à Paris)." : ""}`;
+  const v = x => String(x).replace(".", ","), hrs = p.hours === "actives" ? " Elle n'entre qu'aux heures actives (lundi-vendredi, 8 h – 22 h à Paris) : la nuit et le week-end, les fausses cassures sont plus fréquentes." : "";
+  const sess = { utc: "de minuit UTC (1 h du matin à Paris, ouverture de l'Asie)", eu: "de l'Europe (9 h à Paris)", us: "de Wall Street (15 h 30 à Paris)" };
+  if (r.family === "orb") return `Cassure de la zone d'ouverture (ORB), sur ${iv}. Le bot note le plus haut et le plus bas des ${p.zoneMin} premières minutes de la séance ${sess[p.session] || ""}. Si le prix sort de cette zone dans les ${v(p.window)} h qui suivent, il ${r.kind === "perps" ? "suit la cassure (long vers le haut, short vers le bas)" : "achète la cassure vers le haut"}. Objectif : ${v(p.target)} fois la hauteur de la zone. Stop de l'autre côté de la zone. Une seule cassure par séance.${hrs}`;
+  if (r.family === "vwap") return `Retour au prix moyen du jour (VWAP), sur ${iv}. Le VWAP est le prix moyen payé depuis minuit UTC, pondéré par les volumes échangés. Quand le prix s'en écarte de plus de ${v(p.dev)} fois la volatilité (ATR), le bot ${r.kind === "perps" ? "parie sur le retour (long en dessous, short au-dessus)" : "achète en dessous, en pariant sur le retour"}. Objectif : le VWAP. Stop fixe à ${v(p.stopAtr)} ATR. Seulement si le marché n'est pas en tendance forte (force < ${v(p.maxTrend)} ATR).${hrs}`;
+  if (r.family === "squeeze") return `Cassure de compression, sur ${iv}. Quand les bandes de Bollinger se resserrent fortement (parmi les ${Math.round(p.pct * 100)} % les plus serrées des ${p.lookback} dernières bougies), le marché « retient son souffle » : un gros mouvement suit souvent. Le bot ${r.kind === "perps" ? "suit l'explosion dans un sens ou dans l'autre" : "achète si l'explosion part vers le haut"}, puis laisse courir avec un stop suiveur à ${v(p.trailAtr)} ATR. C'est une stratégie qui trouve des trades même quand le marché est calme.${hrs}`;
+  if (r.family === "volume") return `Momentum de volume, sur ${iv}. Le bot entre quand le volume échangé sur une bougie dépasse ${v(p.volMult)} fois la moyenne, avec une bougie forte (au moins ${v(p.body)} ATR) qui clôture près de son extrême : de gros acteurs viennent d'entrer. Il ${r.kind === "perps" ? "suit ce mouvement (long ou short)" : "achète si c'est à la hausse"}, avec un stop suiveur à ${v(p.trailAtr)} ATR.${hrs}`;
+  if (r.family === "funding") return `Funding extrême (perps), sur ${iv}. Le funding est ce que paient les acheteurs aux vendeurs (ou l'inverse) sur les marchés à terme : très élevé, il montre que la foule est massivement d'un côté (mesuré sur Hyperliquid). Au-delà de ${Math.round(p.level * 24 * 365 * 100)} % par an, et seulement si le prix commence à aller contre la foule, le bot prend le pari inverse. Stop ${v(p.stopAtr)} ATR, objectif 2 fois le risque, ${p.hold} bougies maximum.`;
+  if (r.family === "rsi") return `Achat d'excès de baisse, sur ${iv}. Le bot achète quand le RSI(${p.rsiPeriod}), un indicateur de 0 à 100 qui mesure la force des derniers mouvements, descend sous ${p.entry} : le prix a chuté trop vite. Il n'achète que si la tendance de fond reste haussière (prix au-dessus de sa moyenne sur ${p.smaPeriod} bougies). Il revend quand le RSI repasse au-dessus de ${p.exit}. Stop de protection sous le plus bas des ${p.swingBars} dernières bougies.`;
+  if (p.entry === "repli") return `Achat sur repli, sur ${iv}. Dans une tendance déjà en place (au moins ${String(p.minTrend).replace(".", ",")} fois la volatilité, ATR), le bot attend que le prix revienne toucher sa moyenne des 20 dernières bougies puis reparte dans le sens de la tendance : il ${r.kind === "perps" ? "achète (ou vend à découvert en tendance baissière)" : "achète"} à ce moment-là, à un meilleur prix qu'une cassure. Stop suiveur à ${String(p.trailAtr).replace(".", ",")} ATR du meilleur prix.${hrs}`;
+  return `Suivi de tendance, sur ${iv}. Le bot ${r.kind === "perps" ? "ouvre un long quand le prix casse son plus haut, ou un short quand il casse son plus bas," : "achète quand le prix casse son plus haut"} des ${span(p.breakout)}, seulement si la tendance est assez forte (au moins ${String(p.minTrend).replace(".", ",")} fois la volatilité moyenne, ATR). Il laisse courir le gain avec un stop suiveur placé à ${String(p.trailAtr).replace(".", ",")} ATR du meilleur prix : le stop monte avec le prix et ne redescend jamais.${hrs}`;
+}
+// Bulles explicatives : visibles tant qu'on appuie, disparaissent quand on relâche
+let TIP = null;
+const hideTip = () => { TIP?.remove(); TIP = null; };
+document.addEventListener("pointerdown", e => {
+  const el = e.target.closest("[data-tip]"); if (!el) return;
+  hideTip(); TIP = document.createElement("div"); TIP.className = "tip"; TIP.textContent = el.dataset.tip; document.body.appendChild(TIP);
+  const r = el.getBoundingClientRect(), h = TIP.offsetHeight, w = TIP.offsetWidth;
+  TIP.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + "px";
+  TIP.style.top = (r.top - h - 10 > 8 ? r.top - h - 10 : r.bottom + 10) + "px";
+});
+for (const ev of ["pointerup", "pointercancel", "scroll"]) window.addEventListener(ev, hideTip, true);
+window.addEventListener("blur", hideTip); // seulement quand l'app perd le focus (pas quand un champ le perd)
+document.addEventListener("contextmenu", e => { if (e.target.closest("[data-tip]")) e.preventDefault(); });
+
+/** Page Agents : les longues explications sont repliées derrière « ⓘ Comment ça marche » (ouvertes ou non, mémorisé). */
+function foldLongText(root) {
+  root.querySelectorAll(".card").forEach((card, i) => {
+    const p = [...card.children].find(x => x.classList.contains("sub")); // seulement l'explication en tête de carte
+    if (!p || p.textContent.trim().length < 140) return;
+    const d = document.createElement("details"); d.dataset.d = `info-${i}`; d.style.margin = "8px 0 0"; d.open = OPEN.has(d.dataset.d);
+    d.innerHTML = `<summary style="font-size:13px">ⓘ Comment ça marche</summary>`;
+    p.replaceWith(d); p.style.marginTop = "6px"; d.appendChild(p);
+  });
+  root.querySelectorAll("details[data-d]").forEach(d => { if (OPEN.has(d.dataset.d)) d.open = true; });
+}
+function renderAg() {
+  const el = $("#p-ag"); if (!el) return;
+  const keepDraft = $("#chatIn")?.value || "";
+  const sc = S?.bots.spot.config || {}, pc = S?.bots.perps.config || {};
+  const planLine = p => `<div class="row"><div data-tip="${esc(explain({...p, kind: p.asset ? "perps" : "spot", family: p.family || "tendance"}))}"><div class="l1">${esc(p.symbol || p.asset)} <span class="mut" style="font-weight:400">${FAM[p.family || "tendance"] || ""} · ${p.interval === "15m" ? "15 min" : "1 h"}</span></div><div class="l2">${esc(p.source)}</div></div>
+    <div class="r" data-tip="${TIPS.conf}"><span class="pill ${p.confidence === "confirmée" ? "ok" : "mid"}">${(() => { const soft = S.bots.spot.config?.extraSoft, base = p.confidence === "confirmée" ? 100 : 75; return `${p.confidence === "confirmée" ? "confirmée" : "nouvelle"} · ${soft ? nf(base / 2, base % 2 ? 1 : 0) : base} %`; })()}</span></div></div>`;
+  const manual = (!sc.autopilot && sc.plans?.length) || (!pc.autopilot && pc.plans?.length) || sc.source || pc.source;
+  const A = {...(AG?.settings || {aggressive: false, nerve: 1, levels: ["Calme", "Normal", "Nerveux", "Très nerveux"]}), ...(window.__agDraft || {})}; // brouillon non enregistré conservé
+  const nerveTxt = n => ["Calme : seulement des stratégies lentes et posées (bougies 1 h, cassures longues). Moins de trades.",
+    "Normal : toutes les stratégies validées, sans préférence de rythme.",
+    "Nerveux : le chercheur explore aussi le scalping 15 min et les cassures courtes, et le pilote préfère les stratégies qui tradent souvent.",
+    "⚠ Très nerveux : IMPOSE des stratégies rapides et écarte toutes les autres. Si aucune stratégie rapide n'est validée pour un bot, il ne trade plus du tout. Préfère « Nerveux » pour simplement favoriser les stratégies rapides."][n] || "";
+  const settings = `<div class="card"><div class="v txt" style="font-weight:600">Réglages des agents</div>
+      <label class="field"><span>Mode agressif (chercheur + mathématicien)</span><input type="checkbox" id="agAggr" ${A.aggressive ? "checked" : ""} style="width:26px;height:26px"></label>
+      <p class="sub" style="margin:0 0 6px">${A.aggressive ? "⚠ " : ""}Critères de validation assouplis (« à surveiller » accepté, PF ≥ 1,15, baisse ≤ 20 %), propositions plus serrées du mathématicien, et agressivité du bot perps appliquée même en pilote automatique. Plus de stratégies retenues, mais moins sûres.</p>
+      <div class="sep"></div>
+      <div class="k">Nervosité des stratégies</div>
+      <input type="range" id="agNerve" min="0" max="3" step="1" value="${A.nerve}">
+      <div class="rl"><span>− Calme</span><span>Très nerveux +</span></div>
+      <div class="v txt" id="agNerveName" style="margin-top:10px;text-align:center">${esc(A.levels[A.nerve])}</div>
+      <p class="sub" id="agNerveTxt" style="margin:6px 0 0">${nerveTxt(A.nerve)}</p>
+      <div class="sep"></div>
+      <div class="k">Recherche : spot ou perps ?</div>
+      <input type="range" id="agPerps" min="0" max="100" step="10" value="${A.perps ?? 50}">
+      <div class="rl"><span>← Plus pour le bot spot</span><span>Plus pour les perps →</span></div>
+      <div class="v txt" id="agPerpsTxt" style="margin-top:10px;text-align:center">${perpsTxt(A.perps ?? 50)}</div>
+      <p class="sub" style="margin:6px 0 0">Part des cycles de recherche (chercheur + mathématicien) consacrée à chaque bot. Au milieu : moitié-moitié.</p>
+      <button class="btn go sm" style="width:100%;margin-top:12px" id="agSave">Enregistrer</button>
+    </div>`;
+  window.__nerveTxt = nerveTxt;
+  const pilot = `${settings}<div class="card"><div class="v txt" style="font-weight:600">Pilote automatique</div>
+      <p class="sub" style="margin:6px 0 4px">Il choisit lui-même tokens et stratégies parmi ses découvertes validées (${AG?.settings?.aggressive ? "mode agressif : « prometteuses » ou « à surveiller », ≥ 4 trades, profit factor ≥ 1,15 et baisse ≤ 20 %" : "≥ 5 trades, profit factor ≥ 1,3 et baisse ≤ 10 %"} sur la période jamais vue). En perps, agressivité ${AG?.settings?.aggressive ? "celle choisie dans Réglages" : "plafonnée à « Normal »"}. Il apprend des vrais trades : une stratégie nouvelle est tradée à 75 % du risque, puis à 100 % une fois confirmée en réel ; une stratégie qui perd en réel est abandonnée.</p>
+      <label class="field"><span>Bot spot</span><input type="checkbox" data-pilot="spot" ${sc.autopilot ? "checked" : ""} style="width:26px;height:26px"></label>
+      <label class="field"><span>Bot perps</span><input type="checkbox" data-pilot="perps" ${pc.autopilot ? "checked" : ""} style="width:26px;height:26px"></label>
+      ${(sc.plans?.length || pc.plans?.length) ? `<div class="k" style="margin-top:12px">Plans en cours</div>${(sc.plans || []).map(planLine).join("")}${(pc.plans || []).map(planLine).join("")}` : (sc.autopilot || pc.autopilot) ? `<p class="sub" style="margin:10px 0 0">Aucune stratégie ne passe encore les critères : les bots attendent.</p>` : ""}
+      ${manual ? `<button class="btn sm" style="margin-top:12px;width:100%" data-auto="all">Revenir aux réglages automatiques du cerveau</button>` : ""}
+    </div>`;
+  const cards = (AG?.best || []).map(r => `<div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><div class="l1">#${r.id} · ${esc(r.market)}</div>
+        <span class="pill ${r.verdict === "déçue en réel" ? "live" : r.verdict === "prometteuse" ? "ok" : "mid"}">${r.live?.confirmed ? "★ confirmée en réel" : r.qualifies ? "✓ pilote" : esc(r.verdict)}</span></div>
+      <div class="l2" style="margin-top:6px;line-height:1.5" data-tip="${esc(explain(r))}">${esc(r.description)}</div>
+      ${r.origin === "mathématicien" ? `<p class="sub" style="margin:8px 0 0;font-size:13px"><b>∑ Proposée par le mathématicien :</b> ${esc(r.rationale || "")}</p>` : ""}
+      <div class="grid" style="margin-top:14px">
+        <div data-tip="${TIPS.test}"><div class="k">Période jamais vue</div><div class="v ${cl(r.test.returnPct)}">${sg(r.test.returnPct, 1)} %</div></div>
+        <div data-tip="${TIPS.pf}"><div class="k">PF jamais vue · trades</div><div class="v">${nf(r.test.profitFactor)} · ${r.test.trades}</div></div>
+        <div data-tip="${TIPS.train}"><div class="k">Entraînement (PF)</div><div class="v">${nf(r.train.profitFactor)}</div></div>
+        <div data-tip="${TIPS.dd}"><div class="k">Pire baisse</div><div class="v">${nf(r.test.maxDrawdownPct, 1)} %</div></div>
+        ${r.test.luck != null ? `<div data-tip="${TIPS.luck}"><div class="k">Part de chance</div><div class="v ${r.test.luck > 0.5 ? "down" : r.test.luck > 0.2 ? "amber" : "up"}">${nf(r.test.luck * 100, 0)} %</div></div>` : ""}
+      </div>
+      ${r.live ? `<div class="sep"></div><div class="k">En réel (trades des bots)</div><div class="v ${cl(r.live.pnlUsd)}" style="font-size:15px">${r.live.trades} trades · ${sg(r.live.pnlUsd)} $ · PF ${nf(r.live.profitFactor)}</div>` : ""}
+      ${r.verdict === "déçue en réel" || r.verdict === "périmée" ? `<p class="sub" style="margin:8px 0 0">${esc(r.why)}</p>` : ""}
+      <button class="btn sm" style="width:100%;margin-top:14px" data-sim="${r.id}">📊 Voir le backtest</button>
+      <button class="btn sm" style="width:100%;margin-top:8px" data-apply="${r.id}" data-desc="${esc(r.description)}" data-kind="${r.kind}">${r.kind === "spot" ? "Ajouter au bot spot" : "Appliquer au bot perps"}</button></div>`).join("");
+  el.innerHTML = `${AG ? "" : `<div class="skel" style="height:180px;margin-top:20px"></div>`}${mathCard()}${swapCard()}${lot2Cards()}<div class="eyebrow">Le Chercheur</div>
+    <div class="card"><div class="agh">${avatar("search", AG_BUSY || (AG?.lastAt && Date.now() - new Date(AG.lastAt) < 90000))}<div class="status run" style="font-size:12px;letter-spacing:.12em">Recherche en continu</div></div>
+      <div class="big" style="font-size:40px">${AG ? nf(AG.tested, 0) : "…"}<small>stratégies testées</small></div>
+      <div class="sub">Toutes les 5 minutes, il invente et teste de nouvelles stratégies (tendance, RSI, range, ORB, VWAP, compression, volume, funding), puis les juge sur une période qu'il n'a jamais vue, et re-teste chaque semaine celles qu'il garde.${AG?.lastAt ? ` Dernière recherche il y a ${ago(AG.lastAt)}.` : ""}</div>
+      <button class="btn sm" style="width:100%;margin-top:14px" id="agRun">${AG_BUSY ? "Recherche en cours…" : "Chercher maintenant"}</button></div>
+    ${pilot}
+    <div class="eyebrow">Ses meilleures découvertes</div>
+    ${cards || `<div class="card"><p class="sub" style="margin:0">Aucune stratégie n'a encore passé la validation sur une période jamais vue. C'est normal au début : il faut quelques heures de recherche.</p></div>`}
+    <div class="eyebrow">Parler au chercheur</div>
+    <div class="card">
+      <div id="chatLog">${CHAT.length ? CHAT.map(m => `<div class="bubble ${m.role === "user" ? "me" : "ai"}">${esc(m.content)}</div>`).join("") : `<div class="bubble ai">Salut Ramos. Pose-moi une question : « quelle est ta meilleure piste ? », « pourquoi le bot n'achète pas ? », « le mode agressif vaut le coup ? »…</div>`}
+        ${AG_BUSY === "chat" ? `<div class="bubble ai">…</div>` : ""}</div>
+      <div class="chatbox"><textarea id="chatIn" rows="1" placeholder="Écris ton message…">${esc(keepDraft)}</textarea><button class="btn go sm" id="chatSend" style="min-height:48px">Envoyer</button></div>
+      ${CHAT.length ? `<button class="btn sm" style="margin-top:10px" id="chatClear">Effacer la discussion</button>` : ""}
+      ${S?.secrets && !S.secrets.anthropic ? `<p class="sub" style="margin:12px 0 0;font-size:13px">Sans le secret ANTHROPIC_API_KEY dans Supabase, il ne peut que résumer ses résultats. Avec, il discute vraiment.</p>` : ""}
+    </div>`;
+  foldLongText(el);
+}
+async function sendChat() {
+  const txt = $("#chatIn").value.trim(); if (!txt || AG_BUSY) return;
+  CHAT.push({role: "user", content: txt}); $("#chatIn").value = ""; AG_BUSY = "chat"; renderAg();
+  try { const r = await api("/api/agent/chat", {method: "POST", body: JSON.stringify({messages: CHAT})}); CHAT.push({role: "assistant", content: r.reply}); }
+  catch (e) { CHAT.push({role: "assistant", content: "Je n'ai pas pu répondre : " + e.message}); }
+  CHAT = CHAT.slice(-30); try { localStorage.setItem("pulse_chat", JSON.stringify(CHAT)); } catch (e) {}
+  AG_BUSY = false; renderAg(); const log = $("#chatLog"); log?.lastElementChild?.scrollIntoView({block: "end"});
+}
+
+// ================================================================ LOT 3 : accueil, graphiques, réglages rapides, agents, jeu, voix
+let CURVE = null, RANGE = "7j", SCRUB = false, REP = null, THEME = "dark", PUSH_ON = false, WAKE = false;
+try { RANGE = localStorage.getItem("pulse_range") || "7j"; THEME = localStorage.getItem("pulse_theme") || "dark"; WAKE = localStorage.getItem("pulse_wake") === "1"; PUSH_ON = localStorage.getItem("pulse_push") === "1"; } catch (e) {}
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const isBrave = !!navigator.brave;
+async function loadCurve() { try { CURVE = await api("/api/curve"); if (PAGE === "home" && !SCRUB) render(); } catch (e) {} }
+async function loadReport() { try { REP = await api("/api/report"); if (PAGE === "hist") renderHist(); } catch (e) {} }
+setInterval(() => { if (!document.hidden && PAGE === "home" && lastOk) loadCurve(); }, 300000);
+
+/** Statut vivant : vert qui pulse en mission, gris en pause, orange en cas d'alerte. */
+function botAlert(k) {
+  const b = S.bots[k]; if (b.status !== "running" && b.status !== "paused") return false;
+  const stale = b.status === "running" && b.last_tick_at && Date.now() - new Date(b.last_tick_at) > 180000;
+  return stale || (b.memory?.errStreak ?? 0) >= 3 || /^(Erreur|Données indisponibles)/.test(b.last_message || "");
+}
+function dotClass(k) { const st = S.bots[k].status; return botAlert(k) ? "alert pulse" : st === "running" ? "ok pulse" : st === "success" ? "ok" : ""; }
+function staleWarn() {
+  return ["spot", "perps"].filter(k => S.bots[k].status === "running" && S.bots[k].last_tick_at && Date.now() - new Date(S.bots[k].last_tick_at) > 180000)
+    .map(k => `<div class="warnbox">⚠ ${k === "spot" ? "Bot 1" : "Bot 2"} : aucun contrôle depuis ${ago(S.bots[k].last_tick_at)}. Le chien de garde t'enverra une alerte s'il ne repart pas.</div>`).join("");
+}
+
+/** Courbe totale (bot 1 + bot 2), un point par heure. */
+function totalCurve() {
+  const a = CURVE?.spot?.length ? CURVE.spot : S.bots.spot.curve || [], b = CURVE?.perps?.length ? CURVE.perps : S.bots.perps.curve || [];
+  const ts = [...new Set([...a, ...b].map(x => Math.floor(x.t / 3600000) * 3600000))].sort((x, y) => x - y);
+  // Un bot sans courbe (ou avant son premier point) compte pour sa valeur actuelle :
+  // sinon le total « saute » quand sa courbe démarre et affiche un faux gain.
+  const nowA = S.bots.spot.last_value_usd ?? 0, nowB = S.bots.perps.last_value_usd ?? 0;
+  let ia = 0, ib = 0, va = a[0]?.v ?? nowA, vb = b[0]?.v ?? nowB; const out = [];
+  for (const t of ts) {
+    while (ia < a.length && a[ia].t < t + 3600000) va = a[ia++].v;
+    while (ib < b.length && b[ib].t < t + 3600000) vb = b[ib++].v;
+    out.push({t, v: va + vb});
+  }
+  const now = nowA + nowB;
+  if (out.length) out.push({t: Date.now(), v: now});
+  return out;
+}
+const PERIODS = {"24h": 864e5, "7j": 6048e5, "30j": 2592e6, "tout": Infinity};
+function hero() {
+  const v = (S.bots.spot.last_value_usd ?? 0) + (S.bots.perps.last_value_usd ?? 0);
+  const c = totalCurve(), ref = c.filter(x => x.t <= Date.now() - 864e5).at(-1) ?? c[0];
+  const d = ref ? v - ref.v : null;
+  const live = ["spot", "perps"].map(dotClass);
+  const pts = c.filter(x => x.t >= Date.now() - PERIODS[RANGE]);
+  return `<div class="hero"><div class="t"><span class="dot ${live.find(x => x.startsWith("alert")) || live.find(x => x.startsWith("ok")) || ""}"></span>CAPITAL TOTAL</div>
+    <div class="n" data-roll="total" data-v="${v}">${nf(v)}<small>$</small></div>
+    <div class="k ${cl(d)}">${d == null ? "variation du jour dans 1 h" : `${sg(d)} $ (${sg(ref.v ? d / ref.v * 100 : 0)} %) sur 24 h`}</div>
+    <button class="btn sm" style="width:100%;margin:10px 0 0" id="whatsUp">🤖 Tu fais quoi ?</button>
+    <div class="periods">${Object.keys(PERIODS).map(p => `<button class="${RANGE === p ? "on" : ""}" data-range="${p}">${p}</button>`).join("")}</div>
+    ${bigChart(pts)}</div>`;
+}
+/** Grand graphique du capital : glisser le doigt pour lire la valeur et l'heure. */
+function bigChart(pts) {
+  if (pts.length < 2) return `<div class="l2" style="padding:18px 0;text-align:center">La courbe apparaîtra après la première heure de mission.</div>`;
+  const W = 340, H = 110, vs = pts.map(x => x.v), lo = Math.min(...vs), hi = Math.max(...vs), t0 = pts[0].t, t1 = pts.at(-1).t;
+  const X = t => (t - t0) / Math.max(1, t1 - t0) * W, Y = v => hi > lo ? H - 6 - (v - lo) / (hi - lo) * (H - 14) : H / 2;
+  const col = vs.at(-1) >= vs[0] ? "var(--green)" : "var(--red)", line = pts.map(x => `${X(x.t).toFixed(1)},${Y(x.v).toFixed(1)}`).join(" ");
+  window.__chart = {pts, t0, t1, W};
+  return `<div class="chart" id="bigChart"><div class="cur"></div><div class="lbl"></div>
+    <svg viewBox="0 0 ${W} ${H}" height="${H}" preserveAspectRatio="none"><defs><linearGradient id="cg" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity=".28"/><stop offset="1" stop-color="${col}" stop-opacity="0"/></linearGradient></defs>
+      <polygon points="0,${H} ${line} ${W},${H}" fill="url(#cg)"/><polyline points="${line}" fill="none" stroke="${col}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
+    <div class="pl"><span>${new Date(t0).toLocaleDateString("fr-FR", {day: "numeric", month: "short"})}</span><span>${nf(lo)} – ${nf(hi)} $</span><span>maintenant</span></div></div>`;
+}
+function bindChart() {
+  const el = $("#bigChart"); if (!el || el.__b) return; el.__b = true;
+  const show = e => { const C = window.__chart; if (!C) return; const r = el.getBoundingClientRect(), x = Math.max(0, Math.min(r.width, e.clientX - r.left));
+    const t = C.t0 + x / r.width * (C.t1 - C.t0); let best = C.pts[0]; for (const p of C.pts) if (Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+    const px_ = (best.t - C.t0) / Math.max(1, C.t1 - C.t0) * r.width, cur = el.querySelector(".cur"), lbl = el.querySelector(".lbl");
+    cur.style.display = lbl.style.display = "block"; cur.style.left = px_ + "px"; lbl.style.left = Math.max(60, Math.min(r.width - 60, px_)) + "px";
+    lbl.textContent = `${nf(best.v)} $ · ${new Date(best.t).toLocaleString("fr-FR", {weekday: "short", hour: "2-digit", minute: "2-digit"})}`; };
+  const end = () => { SCRUB = false; setTimeout(() => { if (!SCRUB) { el.querySelector(".cur").style.display = el.querySelector(".lbl").style.display = "none"; } }, 1600); };
+  el.addEventListener("pointerdown", e => { SCRUB = true; show(e); el.setPointerCapture?.(e.pointerId); });
+  el.addEventListener("pointermove", e => { if (SCRUB) show(e); });
+  el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
+}
+/** Chiffres qui défilent quand ils changent, et léger flash vert/rouge de la carte. */
+const ROLL = {};
+function rolls() {
+  document.querySelectorAll("[data-roll]").forEach(el => {
+    const k = el.dataset.roll, v = parseFloat(el.dataset.v); if (!isFinite(v)) return;
+    const prev = ROLL[k]; ROLL[k] = v;
+    if (prev == null || Math.abs(prev - v) < 0.005) return;
+    const card = el.closest(".card,.hero,a"); card?.classList.remove("flash-up", "flash-down"); void card?.offsetWidth; card?.classList.add(v > prev ? "flash-up" : "flash-down");
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const small = el.querySelector("small")?.outerHTML ?? (el.textContent.trim().endsWith("$") ? " $" : ""), t0 = performance.now();
+    const step = now => { const f = Math.min(1, (now - t0) / 700), e = 1 - (1 - f) ** 3; el.innerHTML = nf(prev + (v - prev) * e) + small; if (f < 1) requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  });
+}
+
+/** Réglages rapides sur la carte d'un bot (levier, agressivité, nervosité, modes des agents). */
+function quickSettings(kind) {
+  const sc = S.bots.spot.config || {}, pc = S.bots.perps.config || {};
+  const seg = (attr, n, cur, label, hotFrom) => `<div class="seg" data-tip="${label}">${label.split(" ")[0].toUpperCase()}<span class="bars">${Array.from({length: n}, (_, i) => `<i class="${i <= cur ? "on" : ""}${i <= cur && cur >= hotFrom ? (cur >= n - 1 && hotFrom < n ? " red" : " hot") : ""}" data-${attr}="${i}"></i>`).join("")}</span></div>`;
+  if (kind === "perps") {
+    const levs = S.rules.leverages || [3, 5, 10, 100, 250];
+    return `<div class="qs"><button class="tg ${sc.dailyStop ? "on" : ""}" data-qday="1" data-tip="Stop du jour : plus d'entrée après une perte du jour trop forte (5 % spot). Coupé = les bots continuent ; le plancher à 30 % du départ reste toujours actif.">Stop du jour</button><button class="tg ${sc.extraSoft ? "on" : ""}" data-qsoft="1">Extra souple</button><div class="lev">${levs.map(l => `<button class="${pc.maxLev === l ? "on" : ""} ${l >= 100 ? "hot" : ""}" data-qlev="${l}">x${l}</button>`).join("")}</div>
+      ${seg("qaggr", (S.rules.aggrLevels || []).length || 5, pc.aggr ?? 1, `Agressivité du bot perps : ${S.rules.aggrLevels?.[pc.aggr ?? 1]?.name || ""}. Touche une case pour changer.`, 3)}</div>`;
+  }
+  return `<div class="qs">${seg("qnerve", 4, sc.nerve ?? 1, `Nervosité des stratégies : ${["Calme", "Normal", "Nerveux", "Très nerveux"][sc.nerve ?? 1]}. Touche une case pour changer.`, 3)}
+    <div style="display:flex;gap:4px"><button class="tg ${sc.researchAggressive ? "on" : ""}" data-qag="1">Agents agressifs</button><button class="tg ${sc.newTokens ? "on" : ""}" data-qfresh="1">Nouveaux tokens</button></div><button class="tg ${sc.dailyStop ? "on" : ""}" data-qday="1" data-tip="Stop du jour : plus d'entrée après une perte du jour trop forte (5 % spot). Coupé = les bots continuent ; le plancher à 30 % du départ reste toujours actif.">Stop du jour</button><button class="tg ${sc.extraSoft ? "on" : ""}" data-qsoft="1">Extra souple</button></div>`;
+}
+
+/** Barre stop → objectif d'une position, avec le prix actuel. */
+function posBar(p) {
+  const cur = p.live?.price, entry = p.entry, stop = p.stop; if (!cur || !entry || !stop) return "";
+  const long = p.side !== "short", target = p.target ?? (long ? Math.max(p.best ?? entry, cur, entry + 2 * Math.abs(entry - stop)) : Math.min(p.best ?? entry, cur, entry - 2 * Math.abs(entry - stop)));
+  const a = long ? stop : target, b = long ? target : stop, lo = Math.min(a, cur), hi = Math.max(b, cur), at = v => hi > lo ? (v - lo) / (hi - lo) * 100 : 50;
+  const L = long ? at(stop) : at(target), R = long ? at(target) : at(stop), E = at(entry), C = at(cur), win = long ? cur >= entry : cur <= entry;
+  const prog = Math.max(0, Math.min(100, (long ? (cur - stop) / (target - stop) : (stop - cur) / (stop - target)) * 100));
+  return `<div class="pbar" data-tip="Progression de la position, du stop (perte maximale) à l'objectif ${p.target ? "fixé par la stratégie" : "indicatif (2 fois le risque)"} : ${nf(prog, 0)} % du chemin."><div class="t" style="left:${Math.min(L, R)}%;right:${100 - Math.max(L, R)}%${long ? "" : ";transform:scaleX(-1)"}"></div>
+    <div class="f" style="left:${Math.min(E, C)}%;width:${Math.abs(C - E)}%;background:${win ? "var(--green)" : "var(--red)"};opacity:.75"></div>
+    <div class="m" style="left:${E}%"></div><div class="n" style="left:${C}%"></div></div>
+    <div class="pl"><span class="down">stop ${px(stop)}</span><span>entrée ${px(entry)}</span><span class="up">${p.target ? "objectif" : "2R"} ${px(target)}</span></div>`;
+}
+
+/** Graphique de prix d'une position : bougies, entrée, stop, objectif et trades passés. */
+/** Bougies lues depuis le téléphone sur GeckoTerminal (tokens du sélectionneur et nouveaux tokens). */
+async function phoneCandles(symbol, interval) {
+  if (!AGS?.selector) AGS = await api("/api/agents");
+  const row = [...(AGS.selector?.tokens || []), ...(AGS.fresh?.tokens || [])].find(r => r.symbol === symbol && r.pool);
+  if (!row) return null;
+  const path = interval === "15m" ? "minute?aggregate=15" : "hour?aggregate=1";
+  for (let i = 0; i < 3; i++) {
+    const r = await fetch(`https://api.geckoterminal.com/api/v2/networks/solana/pools/${row.pool}/ohlcv/${path}&limit=120&currency=usd`, { headers: { accept: "application/json" } });
+    if (r.status === 429) { await new Promise(res => setTimeout(res, 1500 * (i + 1))); continue; }
+    if (!r.ok) return null;
+    const list = (await r.json())?.data?.attributes?.ohlcv_list || [];
+    const candles = list.map(([t, o, h, l, c]) => [t * 1000, +o, +h, +l, +c]).sort((a, b) => a[0] - b[0]);
+    return candles.length ? { candles, trades: [] } : null;
+  }
+  return null;
+}
+async function openChart(kind, symbol, interval) {
+  sheet(`<h3>${esc(symbol)} · ${interval === "15m" ? "15 min" : "1 h"}</h3><div class="skel" style="height:220px"></div>`);
+  let d; try { d = await api(`/api/chart?kind=${kind}&symbol=${encodeURIComponent(symbol)}&interval=${interval}&count=120`); } catch (e) {
+    // serveur bloqué par GeckoTerminal (adresse partagée) : le téléphone lit l'historique lui-même
+    d = await phoneCandles(symbol, interval).catch(() => null);
+    if (!d) { $("#sheetBody").innerHTML = `<h3>${esc(symbol)}</h3><p>Graphique indisponible : ${esc(e.message)}</p><button class="btn" id="sheetCancel">Fermer</button>`; return; }
+  }
+  const p = (S.bots[kind].positions || []).find(x => x.symbol === symbol);
+  const c = d.candles; if (!c.length) return;
+  const W = 360, H = 220, lvls = [p?.stop, p?.target, p?.entry].filter(Boolean);
+  const lo = Math.min(...c.map(x => x[3]), ...lvls), hi = Math.max(...c.map(x => x[2]), ...lvls), t0 = c[0][0], t1 = c.at(-1)[0], bw = W / c.length;
+  const X = t => (t - t0) / Math.max(1, t1 - t0) * (W - bw) + bw / 2, Y = v => 8 + (hi - v) / (hi - lo || 1) * (H - 16);
+  const bars = c.map(([t, o, h, l, cl_]) => { const up = cl_ >= o, col = up ? "var(--green)" : "var(--red)";
+    return `<line x1="${X(t)}" x2="${X(t)}" y1="${Y(h)}" y2="${Y(l)}" stroke="${col}" stroke-width="1"/><rect x="${X(t) - bw * 0.35}" width="${bw * 0.7}" y="${Y(Math.max(o, cl_))}" height="${Math.max(1, Math.abs(Y(o) - Y(cl_)))}" fill="${col}"/>`; }).join("");
+  const hl = (v, col, label, dash, right) => v ? `<line x1="0" x2="${W}" y1="${Y(v)}" y2="${Y(v)}" stroke="${col}" stroke-width="1.2" ${dash ? 'stroke-dasharray="5 4"' : ""}/><text x="${right ? W - 4 : 4}" text-anchor="${right ? "end" : "start"}" y="${Y(v) + (right ? 12 : -3)}" fill="${col}" font-size="10" font-family="monospace">${label} ${px(v)}</text>` : "";
+  const marks = d.trades.filter(t => t.t >= t0).map(t => { const buy = /buy|open/.test(t.what); const x = X(Math.min(t1, t.t)), y = Y(t.price);
+    return `<path d="M${x} ${buy ? y + 4 : y - 4} l-6 ${buy ? 9 : -9} h12 z" fill="${buy ? "var(--green)" : "var(--red)"}" stroke="var(--card)" stroke-width="1"/>`; }).join("");
+  $("#sheetBody").innerHTML = `<h3>${esc(symbol)} · ${interval === "15m" ? "15 min" : "1 h"}</h3>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;background:var(--card2);border-radius:14px">${bars}${hl(p?.entry, "var(--text)", "entrée", false)}${hl(p?.stop, "var(--red)", "stop", true, true)}${hl(p?.target, "var(--green)", "objectif", true)}${marks}</svg>
+    <p class="sub" style="margin:10px 0">▲ vert = achat ou ouverture · ▼ rouge = vente ou fermeture · pointillés : stop et objectif.${p?.why ? ` Pourquoi : ${esc(p.why)}` : ""}</p>
+    <button class="btn" style="width:100%" id="sheetCancel">Fermer</button>`;
+}
+
+/** Backtest visuel d'une stratégie du chercheur : prix, trades simulés et courbe du capital. */
+async function openSim(id) {
+  sheet(`<h3>Backtest #${esc(id)}</h3><div class="skel" style="height:260px"></div><p class="sub">Simulation en cours…</p>`);
+  let d; try { d = await api(`/api/research/sim?id=${id}`); } catch (e) { $("#sheetBody").innerHTML = `<h3>Backtest #${esc(id)}</h3><p>Indisponible : ${esc(e.message)}</p><button class="btn" id="sheetCancel">Fermer</button>`; return; }
+  const W = 360, H = 170, c = d.candles, lo = Math.min(...c.map(x => x[1])), hi = Math.max(...c.map(x => x[1])), t0 = c[0][0], t1 = c.at(-1)[0];
+  const X = t => (t - t0) / Math.max(1, t1 - t0) * W, Y = v => 6 + (hi - v) / (hi - lo || 1) * (H - 12);
+  const line = c.map(x => `${X(x[0]).toFixed(1)},${Y(x[1]).toFixed(1)}`).join(" ");
+  const tr = d.trades.filter(t => t.reason !== "prise_partielle").map(t => { const col = t.pnl > 0 ? "var(--green)" : "var(--red)";
+    return `${t.t0 ? `<line x1="${X(t.t0)}" y1="${Y(t.entry)}" x2="${X(t.t)}" y2="${Y(t.exit)}" stroke="${col}" stroke-width="2" opacity=".9"/><circle cx="${X(t.t0)}" cy="${Y(t.entry)}" r="2.6" fill="var(--text)"/>` : ""}<circle cx="${X(t.t)}" cy="${Y(t.exit)}" r="3" fill="${col}"/>`; }).join("");
+  const split = d.split ? `<line x1="${X(d.split)}" x2="${X(d.split)}" y1="0" y2="${H}" stroke="var(--amber)" stroke-dasharray="4 4"/><text x="${X(d.split) + 4}" y="12" fill="var(--amber)" font-size="10" font-family="monospace">période jamais vue →</text>` : "";
+  const cv = [{t: t0, v: 1}, ...d.curve], cl_ = Math.min(...cv.map(x => x.v)), ch = Math.max(...cv.map(x => x.v)), CH = 70;
+  const cy = v => 4 + (ch - v) / (ch - cl_ || 1) * (CH - 8), eq = cv.map(x => `${X(x.t).toFixed(1)},${cy(x.v).toFixed(1)}`).join(" ");
+  const s = d.stats;
+  $("#sheetBody").innerHTML = `<h3>Backtest #${d.id} · ${esc(d.market)}</h3><p class="sub" style="margin:0 0 8px">${esc(d.description)}</p>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;background:var(--card2);border-radius:14px"><polyline points="${line}" fill="none" stroke="var(--muted)" stroke-width="1.2"/>${split}${tr}</svg>
+    <div class="k" style="margin:10px 0 4px">Capital simulé (frais inclus)</div>
+    <svg viewBox="0 0 ${W} ${CH}" width="100%" style="display:block;background:var(--card2);border-radius:14px"><line x1="0" x2="${W}" y1="${cy(1)}" y2="${cy(1)}" stroke="var(--line)"/><polyline points="${eq}" fill="none" stroke="${cv.at(-1).v >= 1 ? "var(--green)" : "var(--red)"}" stroke-width="2"/></svg>
+    <div class="grid g3" style="grid-template-columns:repeat(3,1fr)"><div><div class="k">Trades</div><div class="v">${s.trades}</div></div><div><div class="k">Gagnants</div><div class="v">${s.winRate} %</div></div><div><div class="k">PF</div><div class="v">${nf(s.profitFactor)}</div></div>
+      <div><div class="k">Rendement</div><div class="v ${cl(s.returnPct)}">${sg(s.returnPct, 1)} %</div></div><div><div class="k">Pire baisse</div><div class="v">${nf(s.maxDrawdownPct, 1)} %</div></div></div>
+    <p class="sub" style="margin:10px 0">Trait vert = trade gagnant, rouge = perdant (de l'entrée à la sortie). À droite du pointillé orange, la période que la stratégie n'a jamais vue pendant son réglage.</p>
+    <button class="btn" style="width:100%" id="sheetCancel">Fermer</button>`;
+}
+
+/** Bilan par stratégie (onglet Historique). */
+function reportCard() {
+  if (!REP) return `<div class="eyebrow">Bilan par stratégie</div><div class="skel" style="height:90px;margin-bottom:14px"></div>`;
+  const rows = REP.rows || [];
+  return `<div class="eyebrow">Bilan par stratégie · 60 jours</div><div class="card">${rows.length ? rows.map(r => `<div class="row"><div><div class="l1">${esc(r.source.replace(/^chercheur /, ""))}</div>
+      <div class="l2">${r.bot === "spot" ? "Bot 1" : "Bot 2"}${r.family ? ` · ${FAM[r.family] || r.family}` : ""}${r.interval ? ` · ${r.interval === "15m" ? "15 min" : "1 h"}` : ""} · ${r.trades} trade(s) · ${r.winRate} % gagnants · PF ${r.profitFactor >= 99 ? "∞" : nf(r.profitFactor)}</div></div>
+      <div class="r ${cl(r.pnl)}">${sg(r.pnl)} $</div></div>`).join("") : `<p class="sub" style="margin:0">Pas encore de trade clôturé.</p>`}</div>`;
+}
+
+/** Avatars des agents (animation « en réflexion » quand ils travaillent). */
+const AVA = {
+  search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
+  math: '<path d="M18 5H7l6 7-6 7h11"/>',
+  swap: '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
+  select: '<path d="M3 5h18l-7 8v6l-4-2v-4z"/>',
+  fresh: '<path d="M12 2l2.2 6.3L20 9l-4.8 4 1.6 6.5L12 16l-4.8 3.5L8.8 13 4 9l5.8-.7z"/>',
+  arb: '<path d="M12 3v18M5 7h14M5 7l-3 7h6zM19 7l-3 7h6z"/>',
+  guard: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
+  game: '<rect x="3" y="7" width="18" height="11" rx="4"/><path d="M8 11v3M6.5 12.5h3M15 12h.01M17 14h.01"/>',
+};
+const avatar = (k, busy) => `<div class="ava"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${AVA[k] || ""}</svg>${busy ? '<span class="zz"><b></b><b></b><b></b></span>' : ""}</div>`;
+const recent = (iso, ms = 6 * 60000) => iso && Date.now() - new Date(iso) < ms;
+
+/** Cartes des nouveaux agents (sélectionneur, nouveaux tokens, arbitrage, chien de garde). */
+function lot2Cards() {
+  const A = AGS; if (!A?.selector) return "";
+  const sel = A.selector, fr = A.fresh, arb = A.arb, wd = A.watchdog, M = v => v >= 1e6 ? nf(v / 1e6, 1) + " M$" : nf(v / 1e3, 0) + " k$";
+  return `<div class="eyebrow">Agent sélectionneur</div><div class="card">
+      <div class="agh">${avatar("select", recent(sel.last?.created_at))}<div><div class="v txt" style="font-weight:600">${sel.tokens.length} token(s) sélectionné(s)</div><div class="l2">${sel.last ? "dernière sélection il y a " + ago(sel.last.created_at) : "première sélection dans les 5 minutes"}</div></div></div>
+      <p class="sub" style="margin:10px 0 0">Chaque jour, les meilleurs tokens Solana : liquidité > 1 M$, volume > 1 M$/24 h, vérifiés par Jupiter, plus de 30 jours, émission et gel désactivés. Le chercheur et le pilote travaillent aussi sur eux ; un token qui ne passe plus est retiré.</p>
+      ${sel.tokens.length ? `<div class="sep"></div>${sel.tokens.map(t => `<div class="row"><div><div class="l1">${esc(t.symbol)}</div><div class="l2">liquidité ${M(t.liquidity)} · volume ${M(t.volume_24h)} · ${nf(t.age_days, 0)} j</div></div><div class="r l2">${ago(t.added_at)}</div></div>`).join("")}` : ""}
+      ${sel.removed.length ? `<div class="k" style="margin-top:10px">Retirés récemment</div>${sel.removed.slice(0, 5).map(t => `<div class="l2">${esc(t.symbol)} : ${esc(t.why || "")}</div>`).join("")}` : ""}
+      <button class="btn sm" style="width:100%;margin-top:12px" id="selRun">Refaire la sélection maintenant</button></div>
+    <div class="eyebrow">Agent nouveaux tokens</div><div class="card">
+      <div class="agh">${avatar("fresh", recent(fr.last?.[0]?.created_at))}<div><div class="status ${fr.on ? "run" : "off"}" style="font-size:12px;letter-spacing:.12em">${fr.on ? "Achats activés" : "Observation seulement"}</div><div class="l2">${fr.last?.[0] ? esc(fr.last[0].detail) : "premier passage dans les 5 minutes"}</div></div></div>
+      <p class="sub" style="margin:10px 0 0">Il repère les tokens lancés depuis 30 min à 24 h et ne garde que ceux qui passent des garde-fous stricts : émission et gel désactivés, liquidité ≥ 50 k$, de vraies ventes réussies, les gros portefeuilles ≤ 30 %, plus d'acheteurs que de vendeurs. ${fr.on ? "" : "Activé, il achète "}Mise de 2 à 5 $ (5 % du capital), stop −20 %, objectif +40 %, 4 h maximum, 3 par jour au plus, sortie d'urgence si la liquidité s'effondre.</p>
+      <div class="warnbox" style="margin:10px 0 0">⚠ Le terrain le plus risqué : même filtrés, beaucoup de nouveaux tokens s'effondrent. Ne mets que ce que tu acceptes de perdre.</div>
+      ${fr.tokens.length ? `<div class="k" style="margin-top:12px">Retenus en ce moment</div>${fr.tokens.map(t => `<div class="row"><div><div class="l1">${esc(t.symbol)}</div><div class="l2">liquidité ${M(t.liquidity)} · ${sg(t.data?.change1h ?? 0, 0)} % en 1 h · gros portefeuilles ${nf(t.data?.topHolders ?? 0, 0)} %</div></div><div class="r l2">${ago(t.seen_at || t.added_at)}</div></div>`).join("")}` : ""}
+      <label class="field" style="margin-top:8px"><span>Acheter les tokens retenus</span><input type="checkbox" id="freshOn" ${fr.on ? "checked" : ""} style="width:26px;height:26px"></label></div>
+    <div class="eyebrow">Agent arbitrage · éclaireur</div><div class="card">
+      <div class="agh">${avatar("arb", true)}<div><div class="v txt" style="font-weight:600">${arb.measures} mesure(s) · ${arb.positives} positive(s) après frais</div><div class="l2">sans argent, depuis ${arb.since ? ago(arb.since) : "—"}</div></div></div>
+      <p class="sub" style="margin:10px 0 0">Il compare les prix d'un même token entre les DEX et teste des allers-retours USDC → token → USDC, frais déduits. Il n'engage aucun argent : on ne passera au réel que si des gains se répètent.</p>
+      ${arb.best.length ? `<div class="sep"></div>${arb.best.map(o => `<div class="row"><div><div class="l1">${esc(o.token)} <span class="mut" style="font-weight:400">${esc(o.kind)}</span></div><div class="l2">${esc(o.detail)} · ${ago(o.created_at)}</div></div><div class="r ${cl(o.net_pct)}">${sg(o.net_pct)} %</div></div>`).join("")}` : ""}</div>
+    <div class="eyebrow">Chien de garde</div><div class="card">
+      <div class="agh">${avatar("guard")}<div><div class="v txt" style="font-weight:600">${wd.last.length ? "Dernière alerte il y a " + ago(wd.last[0].created_at) : "Rien à signaler"}</div><div class="l2">Alerte si un bot en mission ne se contrôle plus depuis 5 min, ou si une panne se répète</div></div></div>
+      ${wd.last.map(x => `<p class="sub" style="margin:8px 0 0">${esc(x.detail)}</p>`).join("")}</div>`;
+}
+
+const perpsTxt = v => v === 50 ? "Moitié spot, moitié perps" : v === 0 ? "Tout pour le bot spot" : v === 100 ? "Tout pour les perps" : `${100 - v} % spot · ${v} % perps`;
+
+/** « Tu fais quoi ? » : ce que fait chaque bot et chaque agent en ce moment, en clair (gratuit, sans IA). */
+async function whatsUp() {
+  sheet(`<h3>🤖 Tu fais quoi ?</h3><div class="skel" style="height:160px"></div>`);
+  if (!AG) { try { AG = await api("/api/research"); } catch (e) {} }
+  const lines = [];
+  for (const [k, name] of [["spot", "Bot 1 (spot)"], ["perps", "Bot 2 (perps)"]]) {
+    const b = S.bots[k], m = b.memory || {}, c = b.config || {}, pos = b.positions || [];
+    let txt;
+    if (b.status === "paused") txt = `Je suis en pause : je n'ouvre rien${pos.length ? ", mais je surveille mes positions et leurs stops" : ", je relis juste le portefeuille"}.`;
+    else if (b.status !== "running") txt = "Je suis arrêté. Lance une mission pour que je reprenne.";
+    else if (m.pending) txt = "Une transaction est en cours de confirmation, j'attends la blockchain.";
+    else if (pos.length) txt = `Je gère ${pos.length} position(s) : ${pos.map(p => `${k === "perps" ? (p.side === "short" ? "short " : "long ") : ""}${p.symbol} ${sg(p.live?.pnlPct)} %, stop à ${px(p.stop)}${p.target ? `, objectif ${px(p.target)}` : ""}`).join(" ; ")}. ${pos.length < (c.maxPositions || 3) ? "Je cherche aussi une autre entrée." : "Maximum de positions atteint."}`;
+    else if (m.cooldownUntil && m.cooldownUntil > Date.now()) txt = `Je fais une courte pause après une perte (encore ${Math.ceil((m.cooldownUntil - Date.now()) / 60000)} min).`;
+    else if (c.autopilot && !(c.plans || []).length) txt = "Le pilote attend que le chercheur valide une stratégie pour moi : aucune ne passe encore ses tests.";
+    else txt = `Je surveille ${(c.plans || []).length ? (c.plans || []).map(p => `${p.symbol || p.asset} (${FAM[p.family || "tendance"] || ""}, ${p.interval === "15m" ? "15 min" : "1 h"})`).join(", ") : "le marché"} et j'attends un signal.`;
+    const why = m.signal ? ` Dernière analyse : ${m.signal}` : "";
+    lines.push(`<div class="row" style="display:block"><div class="l1">${dotHtml(k)} ${name}</div><p class="sub" style="margin:6px 0 0;font-size:14px !important">${esc(txt)}${esc(why)}</p>${m.mindset ? `<p class="sub" style="margin:4px 0 0;font-style:italic">« ${esc(m.mindset)} »</p>` : ""}</div>`);
+  }
+  const st = AG?.settings || {}, best = (AG?.best || []).filter(r => r.qualifies).length;
+  lines.push(`<div class="row" style="display:block"><div class="l1">🔎 Chercheur et mathématicien</div><p class="sub" style="margin:6px 0 0;font-size:14px !important">${AG ? `${nf(AG.tested, 0)} stratégies testées, dernière recherche il y a ${ago(AG.lastAt)}. ${best ? `${best} stratégie(s) prête(s) pour le pilote.` : "Aucune stratégie ne passe encore les critères."} Réglages : ${S.bots.spot.config?.extraSoft ? "EXTRA SOUPLE (risque ÷ 2), " : ""}${st.aggressive ? "mode agressif" : "mode normal"}, ${(st.levels || [])[st.nerve] || ""}, ${perpsTxt(st.perps ?? 50).toLowerCase()}.` : "Je n'ai pas pu joindre le chercheur."}</p></div>`);
+  if (AGS?.fresh) lines.push(`<div class="row" style="display:block"><div class="l1">⭐ Nouveaux tokens</div><p class="sub" style="margin:6px 0 0;font-size:14px !important">${AGS.fresh.on ? "Achats activés." : "J'observe seulement."} ${esc(AGS.fresh.last?.[0]?.detail || "")}</p></div>`);
+  const plain = lines.map(l => l.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")).join(". ");
+  window.__whats = plain;
+  $("#sheetBody").innerHTML = `<h3>🤖 Tu fais quoi ?</h3>${lines.join("")}<div class="btns" style="margin-top:12px"><button class="btn" id="sheetCancel">Fermer</button><button class="btn go" id="whatsSpeak">🔊 Lire</button></div>`;
+  return plain;
+}
+const dotHtml = k => `<span class="dot ${dotClass(k)}" style="display:inline-block;vertical-align:middle"></span>`;
+
+// ---------------------------------------------------------------- notifications push
+const b64urlToBytes = s => { const p = s.replace(/-/g, "+").replace(/_/g, "/"); return Uint8Array.from(atob(p + "===".slice((p.length + 3) % 4)), c => c.charCodeAt(0)); };
+async function enablePush() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return toast("Notifications push non disponibles dans ce navigateur");
+  if ((await Notification.requestPermission()) !== "granted") return toast("Notifications refusées");
+  try {
+    const reg = await navigator.serviceWorker.ready, {key} = await api("/api/push/key");
+    const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: b64urlToBytes(key)});
+    await api("/api/push/subscribe", {method: "POST", body: JSON.stringify(sub.toJSON())});
+    PUSH_ON = true; try { localStorage.setItem("pulse_push", "1"); } catch (e) {}
+    toast("Notifications push activées"); renderSet();
+  } catch (e) { toast(isBrave ? "Échec : active « services Google pour la messagerie push » dans les réglages de Brave" : "Échec de l'abonnement : " + e.message); }
+}
+
+// ---------------------------------------------------------------- mini-jeu « Devine la bougie »
+let GAME = {best: 0, data: null, k: 0, score: 0, streak: 0, bot: 0, n: 0, guessed: null};
+try { GAME.best = +(localStorage.getItem("pulse_game_best") || 0); } catch (e) {}
+const GAME_MARKETS = [["perps", "SOL"], ["perps", "ETH"], ["perps", "BTC"], ["spot", "JUP"], ["spot", "BONK"], ["spot", "WIF"]];
+async function gameRound(newMarket) {
+  if (newMarket || !GAME.data || GAME.n % 5 === 0) {
+    const [kind, sym] = GAME_MARKETS[Math.floor(Math.random() * GAME_MARKETS.length)], iv = Math.random() < 0.5 ? "1h" : "15m";
+    $("#sheetBody").innerHTML = `<div class="skel" style="height:300px"></div>`;
+    try { GAME.data = {...(await api(`/api/chart?kind=${kind}&symbol=${sym}&interval=${iv}&count=400`)), sym, iv}; } catch (e) { toast("Graphique indisponible"); return closeSheet(); }
+  }
+  const c = GAME.data.candles; GAME.k = 60 + Math.floor(Math.random() * Math.max(1, c.length - 61)); GAME.guessed = null; gameDraw();
+}
+function gameDraw(reveal) {
+  const c = GAME.data.candles, show = c.slice(Math.max(0, GAME.k - 60), GAME.k + (reveal ? 1 : 0)), W = 360, H = 200;
+  const lo = Math.min(...show.map(x => x[3])), hi = Math.max(...show.map(x => x[2])), bw = W / 61;
+  const Y = v => 8 + (hi - v) / (hi - lo || 1) * (H - 16);
+  const bars = show.map(([, o, h, l, cl_], i) => { const up = cl_ >= o, last = reveal && i === show.length - 1, col = last ? "var(--amber)" : up ? "var(--green)" : "var(--red)", x = i * bw + bw / 2;
+    return `<line x1="${x}" x2="${x}" y1="${Y(h)}" y2="${Y(l)}" stroke="${col}"/><rect x="${x - bw * .35}" width="${bw * .7}" y="${Y(Math.max(o, cl_))}" height="${Math.max(1, Math.abs(Y(o) - Y(cl_)))}" fill="${col}"/>`; }).join("");
+  const next = c[GAME.k], prev = c[GAME.k - 1], up = next ? next[4] >= prev[4] : null;
+  const closes = c.slice(0, GAME.k).map(x => x[4]), ema = (n) => closes.reduce((a, v, i) => i ? v * 2 / (n + 1) + a * (1 - 2 / (n + 1)) : v, 0);
+  const botGuess = closes.length > 25 ? (ema(10) >= ema(25) ? "up" : "down") : "up"; // le chercheur suit la tendance
+  let res = "";
+  if (reveal) { const ok = (GAME.guessed === "up") === up, bok = (botGuess === "up") === up;
+    res = `<div class="res ${ok ? "up" : "down"}">${ok ? "✓ Gagné !" : "✗ Raté"} · c'était une ${up ? "hausse" : "baisse"} (${sg((next[4] / prev[4] - 1) * 100)} %)</div><p class="sub" style="text-align:center;margin:0 0 8px">Le chercheur avait dit ${botGuess === "up" ? "hausse" : "baisse"} ${bok ? "✓" : "✗"}</p>`; }
+  $("#sheetBody").innerHTML = `<div class="game"><h3>🎮 Devine la bougie</h3>
+    <div class="score"><span>Toi : ${GAME.score} / ${GAME.n}</span><span>Série : ${GAME.streak} · record ${GAME.best}</span><span>Chercheur : ${GAME.bot}</span></div>
+    <div class="l2" style="margin-bottom:6px">${GAME.data.kind === "perps" ? "" : "Spot "}${esc(GAME.data.sym)} · bougies ${GAME.data.iv === "15m" ? "15 min" : "1 h"} · date cachée</div>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;background:var(--card2);border-radius:14px">${bars}</svg>${res}
+    ${reveal ? `<div class="btns" style="margin-top:8px"><button class="btn" id="sheetCancel">Arrêter</button><button class="btn go" id="gameNext">Suivante</button></div>`
+      : `<p class="sub" style="text-align:center;margin:10px 0">La prochaine bougie va-t-elle clôturer plus haut ou plus bas ?</p><div class="btns"><button class="btn red" data-guess="down">▼ Baisse</button><button class="btn go" data-guess="up">▲ Hausse</button></div>`}</div>`;
+  GAME.botGuess = botGuess;
+}
+function gameGuess(g) {
+  if (GAME.guessed) return; GAME.guessed = g;
+  const c = GAME.data.candles, up = c[GAME.k][4] >= c[GAME.k - 1][4], ok = (g === "up") === up;
+  GAME.n++; if (ok) { GAME.score++; GAME.streak++; } else GAME.streak = 0;
+  if ((GAME.botGuess === "up") === up) GAME.bot++;
+  if (GAME.streak > GAME.best) { GAME.best = GAME.streak; try { localStorage.setItem("pulse_game_best", GAME.best); } catch (e) {} }
+  try { navigator.vibrate?.(ok ? 30 : [20, 40, 20]); } catch (e) {}
+  gameDraw(true);
+}
+
+// ---------------------------------------------------------------- commande vocale
+let REC = null, LISTEN = false, WAKE_REC = null;
+const AGGR_WORDS = [["très agressif", 4], ["agressif", 3], ["dynamique", 2], ["normal", 1], ["prudent", 0]];
+const NERVE_WORDS = [["très nerveux", 3], ["nerveux", 2], ["normal", 1], ["calme", 0]];
+function parseCommand(raw) {
+  const t = raw.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[’']/g, " ");
+  const kinds = /bot ?(1|un)\b|spot/.test(t) ? ["spot"] : /bot ?(2|deux)\b|perp/.test(t) ? ["perps"] : ["spot", "perps"];
+  if (/urgence|ferme tout|coupe tout|vends tout/.test(t)) return {act: "stop", kinds, sensitive: true, say: `Arrêt d'urgence ${kinds.length > 1 ? "des deux bots" : kinds[0] === "spot" ? "du bot 1" : "du bot 2"}`};
+  const lev = /levier\D{0,6}(\d+)/.exec(t);
+  if (lev) { const l = +lev[1]; if (!(S.rules.leverages || []).includes(l)) return {err: `Levier x${l} non proposé (choix : ${(S.rules.leverages || []).map(x => "x" + x).join(", ")})`}; return {act: "lev", v: l, sensitive: l >= 100, say: `Levier maximum x${l}`}; }
+  if (/agressivit/.test(t)) { const w = AGGR_WORDS.find(([k]) => t.includes(k.normalize("NFD").replace(/[̀-ͯ]/g, ""))); if (w) return {act: "aggr", v: w[1], sensitive: w[1] >= 3, say: `Agressivité ${S.rules.aggrLevels?.[w[1]]?.name}`}; }
+  if (/nervosit/.test(t)) { const w = NERVE_WORDS.find(([k]) => t.includes(k)); if (w) return {act: "nerve", v: w[1], say: `Nervosité ${["Calme", "Normal", "Nerveux", "Très nerveux"][w[1]]}`}; }
+  if (/mode agressif|agents agressifs/.test(t)) { const on = !/(coupe|desactive|arrete|enleve)/.test(t); return {act: "agag", v: on, sensitive: on, say: `Mode agressif des agents ${on ? "activé" : "coupé"}`}; }
+  if (/pause|arrete|stoppe/.test(t)) return {act: "pause", kinds, say: `Pause ${kinds.length > 1 ? "des deux bots" : kinds[0] === "spot" ? "du bot 1" : "du bot 2"}`};
+  if (/reprend|relance|redemarre|continue|lance/.test(t)) return {act: "resume", kinds, say: `Reprise ${kinds.length > 1 ? "des deux bots" : kinds[0] === "spot" ? "du bot 1" : "du bot 2"}`};
+  if (/tu fais quoi|que fais|quoi de neuf|ca va|t es ou|tu en es ou/.test(t)) return {act: "whats"};
+  if (/solde|combien|capital|valeur|argent/.test(t)) return {act: "info"};
+  if (/position/.test(t)) return {act: "pos"};
+  return {err: `Je n'ai pas compris « ${raw} ». Essaie : « pause bot 2 », « levier x5 », « agressivité prudent », « solde ».`};
+}
+function speak(txt) { try { const u = new SpeechSynthesisUtterance(txt); u.lang = "fr-FR"; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {} }
+async function runCommand(c) {
+  if (c.err) { toast(c.err); speak("Je n'ai pas compris."); return; }
+  if (c.act === "whats") { const txt = await whatsUp(); speak(txt); return; }
+  if (c.act === "info") { const v = k => nf(S.bots[k].last_value_usd); const txt = `Bot 1 : ${v("spot")} dollars. Bot 2 : ${v("perps")} dollars.`; toast(txt); speak(txt); return; }
+  if (c.act === "pos") { const l = ["spot", "perps"].flatMap(k => (S.bots[k].positions || []).map(p => `${p.side === "short" ? "short " : ""}${p.symbol} ${sg(p.live?.pnlPct)} %`)); const txt = l.length ? "Positions : " + l.join(", ") : "Aucune position ouverte."; toast(txt); speak(txt); return; }
+  if (c.sensitive && !c.confirmed) {
+    sheet(`<h3>Confirmer ?</h3><p>${esc(c.say)}</p><div class="btns"><button class="btn" id="sheetCancel">Annuler</button><button class="btn ${c.act === "stop" ? "red" : "go"}" id="voiceOk">Valider</button></div>`);
+    window.__pendingCmd = {...c, confirmed: true}; speak(c.say + ". Tu confirmes ?"); return;
+  }
+  try {
+    if (c.act === "stop") for (const k of c.kinds) await api(`/api/${k}/stop`, {method: "POST"});
+    if (c.act === "pause") for (const k of c.kinds) await api(`/api/${k}/pause`, {method: "POST"});
+    if (c.act === "resume") for (const k of c.kinds) if (S.bots[k].status === "paused") await api(`/api/${k}/start`, {method: "POST", body: "{}"});
+    if (c.act === "lev") await api("/api/perps/config", {method: "POST", body: JSON.stringify({maxLev: c.v})});
+    if (c.act === "aggr") await api("/api/perps/config", {method: "POST", body: JSON.stringify({aggr: c.v})});
+    if (c.act === "nerve") await api("/api/research/settings", {method: "POST", body: JSON.stringify({nerve: c.v, aggressive: !!S.bots.spot.config?.researchAggressive})});
+    if (c.act === "agag") await api("/api/research/settings", {method: "POST", body: JSON.stringify({aggressive: c.v, nerve: S.bots.spot.config?.nerve ?? 1})});
+    toast("✓ " + c.say); speak(c.say); refresh();
+  } catch (e) { toast("Échec : " + e.message); }
+}
+function voiceFallback() {
+  sheet(`<h3>Commande vocale</h3><p>Appuie sur le <b>micro de ton clavier</b> et dicte ton ordre (ou tape-le).</p>
+    <input id="cmdIn" style="width:100%;text-align:left" placeholder="ex. mets le bot 2 en pause" autocomplete="off">
+    <div class="btns" style="margin-top:12px"><button class="btn" id="sheetCancel">Annuler</button><button class="btn go" id="cmdGo">Envoyer</button></div>
+    <p class="sub" style="margin:10px 0 0">${isBrave ? "Brave ne fournit pas la reconnaissance vocale directe : la dictée du clavier la remplace très bien." : ""}</p>`);
+  setTimeout(() => $("#cmdIn")?.focus(), 50);
+}
+function listen(onText) {
+  if (!SR) return voiceFallback();
+  const r = new SR(); r.lang = "fr-FR"; r.interimResults = false; r.maxAlternatives = 1;
+  let got = false; const timer = setTimeout(() => { if (!got) { try { r.abort(); } catch (e) {} voiceFallback(); } }, 7000);
+  r.onresult = e => { got = true; clearTimeout(timer); onText(e.results[0][0].transcript); };
+  r.onerror = e => { clearTimeout(timer); if (!got && e.error !== "aborted") voiceFallback(); };
+  r.onend = () => { $("#mic").classList.remove("on"); REC = null; };
+  try { r.start(); REC = r; $("#mic").classList.add("on"); } catch (e) { voiceFallback(); }
+}
+/** « Hey Pulse » : écoute continue tant que l'app est ouverte à l'écran (Chrome) ; la phrase qui suit est l'ordre. */
+function wakeStart() {
+  if (!SR || !WAKE || document.hidden || WAKE_REC) return;
+  const r = new SR(); r.lang = "fr-FR"; r.continuous = true; r.interimResults = false;
+  r.onresult = e => { const txt = e.results[e.results.length - 1][0].transcript.toLowerCase();
+    const m = /(?:h[eé]+|et|ok)\s*puls?e?\s*,?\s*(.*)/.exec(txt); if (!m) return;
+    try { navigator.vibrate?.(40); } catch (er) {}
+    if (m[1].trim().length > 3) runCommand(parseCommand(m[1])); else { try { r.stop(); } catch (er) {} setTimeout(() => listen(t => runCommand(parseCommand(t))), 300); } };
+  r.onend = () => { WAKE_REC = null; setTimeout(wakeStart, 800); };
+  r.onerror = () => {};
+  try { r.start(); WAKE_REC = r; } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) { try { WAKE_REC?.stop(); } catch (e) {} } else wakeStart(); });
+$("#mic").addEventListener("click", () => { if (REC) { try { REC.stop(); } catch (e) {} return; } listen(t => runCommand(parseCommand(t))); });
+
+/** Réglages rapides : appliqués tout de suite (confirmation pour les choix risqués). */
+async function quickApply(what, v) {
+  const pc = S.bots.perps.config || {}, sc = S.bots.spot.config || {};
+  const body = what === "lev" ? {maxLev: v} : {aggr: v};
+  try {
+    if (what === "lev" || what === "aggr") { await api("/api/perps/config", {method: "POST", body: JSON.stringify(body)}); toast(what === "lev" ? `Levier max x${v}` : `Agressivité : ${S.rules.aggrLevels[v].name}`); }
+    if (what === "nerve") { await api("/api/research/settings", {method: "POST", body: JSON.stringify({nerve: v, aggressive: !!sc.researchAggressive})}); toast(`Nervosité : ${["Calme", "Normal", "Nerveux", "Très nerveux"][v]}`); }
+    if (what === "agag") { await api("/api/research/settings", {method: "POST", body: JSON.stringify({aggressive: v, nerve: sc.nerve ?? 1})}); toast(v ? "Agents en mode agressif" : "Agents en mode normal"); }
+    if (what === "soft") { const r = await api("/api/extra-soft", {method: "POST", body: JSON.stringify({on: v})}); toast(v ? `Extra souple activé · ${r.pilot}` : "Extra souple coupé"); }
+    if (what === "day") { await api("/api/daily-stop", {method: "POST", body: JSON.stringify({on: v})}); toast(v ? "Stop du jour activé" : "Stop du jour coupé : les bots continuent de trader"); }
+    if (what === "fresh") { await api("/api/agents/fresh", {method: "POST", body: JSON.stringify({on: v})}); toast(v ? "Agent nouveaux tokens : achats activés" : "Agent nouveaux tokens : observation seulement"); }
+  } catch (e) {}
+  void pc; await refresh();
+}
+function quickConfirm(what, v, txt) {
+  sheet(`<h3>Confirmer ?</h3><p>${txt}</p><div class="btns"><button class="btn" id="sheetCancel">Annuler</button><button class="btn go" data-qok="${what}" data-qv="${v}">Valider</button></div>`);
+}
+
+// ---------------------------------------------------------------- actions
+document.addEventListener("click", async e => {
+  const seg = e.target.closest("i[data-qaggr],i[data-qnerve]");
+  if (seg) { const n = seg.dataset.qaggr != null ? +seg.dataset.qaggr : +seg.dataset.qnerve, what = seg.dataset.qaggr != null ? "aggr" : "nerve";
+    if (what === "aggr" && n >= 3) return quickConfirm("aggr", n, `Agressivité « ${S.rules.aggrLevels[n].name} » : risque ×${S.rules.aggrLevels[n].riskMult} par trade, jusqu'à ${nf(S.rules.aggrLevels[n].dailyLoss * 100, 0)} % de perte par jour.`);
+    if (what === "nerve" && n === 3) return quickConfirm("nerve", 3, "« Très nerveux » IMPOSE des stratégies rapides : si aucune n'est validée pour un bot, il ne trade plus du tout.");
+    return quickApply(what, n); }
+  const row = e.target.closest("[data-tr]");
+  if (row && !e.target.closest("a")) { const [k, id] = row.dataset.tr.split(":"); const tr = S.bots[k].trades.find(x => String(x.id) === id); if (tr) whyTrade(tr, k); return; }
+  const t = e.target.closest("button"); if (!t) return;
+  if (t.dataset.range) { RANGE = t.dataset.range; try { localStorage.setItem("pulse_range", RANGE); } catch (err) {} render(); return; }
+  if (t.dataset.chart) { const [k, sym, iv] = t.dataset.chart.split("|"); return openChart(k, sym, iv); }
+  if (t.dataset.sim) return openSim(t.dataset.sim);
+  if (t.dataset.qlev) { const l = +t.dataset.qlev; return l >= 100 ? quickConfirm("lev", l, `Levier jusqu'à x${l} : une variation d'environ ${nf(100 / l, 1)} % contre toi suffirait à liquider. Le bot garde toujours son stop bien avant la liquidation, mais c'est très risqué.`) : quickApply("lev", l); }
+  if (t.dataset.qag) { const on = !S.bots.spot.config?.researchAggressive; return on ? quickConfirm("agag", 1, "Mode agressif des agents : critères de validation assouplis et agressivité perps appliquée même en pilote automatique. Plus de trades, moins sûrs.") : quickApply("agag", false); }
+  if (t.dataset.qsoft) { const on = !S.bots.spot.config?.extraSoft;
+    return on ? quickConfirm("soft", 1, "Mode EXTRA SOUPLE pour les deux bots : le chercheur accepte presque toutes les stratégies positives (≥ 3 trades, PF ≥ 1), et si rien ne passe le pilote prend quand même la meilleure. Chaque trade prend la moitié du risque normal. L'agent nouveaux tokens devient moins exigeant (les contrôles anti-arnaque restent). Plus de trades, mais moins prouvés : attends-toi à des pertes.") : quickApply("soft", false); }
+  if (t.dataset.qday) { const on = !S.bots.spot.config?.dailyStop; return quickApply("day", on); }
+  if (t.dataset.qfresh) { const on = !S.bots.spot.config?.newTokens; return on ? quickConfirm("fresh", 1, "Agent nouveaux tokens : il achètera (2 à 5 $ par token) des tokens lancés depuis moins de 24 h qui passent les garde-fous. Terrain très risqué.") : quickApply("fresh", false); }
+  if (t.dataset.qok) { closeSheet(); const v = t.dataset.qv; return quickApply(t.dataset.qok, v === "1" && ["agag", "fresh", "soft"].includes(t.dataset.qok) ? true : +v); }
+  if (t.dataset.th) { THEME = t.dataset.th; document.documentElement.dataset.theme = THEME; try { localStorage.setItem("pulse_theme", THEME); } catch (err) {}
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--bg").trim()); renderSet(); return; }
+  if (t.id === "pushOn") return enablePush();
+  if (t.id === "whatsUp") return whatsUp();
+  if (t.id === "whatsSpeak") { speak(window.__whats || ""); return; }
+  if (t.id === "pushTest") { try { const r = await api("/api/push/test", {method: "POST"}); toast(r.sent ? "Notification envoyée" : "Aucun téléphone abonné"); } catch (err) {} return; }
+  if (t.id === "gameStart") { GAME.score = GAME.n = GAME.bot = GAME.streak = 0; sheet(""); return gameRound(true); }
+  if (t.id === "gameNext") return gameRound(false);
+  if (t.dataset.guess) return gameGuess(t.dataset.guess);
+  if (t.id === "selRun") { t.textContent = "Sélection en cours…"; try { const r = await api("/api/agents/selector/run", {method: "POST"}); toast(r.result); } catch (err) {} return loadAg(); }
+  if (t.id === "voiceOk") { closeSheet(); const c = window.__pendingCmd; window.__pendingCmd = null; if (c) runCommand(c); return; }
+  if (t.id === "cmdGo") { const v = $("#cmdIn").value.trim(); closeSheet(); if (v) runCommand(parseCommand(v)); return; }
+  if (t.dataset.rebase) { const k = t.dataset.rebase;
+    sheet(`<h3>Remettre le gain à zéro ?</h3><p>Le point de départ du ${k === "spot" ? "bot 1" : "bot 2"} devient sa valeur actuelle (${nf(S.bots[k].last_value_usd)} $). Utile si un dépôt ou un transfert a été compté comme un gain. Les positions et la mission continuent normalement.</p>
+      <div class="btns"><button class="btn" id="sheetCancel">Annuler</button><button class="btn go" data-dorebase="${k}">Remettre à zéro</button></div>`); return; }
+  if (t.dataset.dorebase) { closeSheet(); try { await api(`/api/${t.dataset.dorebase}/rebase`, {method: "POST"}); toast("Gain remis à zéro"); } catch (err) {} return refresh(); }
+  if (t.dataset.copy) { try { await navigator.clipboard.writeText(t.dataset.copy); toast("Adresse copiée"); } catch (err) { toast("Copie impossible"); } return; }
+  if (t.dataset.hf) { HF = t.dataset.hf; renderHist(); return; }
+  if (t.dataset.pr) { document.querySelectorAll(`[data-pr="${t.dataset.pr}"]`).forEach(x => x.classList.toggle("on", x === t)); return; }
+  if (t.id === "saveProt") { const v = g => +($(`[data-pr="${g}"].on`)?.dataset.v ?? 0);
+    try { const r = await api("/api/protections", {method: "POST", body: JSON.stringify({
+        spot: {maxPositions: v("sp-max"), vaultPct: v("sp-vault"), partialTp: $("#prSpPartial").checked, marketFilter: $("#prFilter").checked},
+        perps: {maxPositions: v("pp-max"), vaultPct: v("pp-vault"), partialTp: $("#prPpPartial").checked}, breakerPct: v("breaker")})});
+      toast(`Protections enregistrées · disjoncteur ${r.spot.breakerPct ? "−" + r.spot.breakerPct + " %" : "coupé"}`); } catch (e) {}
+    await refresh(); renderSet(); return; }
+  if (t.id === "chatSend") return sendChat();
+  if (t.id === "agSave") { const aggressive = $("#agAggr").checked, nerve = +$("#agNerve").value, perps = +$("#agPerps").value; window.__agDraft = null;
+    try { const r = await api("/api/research/settings", {method: "POST", body: JSON.stringify({aggressive, nerve, perps})});
+      toast(`Agents : ${r.aggressive ? "mode agressif" : "mode normal"} · ${AG?.settings?.levels?.[r.nerve] || ""}`); } catch (e) {}
+    await refresh(); await loadAg(); return; }
+  if (t.id === "swapRun") { if (SW_BUSY) return; SW_BUSY = true; renderAg();
+    try { const r = await api("/api/agents/swap/run", {method: "POST"});
+      const txt = ["spot", "perps"].map(k => typeof r[k] === "string" ? `${k} : ${r[k]}` : `${k} : ${r[k].vendus} vente(s), ${r[k].comptesFermes} compte(s) fermé(s), +${nf(r[k].solRecupere, 4)} SOL`).join(" · ");
+      toast(txt); } catch (e) {}
+    SW_BUSY = false; await loadAg(); return; }
+  if (t.id === "chatClear") { CHAT = []; try { localStorage.removeItem("pulse_chat"); } catch (e) {} renderAg(); return; }
+  if (t.id === "agRun") { if (AG_BUSY) return; AG_BUSY = true; renderAg();
+    try { const r = await api("/api/research/run", {method: "POST"}); toast(`${r.tested} stratégies testées sur ${r.market}`); } catch (e) {}
+    AG_BUSY = false; await loadAg(); return; }
+  if (t.dataset.apply) { const id = t.dataset.apply, kind = t.dataset.kind;
+    sheet(`<h3>Appliquer la stratégie #${esc(id)} ?</h3><p>${esc(t.dataset.desc)}</p><p>${kind === "spot" ? "Elle rejoint les plans du bot spot (3 maximum, une par token)." : "Elle remplace le plan du bot perps."} Une position déjà ouverte garde ses règles. Tu pourras revenir aux réglages automatiques à tout moment.</p>
+      <div class="btns"><button class="btn" id="sheetCancel">Annuler</button><button class="btn go" data-doapply="${esc(id)}">Appliquer</button></div>`); return; }
+  if (t.dataset.doapply) { closeSheet(); const r = await api("/api/research/apply", {method: "POST", body: JSON.stringify({id: +t.dataset.doapply})});
+    toast(`Stratégie appliquée au bot ${r.kind}`); await refresh(); loadAg(); return; }
+  if (t.dataset.auto) { for (const k of t.dataset.auto === "all" ? ["spot", "perps"] : [t.dataset.auto]) await api(`/api/${k}/config`, {method: "POST", body: JSON.stringify({trend: null})});
+    toast("Retour aux réglages automatiques"); await refresh(); loadAg(); return; }
+  if (t.dataset.strat) { document.querySelectorAll("[data-strat]").forEach(x => x.classList.toggle("on", x === t));
+    $("#rsiFields").style.display = t.dataset.strat === "rsi" ? "" : "none"; $("#saveStrat").dataset.sel = t.dataset.strat; return; }
+  if (t.dataset.lev && t.id !== "savePerps") {
+    document.querySelectorAll(".chip[data-lev]").forEach(x => x.classList.toggle("on", x === t));
+    $("#savePerps").dataset.lev = t.dataset.lev; $("#levTxt").textContent = levText(+t.dataset.lev); return; }
+  if (t.id === "savePerps") {
+    const r = await api("/api/perps/config", {method: "POST", body: JSON.stringify({aggr: +$("#paggr").value, maxLev: +t.dataset.lev, bias: +$("#pbias").value})});
+    toast(`Perps : ${S.rules.aggrLevels[r.config.aggr].name} · levier max x${r.config.maxLev} · ${biasText(r.config.bias)}`); BT = null; await refresh(); renderSet(); return; }
+  if (t.id === "saveStrat") {
+    const body = {strategy: t.dataset.sel, rsi: {rsiPeriod: +$("#r-period").value, entry: +$("#r-entry").value, exit: +$("#r-exit").value,
+      smaPeriod: +$("#r-sma").value, swingBars: +$("#r-swing").value, riskPct: +String($("#r-risk").value).replace(",", "."), naive: $("#r-naive").checked}};
+    const r = await api("/api/spot/config", {method: "POST", body: JSON.stringify(body)});
+    toast(r.config.strategy === "rsi" ? "Stratégie RSI enregistrée" : "Suivi de tendance enregistré"); BT = null; await refresh(); renderSet(); return; }
+  if (t.id === "btRun") {
+    BT = "loading"; renderBt(); const results = [];
+    for (let i = 0; i < S.markets.length; i++) {
+      try { results.push(await api(`/api/backtest?market=${i}`)); } catch (err) { results.push({market: S.markets[i], error: "indisponible"}); }
+      BT = {results, partial: i < S.markets.length - 1}; renderBt();
+    }
+    return; }
+  if (t.id === "notif") { if (!("Notification" in window)) return toast("Non supporté ici"); await Notification.requestPermission(); renderSet(); return; }
+  if (t.id === "install") { if (window.__inst) { window.__inst.prompt(); window.__inst = null; } else toast("Menu ⋮ de Brave → « Ajouter à l'écran d'accueil »"); return; }
+  if (t.id === "logout") { try { localStorage.removeItem("pulse_token"); } catch (err) {} location.reload(); return; }
+  if (t.dataset.goal) { const k = t.dataset.goal;
+    await api(`/api/${k}/goal`, {method: "POST", body: JSON.stringify({goal_usd: Number($("#goal-" + k).value), days: Number($("#days-" + k).value)})}); toast("Enregistré"); await refresh(); renderSet(); return; }
+  if (t.id === "sheetCancel") return closeSheet();
+  const k = t.dataset.k, act = t.dataset.act;
+  if (act === "pause") { await api(`/api/${k}/pause`, {method: "POST"}); toast("En pause (la position reste gérée)"); refresh(); }
+  if (act === "start") {
+    const b = S.bots[k];
+    if (b.status === "paused") { await api(`/api/${k}/start`, {method: "POST", body: "{}"}); toast("Mission reprise"); refresh(); return; }
+    sheet(`<h3>Lancer la mission</h3><p>Le bot va trader avec les fonds du portefeuille ${k === "spot" ? "spot" : "perps"}.</p>
+      <label class="field"><span>Objectif ($)</span><input type="number" id="sg" value="${b.goal_usd}"></label>
+      <label class="field"><span>Échéance (jours)</span><input type="number" id="sd" value="30"></label>
+      <div class="btns" style="margin-top:16px"><button class="btn" id="sheetCancel">Annuler</button><button class="btn go" data-act="go" data-k="${k}">Lancer</button></div>`);
+  }
+  if (act === "go") { await api(`/api/${k}/start`, {method: "POST", body: JSON.stringify({goal_usd: Number($("#sg").value), days: Number($("#sd").value)})}); closeSheet(); toast("Mission lancée"); refresh(); }
+  if (act === "stop") sheet(`<h3>Arrêt d'urgence</h3><p>${k === "spot" ? "Tous les jetons seront revendus en USDC" : "La position perps sera fermée"} et le bot mis en pause.</p>
+      <div class="btns"><button class="btn" id="sheetCancel">Annuler</button><button class="btn red" data-act="kill" data-k="${k}">Tout arrêter</button></div>`);
+  if (act === "kill") { closeSheet(); toast("Fermeture en cours… (jusqu'à 1 min)"); try { await api(`/api/${k}/stop`, {method: "POST"}); toast("Arrêté"); } catch (err) {} refresh(); }
+});
+
+document.addEventListener("change", async e => {
+  if (e.target.id === "agAggr") { window.__agDraft = {aggressive: e.target.checked, nerve: +$("#agNerve").value, perps: +$("#agPerps").value}; if (e.target.checked) toast("Mode agressif : pense à enregistrer"); return; }
+  if (e.target.id === "freshOn") { const on = e.target.checked; if (on && !confirm("Activer les achats de nouveaux tokens (2 à 5 $ par token, terrain très risqué) ?")) { e.target.checked = false; return; }
+    await api("/api/agents/fresh", {method: "POST", body: JSON.stringify({on})}); toast(on ? "Achats de nouveaux tokens activés" : "Observation seulement"); await refresh(); return loadAg(); }
+  if (e.target.id === "wakeOn") { WAKE = e.target.checked; try { localStorage.setItem("pulse_wake", WAKE ? "1" : "0"); } catch (err) {}
+    if (WAKE && !SR) toast("Pas de reconnaissance vocale dans ce navigateur : utilise le micro du clavier"); if (WAKE) wakeStart(); else { try { WAKE_REC?.stop(); } catch (err) {} } return; }
+  if (e.target.dataset?.swapauto) { await api("/api/agents/swap/auto", {method: "POST", body: JSON.stringify({on: e.target.checked})}); toast(e.target.checked ? "Nettoyage automatique activé" : "Nettoyage automatique coupé"); return loadAg(); }
+  const k = e.target.dataset?.pilot; if (!k) return;
+  const on = e.target.checked;
+  try { const r = await api("/api/autopilot", {method: "POST", body: JSON.stringify({[k]: on})});
+    toast(on ? `Pilote automatique activé (${k}) : ${r.pilot}` : `Pilote automatique coupé (${k})`); } catch (err) { e.target.checked = !on; }
+  await refresh(); loadAg();
+});
+document.addEventListener("input", e => { if (e.target.id === "pbias") $("#pbiasTxt").textContent = biasText(+e.target.value);
+  if (e.target.id === "agNerve" || e.target.id === "agAggr" || e.target.id === "agPerps") window.__agDraft = {aggressive: $("#agAggr").checked, nerve: +$("#agNerve").value, perps: +$("#agPerps").value};
+  if (e.target.id === "agPerps") $("#agPerpsTxt").textContent = perpsTxt(+e.target.value);
+  if (e.target.id === "agNerve") { $("#agNerveName").textContent = (AG?.settings?.levels || [])[+e.target.value] || ""; $("#agNerveTxt").textContent = window.__nerveTxt?.(+e.target.value) || ""; }
+  if (e.target.id === "paggr") { $("#paggrName").textContent = S.rules.aggrLevels[+e.target.value].name; $("#pmodeTxt").textContent = modeText(+e.target.value); } });
+setInterval(() => { if (PAGE === "ag" && !document.hidden && !AG_BUSY) loadAg(); }, 60000);
+document.addEventListener("keydown", e => { if (e.target.id === "chatIn" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat(); }
+  if (e.target.id === "cmdIn" && e.key === "Enter") { e.preventDefault(); $("#cmdGo")?.click(); } });
+wakeStart();
+addEventListener("beforeinstallprompt", e => { e.preventDefault(); window.__inst = e; });
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+if (!TOKEN || !BASE) showLogin(); else refresh();
+setInterval(() => { if (!lastOk) return; if (!document.hidden && !$("#sheet").classList.contains("on")) refresh(); else fresh(); }, 5000);
+}
+</script>
+</body>
+</html>
