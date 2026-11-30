@@ -871,7 +871,7 @@ function renderAg() {
       ${r.live ? `<div class="sep"></div><div class="k">En réel (trades des bots)</div><div class="v ${cl(r.live.pnlUsd)}" style="font-size:15px">${r.live.trades} trades · ${sg(r.live.pnlUsd)} $ · PF ${nf(r.live.profitFactor)}</div>` : ""}
       ${r.verdict === "déçue en réel" || r.verdict === "périmée" ? `<p class="sub" style="margin:8px 0 0">${esc(r.why)}</p>` : ""}
       <button class="btn sm" style="width:100%;margin-top:14px" data-sim="${r.id}">📊 Voir le backtest</button>
-      <button class="btn sm" style="width:100%;margin-top:8px" data-apply="${r.id}" data-desc="${esc(r.description)}" data-kind="${r.kind}">${r.kind === "spot" ? "Ajouter au bot spot" : "Appliquer au bot perps"}</button></div>`).join("");
+      ${r.family === "grille" ? `<p class="sub" style="margin:8px 0 0">Grille : suivie à blanc sur les vrais prix (carte « Grille · bot 2 · à blanc »), pas encore tradée en réel.</p>` : `<button class="btn sm" style="width:100%;margin-top:8px" data-apply="${r.id}" data-desc="${esc(r.description)}" data-kind="${r.kind}">${r.kind === "spot" ? "Ajouter au bot spot" : "Appliquer au bot perps"}</button>`}</div>`).join("");
   el.innerHTML = `${AG ? "" : `<div class="skel" style="height:180px;margin-top:20px"></div>`}${mathCard()}${swapCard()}${lot2Cards()}<div class="eyebrow">Le Chercheur</div>
     <div class="card"><div class="agh">${avatar("search", AG_BUSY || (AG?.lastAt && Date.now() - new Date(AG.lastAt) < 90000))}<div class="status run" style="font-size:12px;letter-spacing:.12em">Recherche en continu</div></div>
       <div class="big" style="font-size:40px">${AG ? nf(AG.tested, 0) : "…"}<small>stratégies testées</small></div>
