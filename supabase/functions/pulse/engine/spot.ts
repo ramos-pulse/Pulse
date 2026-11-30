@@ -653,7 +653,7 @@ function label(reason?: string) {
     : reason === "time_stop" ? "position sans élan" : reason === "prise_partielle" ? "prise de bénéfices partielle"
     : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "objectif" ? "objectif atteint" : reason === "orb_temps" ? "ORB : objectif non atteint à temps" : reason === "vwap_atteint" ? "retour au prix moyen du jour (VWAP) atteint"
     : reason === "nouveau_temps" ? "nouveau token : délai écoulé" : reason === "nouveau_suiveur" ? "nouveau token : stop suiveur touché, gain gardé" : reason === "vwap_temps" ? "VWAP : fin de journée sans retour" : reason === "liquidite_effondree" ? "sortie d'urgence : la liquidité du token s'est effondrée"
-    : reason === "prise_totale" ? "prise de bénéfices (position trop petite pour être coupée en deux)" : reason ?? "sortie";
+    : reason === "prise_totale" ? "prise de bénéfices (position trop petite pour être coupée en deux)" : reason?.endsWith("_temps") ? "durée maximale atteinte" : reason ?? "sortie";
 }
 export type { TradeRow };
 

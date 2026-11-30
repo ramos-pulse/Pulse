@@ -12,8 +12,12 @@
 //  - « suiveuses » (squeeze, volume) : gérées comme la tendance (stop suiveur chandelier, prise partielle, sortie si ça stagne).
 import { activeHour, atr, beStop, exitParams, barMsOf, bollinger, ema, HALF, PARTIAL, perpsChange, rangeExit, rangeSignal, RISK, sanitizeRange, STRATEGY, summarize, tfOf, trailStop, volScale, type BacktestResult, type Candle, type Params, type RangeParams, type Side, type Signal, type SimOpts, lossPause, stopProtects } from "./strategy.ts";
 
-export type SetupFamily = "range" | "orb" | "vwap" | "squeeze" | "volume" | "funding" | "rebond" | "retournement";
-export const SETUP_FAMILIES: readonly SetupFamily[] = ["range", "orb", "vwap", "squeeze", "volume", "funding", "rebond", "retournement"];
+export type SetupFamily = "range" | "orb" | "vwap" | "squeeze" | "volume" | "funding" | "rebond" | "retournement" | "arrondi" | "tasse" | "bump";
+export const SETUP_FAMILIES: readonly SetupFamily[] = ["range", "orb", "vwap", "squeeze", "volume", "funding", "rebond", "retournement", "arrondi", "tasse", "bump"];
+/** 30/11 : figures de Bulkowski (fond arrondi, tasse avec anse, bump-and-run) — à objectif, comme le retournement en V. */
+export const FIGURES: readonly SetupFamily[] = ["arrondi", "tasse", "bump"];
+/** Familles à objectif dont le bot 2 exige aussi un objectif ≥ 4 × les frais (bot 1 : toutes les familles à objectif). */
+export const EDGE_FAMILIES: readonly string[] = ["rebond", "retournement", "arrondi", "tasse", "bump"];
 export const isSetup = (f: unknown): f is SetupFamily => SETUP_FAMILIES.includes(f as SetupFamily);
 /** Familles gérées avec un stop suiveur (comme la tendance). */
 export const TRAILING: readonly SetupFamily[] = ["squeeze", "volume"];
@@ -56,7 +60,22 @@ export interface RetournementParams {
   fund?: number;           // perps : funding ≥ fund du côté de la foule piégée au moment du creux (longs avant une chute)
   pause?: 1;               // « V étendu » (Bulkowski : bien plus fiable, 9e sur 39 contre 30e) : pause au fond acceptée, fenêtre doublée
 }
-export type SetupParams = RangeParams | OrbParams | VwapParams | SqueezeParams | VolumeParams | FundingParams | RebondParams | RetournementParams;
+/**
+ * FIGURES DE BULKOWSKI (30/11), les plus fiables de son classement de 39 figures (actions, journalier) :
+ *  - arrondi : fond arrondi (7e en performance, 1re en fiabilité) / sommet arrondi pour un short : les clôtures des `look`
+ *    dernières bougies suivent une parabole (qualité R² ≥ `r2`, creux au milieu), profondeur ≥ `depth` ATR ; entrée à la
+ *    première clôture au-dessus du bord gauche ; stop `stopAtr` ATR, objectif bord + `tgt` × la profondeur.
+ *  - tasse : tasse avec anse (3e et 2e) : une tasse arrondie (bords à peu près égaux), puis une petite anse de `hb` bougies
+ *    qui reprend au plus la moitié de la profondeur ; entrée à la cassure du bord ; stop sous l'anse ; objectif bord + `tgt` × profondeur.
+ *  - bump : bump-and-run (1re en performance, 6e en fiabilité) : une baisse douce (« lead-in »), puis une chute au moins `steep`
+ *    fois plus raide (la « bosse ») d'au moins `depth` ATR sous la droite de départ ; entrée quand le prix repasse au-dessus de
+ *    cette droite (« run ») ; stop `stopAtr` ATR, objectif `tgt` × la hauteur de la bosse.
+ * Toutes : à l'envers pour un short (perps), `hold` bougies maximum, rodage obligatoire.
+ */
+export interface ArrondiParams { look: number; r2: number; depth: number; stopAtr: number; tgt: number; hold: number; hours?: "actives" }
+export interface TasseParams { look: number; hb: number; r2: number; depth: number; tgt: number; hold: number; hours?: "actives" }
+export interface BumpParams { look: number; steep: number; depth: number; stopAtr: number; tgt: number; hold: number; hours?: "actives" }
+export type SetupParams = RangeParams | OrbParams | VwapParams | SqueezeParams | VolumeParams | FundingParams | RebondParams | RetournementParams | ArrondiParams | TasseParams | BumpParams;
 /** 30/11 : la stratégie a besoin de l'historique du funding (perps). */
 export const needsFunding = (family: string | null | undefined, P: unknown) => family === "funding" || ((family === "rebond" || family === "retournement") && Number((P as { fund?: number } | null)?.fund) > 0);
 
@@ -143,6 +162,18 @@ export function sanitizeSetup(family: SetupFamily, raw: unknown): SetupParams | 
       const vm = x.volMult == null ? null : num(x.volMult, 0, 10);
       return { look: Math.round(l), drop: d, reclaim: r, tgt: t, hold: Math.round(h), ...hrs(x), ...(vm && vm >= 1 ? { volMult: vm } : {}),
         ...(Number(x.fund) > 0 ? { fund: num(x.fund, 0.000005, 0.001)! } : {}), ...(Number(x.pause) === 1 ? { pause: 1 as const } : {}) };
+    }
+    case "arrondi": {
+      const l = num(x.look, 20, 200), r = num(x.r2, 0.3, 0.99), d = num(x.depth, 1, 20), s = num(x.stopAtr, 0.5, 5), t = num(x.tgt, 0.2, 3), h = num(x.hold, 2, 200);
+      return l && r && d && s && t && h ? { look: Math.round(l), r2: r, depth: d, stopAtr: s, tgt: t, hold: Math.round(h), ...hrs(x) } : null;
+    }
+    case "tasse": {
+      const l = num(x.look, 20, 200), b = num(x.hb, 2, 30), r = num(x.r2, 0.3, 0.99), d = num(x.depth, 1, 20), t = num(x.tgt, 0.2, 3), h = num(x.hold, 2, 200);
+      return l && b && r && d && t && h ? { look: Math.round(l), hb: Math.round(b), r2: r, depth: d, tgt: t, hold: Math.round(h), ...hrs(x) } : null;
+    }
+    case "bump": {
+      const l = num(x.look, 20, 200), k = num(x.steep, 1.2, 10), d = num(x.depth, 1, 20), s = num(x.stopAtr, 0.5, 5), t = num(x.tgt, 0.2, 4), h = num(x.hold, 2, 200);
+      return l && k && d && s && t && h ? { look: Math.round(l), steep: k, depth: d, stopAtr: s, tgt: t, hold: Math.round(h), ...hrs(x) } : null;
     }
   }
 }
@@ -345,6 +376,98 @@ function retournementSignal(c: Candle[], allowShort: boolean, P: RetournementPar
   return noSig(c, best || "retournement : rien");
 }
 
+/** Parabole des moindres carrés y = a·x² + b·x + c (x de 0 à 1) et sa qualité R². */
+export function quadFit(ys: number[]): { a: number; b: number; c: number; r2: number } {
+  const n = ys.length; let s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, t0 = 0, t1 = 0, t2 = 0;
+  for (let i = 0; i < n; i++) { const x = n > 1 ? i / (n - 1) : 0, y = ys[i]!; s0++; s1 += x; s2 += x * x; s3 += x ** 3; s4 += x ** 4; t0 += y; t1 += x * y; t2 += x * x * y; }
+  // système 3×3 (règle de Cramer)
+  const det3 = (m: number[]) => m[0]! * (m[4]! * m[8]! - m[5]! * m[7]!) - m[1]! * (m[3]! * m[8]! - m[5]! * m[6]!) + m[2]! * (m[3]! * m[7]! - m[4]! * m[6]!);
+  const M = [s4, s3, s2, s3, s2, s1, s2, s1, s0], D = det3(M);
+  if (!(Math.abs(D) > 1e-12)) return { a: 0, b: 0, c: 0, r2: 0 };
+  const a = det3([t2, s3, s2, t1, s2, s1, t0, s1, s0]) / D, b = det3([s4, t2, s2, s3, t1, s1, s2, t0, s0]) / D, c = det3([s4, s3, t2, s3, s2, t1, s2, s1, t0]) / D;
+  const mean = t0 / n; let ss = 0, sr = 0;
+  for (let i = 0; i < n; i++) { const x = n > 1 ? i / (n - 1) : 0, y = ys[i]!, f = a * x * x + b * x + c; ss += (y - mean) ** 2; sr += (y - f) ** 2; }
+  return { a, b, c, r2: ss > 0 ? 1 - sr / ss : 0 };
+}
+/** Droite des moindres carrés y = m·i + q (i = rang de la bougie). */
+export function linFit(ys: number[]): { m: number; q: number } {
+  const n = ys.length, mx = (n - 1) / 2, my = ys.reduce((t, y) => t + y, 0) / Math.max(1, n);
+  let sxy = 0, sxx = 0; for (let i = 0; i < n; i++) { sxy += (i - mx) * (ys[i]! - my); sxx += (i - mx) ** 2; }
+  const m = sxx > 0 ? sxy / sxx : 0; return { m, q: my - m * mx };
+}
+/** Vue « fond » d'une série : pour un short, les prix sont retournés (un sommet devient un creux), d = +1 ou −1. */
+function view(c: Candle[], long: boolean) {
+  const d = long ? 1 : -1;
+  return { d, H: (i: number) => (long ? c[i]!.h : -c[i]!.l), L: (i: number) => (long ? c[i]!.l : -c[i]!.h), C: (i: number) => d * c[i]!.c };
+}
+const atrBefore = (c: Candle[], start: number) => (start > STRATEGY.atrPeriod + 1 ? atr(c.slice(0, start), STRATEGY.atrPeriod).at(-1)! : NaN);
+const range = (a: number, b: number) => Array.from({ length: Math.max(0, b - a) }, (_, k) => a + k);
+
+function arrondiSignal(c: Candle[], allowShort: boolean, P: ArrondiParams): SetupSignal {
+  const n = c.length, s0 = n - 1 - P.look, a0 = atrBefore(c, s0), last = c[n - 1]!;
+  if (!(a0 > 0)) return noSig(c, "arrondi : historique insuffisant");
+  let why = "";
+  for (const long of allowShort ? [true, false] : [true]) {
+    const V = view(c, long), idx = range(s0, n - 1), f = quadFit(idx.map(V.C)), xv = f.a > 0 ? -f.b / (2 * f.a) : -1, edge = Math.max(2, Math.ceil(P.look * 0.15));
+    if (!(f.a > 0) || xv < 0.3 || xv > 0.7) { why ||= `arrondi : pas de ${long ? "fond" : "sommet"} arrondi`; continue; }
+    if (f.r2 < P.r2) { why = `arrondi : forme trop irrégulière (R² ${f.r2.toFixed(2)} < ${P.r2})`; continue; }
+    const rim = Math.max(...range(s0, s0 + edge).map(V.H)), low = Math.min(...idx.map(V.L)), depth = rim - low;
+    if (depth < P.depth * a0) { why = `arrondi : ${long ? "fond" : "sommet"} trop peu profond (${(depth / a0).toFixed(1)} ATR < ${P.depth})`; continue; }
+    if (!(V.C(n - 1) > rim)) { why = `arrondi : ${long ? "fond" : "sommet"} arrondi en place (R² ${f.r2.toFixed(2)}), cassure du bord pas encore faite`; continue; }
+    if (range(s0 + edge, n - 1).some((i) => V.C(i) > rim)) { why = "arrondi : bord déjà cassé plus tôt (on n'entre qu'à la première cassure)"; continue; }
+    const px = last.c, stop = px - V.d * P.stopAtr * a0, target = V.d * (rim + P.tgt * depth);
+    return { side: long ? "long" : "short", reason: `${long ? "fond" : "sommet"} arrondi sur ${P.look} bougies (R² ${f.r2.toFixed(2)}, ${(depth / a0).toFixed(1)} ATR) : cassure du bord ${long ? "gauche" : "gauche, vers le bas"}`,
+      price: px, atr: a0, stop, target, candleTime: last.t, score: f.r2 * depth / (P.depth * a0) };
+  }
+  return noSig(c, why || "arrondi : rien");
+}
+
+function tasseSignal(c: Candle[], allowShort: boolean, P: TasseParams): SetupSignal {
+  const n = c.length, s0 = n - 1 - P.hb - P.look, e0 = n - 1 - P.hb, a0 = atrBefore(c, s0), last = c[n - 1]!;
+  if (!(a0 > 0)) return noSig(c, "tasse : historique insuffisant");
+  let why = "";
+  for (const long of allowShort ? [true, false] : [true]) {
+    const V = view(c, long), cup = range(s0, e0), handle = range(e0, n - 1), f = quadFit(cup.map(V.C)), xv = f.a > 0 ? -f.b / (2 * f.a) : -1, edge = Math.max(2, Math.ceil(P.look * 0.2));
+    if (!(f.a > 0) || xv < 0.25 || xv > 0.75 || f.r2 < P.r2) { why ||= `tasse : pas de tasse ${long ? "" : "renversée "}(R² ${f.r2.toFixed(2)})`; continue; }
+    const L = Math.max(...range(s0, s0 + edge).map(V.H)), R = Math.max(...range(e0 - edge, e0).map(V.H)), low = Math.min(...cup.map(V.L));
+    const rim = Math.max(L, R), depth = Math.min(L, R) - low;
+    if (depth < P.depth * a0) { why = `tasse : trop peu profonde (${(depth / a0).toFixed(1)} ATR < ${P.depth})`; continue; }
+    if (Math.abs(L - R) > 0.3 * depth) { why = "tasse : bords trop différents"; continue; }
+    const hl = Math.min(...handle.map(V.L)), hh = Math.max(...handle.map(V.H)), level = Math.max(rim, hh);
+    if (hl < low + 0.5 * depth) { why = "tasse : anse trop profonde (plus de la moitié de la tasse)"; continue; }
+    if (hl > rim - 0.1 * depth) { why = "tasse : pas encore d'anse (petit repli sous le bord)"; continue; }
+    if (hh > rim + 0.1 * depth) { why = "tasse : l'anse dépasse déjà le bord"; continue; }
+    if (!(V.C(n - 1) > level) || handle.some((i) => V.C(i) > level)) { why = `tasse avec anse en place (${(depth / a0).toFixed(1)} ATR), cassure du bord pas encore faite`; continue; }
+    const stop = V.d * (hl - 0.25 * a0), target = V.d * (level + P.tgt * depth);
+    if (long ? !(stop < last.c) : !(stop > last.c)) { why = "tasse : stop incohérent"; continue; }
+    return { side: long ? "long" : "short", reason: `tasse ${long ? "" : "renversée "}avec anse (${P.look} + ${P.hb} bougies, ${(depth / a0).toFixed(1)} ATR) : cassure du bord`,
+      price: last.c, atr: a0, stop, target, candleTime: last.t, score: f.r2 * depth / (P.depth * a0) };
+  }
+  return noSig(c, why || "tasse : rien");
+}
+
+function bumpSignal(c: Candle[], allowShort: boolean, P: BumpParams): SetupSignal {
+  const n = c.length, s0 = n - 1 - P.look, mid = s0 + Math.floor(P.look / 2), a0 = atrBefore(c, s0), last = c[n - 1]!;
+  if (!(a0 > 0)) return noSig(c, "bump : historique insuffisant");
+  let why = "";
+  for (const long of allowShort ? [true, false] : [true]) {
+    const V = view(c, long), lead = linFit(range(s0, mid).map(V.C)), line = (i: number) => lead.q + lead.m * (i - s0);
+    if (!(lead.m < 0)) { why ||= `bump : pas de ${long ? "baisse" : "hausse"} douce au départ`; continue; }
+    let iX = mid; for (let i = mid; i < n - 1; i++) if (V.L(i) < V.L(iX)) iX = i;
+    if (iX - mid < 2) { why = "bump : pas de bosse"; continue; }
+    const bump = linFit(range(mid, iX + 1).map(V.C));
+    if (!(bump.m <= P.steep * lead.m)) { why = `bump : la chute n'accélère pas assez (${(bump.m / lead.m).toFixed(1)} fois, seuil ${P.steep})`; continue; }
+    const hgt = line(iX) - V.L(iX);
+    if (hgt < P.depth * a0) { why = `bump : bosse trop petite (${(hgt / a0).toFixed(1)} ATR < ${P.depth})`; continue; }
+    if (!(V.C(n - 1) > line(n - 1))) { why = `bump : bosse de ${(hgt / a0).toFixed(1)} ATR, le prix n'a pas encore repassé la droite de départ`; continue; }
+    if (range(iX, n - 1).some((i) => V.C(i) > line(i))) { why = "bump : droite déjà repassée plus tôt (on n'entre qu'au premier passage)"; continue; }
+    const stop = last.c - V.d * P.stopAtr * a0, target = last.c + V.d * P.tgt * hgt;
+    return { side: long ? "long" : "short", reason: `bump-and-run : ${long ? "chute" : "envolée"} ${(bump.m / lead.m).toFixed(1)} fois plus raide que la tendance de départ (${(hgt / a0).toFixed(1)} ATR), le prix repasse la droite : départ de la « course »`,
+      price: last.c, atr: a0, stop, target, candleTime: last.t, score: hgt / (P.depth * a0) };
+  }
+  return noSig(c, why || "bump : rien");
+}
+
 /** Signal d'une famille, avec les filtres communs (volatilité extrême, heures creuses). */
 export function setupSignal(family: SetupFamily, c: Candle[], allowShort: boolean, P: SetupParams, extra?: Extra): SetupSignal {
   const last = c.at(-1);
@@ -362,6 +485,9 @@ export function setupSignal(family: SetupFamily, c: Candle[], allowShort: boolea
     case "funding": return fundingSignal(c, allowShort, P as FundingParams, extra);
     case "rebond": return rebondSignal(c, allowShort, P as RebondParams, extra);
     case "retournement": return retournementSignal(c, allowShort, P as RetournementParams, extra);
+    case "arrondi": return arrondiSignal(c, allowShort, P as ArrondiParams);
+    case "tasse": return tasseSignal(c, allowShort, P as TasseParams);
+    case "bump": return bumpSignal(c, allowShort, P as BumpParams);
   }
 }
 
@@ -383,6 +509,7 @@ export function setupExit(family: SetupFamily, c: Candle[], side: Side, P: Setup
     case "funding": return heldBars >= (P as FundingParams).hold ? "funding_temps" : null;
     case "rebond": return heldBars >= (P as RebondParams).hold ? "rebond_temps" : null;
     case "retournement": return heldBars >= (P as RetournementParams).hold ? "retournement_temps" : null;
+    case "arrondi": case "tasse": case "bump": return heldBars >= (P as { hold: number }).hold ? `${family}_temps` : null;
     default: return null; // familles suiveuses : gérées comme la tendance
   }
 }
@@ -503,11 +630,14 @@ export function describeSetup(family: SetupFamily, P: SetupParams, kind: "spot" 
     case "retournement": { const p = P as RetournementParams;
       const extra = [p.pause ? "pause au fond acceptée (V étendu)" : "", p.volMult ? `pic de volume ≥ ×${p.volMult}` : "", p.fund ? `funding ≥ ${(p.fund * 24 * 365 * 100).toFixed(0)} %/an côté foule piégée` : ""].filter(Boolean).join(", ");
       return `retournement en V : mouvement ≥ ${p.drop} ATR en ${p.look} bougies${extra ? ` (${extra})` : ""}, entrée quand ${Math.round(p.reclaim * 100)} % sont repris, stop au-delà de l'extrême, objectif ${Math.round(p.tgt * 100)} % du chemin vers le point de départ, ${p.hold} bougies maximum${both}${h}`; }
+    case "arrondi": { const p = P as ArrondiParams; return `fond arrondi${kind === "perps" ? " (sommet arrondi pour un short)" : ""} sur ${p.look} bougies, forme régulière (R² ≥ ${p.r2}), profondeur ≥ ${p.depth} ATR, entrée à la cassure du bord, stop ${p.stopAtr} ATR, objectif bord + ${Math.round(p.tgt * 100)} % de la profondeur, ${p.hold} bougies maximum${both}${h}`; }
+    case "tasse": { const p = P as TasseParams; return `tasse avec anse : tasse arrondie de ${p.look} bougies (R² ≥ ${p.r2}, ≥ ${p.depth} ATR), anse de ${p.hb} bougies, entrée à la cassure du bord, stop sous l'anse, objectif bord + ${Math.round(p.tgt * 100)} % de la profondeur, ${p.hold} bougies maximum${both}${h}`; }
+    case "bump": { const p = P as BumpParams; return `bump-and-run : tendance douce puis chute ≥ ${p.steep} fois plus raide (≥ ${p.depth} ATR sous la droite), entrée quand le prix repasse la droite, stop ${p.stopAtr} ATR, objectif ${Math.round(p.tgt * 100)} % de la bosse, ${p.hold} bougies maximum${both}${h}`; }
     case "funding": { const p = P as FundingParams; return `funding extrême ≥ ${(p.level * 24 * 365 * 100).toFixed(0)} %/an : pari contre la foule si le prix confirme, stop ${p.stopAtr} ATR, objectif 2 × le risque, ${p.hold} bougies maximum`; }
   }
 }
 
-export const FAMILY_NAMES: Record<string, string> = { tendance: "tendance", rsi: "RSI", range: "range", orb: "ORB", vwap: "VWAP", squeeze: "compression", volume: "volume", funding: "funding", rebond: "rebond", retournement: "retournement en V" };
+export const FAMILY_NAMES: Record<string, string> = { tendance: "tendance", rsi: "RSI", range: "range", orb: "ORB", vwap: "VWAP", squeeze: "compression", volume: "volume", funding: "funding", rebond: "rebond", retournement: "retournement en V", arrondi: "fond arrondi", tasse: "tasse avec anse", bump: "bump-and-run" };
 
 /** 29/11 : réglages de sortie en clair (descriptions des stratégies). */
 export function exitText(p: { half?: number; hr?: number; hf?: number; tight?: number; tr?: number; tm?: number }): string {

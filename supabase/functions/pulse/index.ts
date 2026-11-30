@@ -545,7 +545,7 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
  * TEST SUR PAPIER (28/11) : une stratégie « rebond » (nouvelle famille, scalping lent du bot 1) ne pilote le bot qu'après
  * avoir été revérifiée au moins 3 jours après sa découverte, sur un historique qui contient ces jours nouveaux, et tenu.
  */
-const PAPER = { families: ["rebond", "retournement"], days: 3 }; // 30/11 : retournement en V, nouvelle famille → toujours en rodage
+const PAPER = { families: ["rebond", "retournement", "arrondi", "tasse", "bump"], days: 3 }; // 30/11 : retournement en V, nouvelle famille → toujours en rodage
 /**
  * 30/11 RODAGE : piège n° 1 du trading algorithmique, le « bon » backtest dû au hasard (des milliers de réglages essayés par
  * jour ; bot 2 : 6 gagnants sur 19 trades, souvent des stratégies « nouvelles »). Un réglage douteux — moins de ROD.minTrades
@@ -595,7 +595,7 @@ function regimeFit(r: ResearchRow, regimes: Map<string, string>) {
   const reg = regimes.get(`${r.product}|${r.kind}|${r.interval}`);
   if (!reg || reg === "hasard") return 1;
   const meanRev = r.family === "range" || r.family === "rsi" || r.family === "vwap" || r.family === "rebond" || r.family === "retournement";
-  if (r.family === "orb" || r.family === "squeeze" || r.family === "volume" || r.family === "funding") return reg === "tendance" ? 1.2 : 1; // cassures : utiles partout
+  if (r.family === "orb" || r.family === "squeeze" || r.family === "volume" || r.family === "funding" || r.family === "arrondi" || r.family === "tasse" || r.family === "bump") return reg === "tendance" ? 1.2 : 1; // cassures : utiles partout
   return (reg === "tendance") === !meanRev ? REGIME_FIT.match : REGIME_FIT.mismatch;
 }
 async function liveRegimes(): Promise<Map<string, string>> {

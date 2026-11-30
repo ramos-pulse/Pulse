@@ -219,7 +219,7 @@ const ANY_REGIME = new Set(["compression", "orb"]);
  */
 export function regimeFitLabel(family: string, regime: string | undefined): "favorable" | "neutre" | "défavorable" {
   if (!regime || regime === "hasard") return "neutre";
-  if (family === "orb" || family === "squeeze" || family === "volume" || family === "funding") return regime === "tendance" ? "favorable" : "neutre";
+  if (family === "orb" || family === "squeeze" || family === "volume" || family === "funding" || family === "arrondi" || family === "tasse" || family === "bump") return regime === "tendance" ? "favorable" : "neutre";
   const meanRev = family === "range" || family === "rsi" || family === "vwap" || family === "rebond" || family === "retournement";
   return (regime === "tendance") === !meanRev ? "favorable" : "défavorable";
 }

@@ -7,7 +7,7 @@
 // Les meilleures servent de parents : le chercheur les fait muter légèrement pour trouver mieux.
 import { backtest, backtestRsi, type BacktestResult, type Candle, type Interval, type Params, type RsiParams, type SimOpts, SPOT_COOLDOWN_MS, REBOND_COOLDOWN_MS, HALF } from "./strategy.ts";
 import { backtestGrid, describeGrid, type GridParams } from "./grid.ts";
-import { backtestSetup, describeSetup, EDGE, exitText, isSetup, type Extra, type SetupFamily, type SetupParams } from "./setups.ts";
+import { backtestSetup, describeSetup, EDGE, EDGE_FAMILIES, exitText, isSetup, type Extra, type SetupFamily, type SetupParams } from "./setups.ts";
 
 export type Family = "tendance" | "rsi" | SetupFamily | "grille"; // grille (29/11) : bot 2, testée et suivie à blanc seulement
 export type BotKind = "spot" | "perps";
@@ -47,11 +47,15 @@ export const SPACE = {
   // 30/11 : retournement en V (entrée sur reprise confirmée, jamais au creux)
   retournement: { look: [6, 8, 12, 16, 24], drop: [3, 4, 5, 6, 8], reclaim: [0.382, 0.5, 0.618], tgt: [0.8, 1], hold: [6, 12, 24, 48], volMult: [0, 0, 1.5, 2, 3],
     fund: [0, 0, 0, 0.00001, 0.00002], pause: [0, 1] }, // pause = « V étendu » (pause au fond acceptée)
+  // 30/11 : figures de Bulkowski les plus fiables
+  arrondi: { look: [48, 72, 96, 144], r2: [0.6, 0.7, 0.8], depth: [2, 3, 4, 6], stopAtr: [1.5, 2, 3], tgt: [0.5, 1], hold: [24, 48, 96] },
+  tasse: { look: [30, 48, 72, 96], hb: [3, 5, 8, 12], r2: [0.5, 0.6, 0.7], depth: [2, 3, 4, 6], tgt: [0.5, 1], hold: [24, 48, 96] },
+  bump: { look: [48, 72, 96], steep: [2, 3], depth: [2, 3, 4, 6], stopAtr: [1.5, 2, 3], tgt: [1, 1.5, 2], hold: [12, 24, 48] },
 } as const;
 /** Familles proposées selon le bot : le spot n'achète que (pas de range ni de funding). */
 export const FAMILIES: Record<BotKind, Family[]> = {
-  spot: ["tendance", "rsi", "orb", "vwap", "squeeze", "volume", "rebond", "retournement"],
-  perps: ["tendance", "range", "orb", "vwap", "squeeze", "volume", "funding", "rebond", "retournement", "grille"],
+  spot: ["tendance", "rsi", "orb", "vwap", "squeeze", "volume", "rebond", "retournement", "arrondi", "tasse", "bump"],
+  perps: ["tendance", "range", "orb", "vwap", "squeeze", "volume", "funding", "rebond", "retournement", "arrondi", "tasse", "bump", "grille"],
 };
 /** Part des stratégies testées avec le filtre « heures actives » (pas d'entrée la nuit ni le week-end). */
 export const HOURS_SHARE = 0; // 28/11 : Ramos veut des bots qui tradent 24 h/24, 7 j/7 — plus de variante « heures actives seulement »
@@ -93,6 +97,7 @@ export function tempo(c: { interval?: string | null; family: Family; params: unk
   else if (c.family === "funding") t -= 1;
   else if (c.family === "rebond") t += Number(p.drop) <= 2.5 ? 1 : 0;                                  // rare
   else if (c.family === "retournement") t += Number(p.look) <= 8 ? 1 : Number(p.look) >= 24 ? -1 : 0;
+  else if (c.family === "arrondi" || c.family === "tasse" || c.family === "bump") t -= 1; // figures longues : peu de trades
   else if (c.family === "tendance") t += (b <= 12 ? 1 : b >= 48 ? -1 : 0) + (p.entry === "repli" ? 1 : 0);
   else t += r <= 7 ? 1 : r >= 21 ? -1 : 0;
   return Math.max(0, Math.min(3, t));
@@ -291,7 +296,7 @@ export function simulate(c: Candidate, candles: Candle[], m: Market, ctx: EvalCo
   // 28/11 : bot 1 — entrée refusée si le mouvement visé fait moins de 4 fois l'aller-retour ; pause 5 min (au lieu de 15) pour le rebond
   if (isSetup(c.family)) return backtestSetup(c.family, candles, c.params as SetupParams, { ...o, extra: ctx.extra,
     ...(m.kind === "spot" ? { minEdge: EDGE.mult * 2 * m.feePct, ...(c.family === "rebond" ? { cooldownMs: REBOND_COOLDOWN_MS } : {}) }
-      : c.family === "rebond" || c.family === "retournement" ? { minEdge: EDGE.mult * 2 * m.feePct } : {}) }); // bot 2 : filtre de frais pour le rebond seulement (frais bien plus bas)
+      : EDGE_FAMILIES.includes(c.family) ? { minEdge: EDGE.mult * 2 * m.feePct } : {}) }); // bot 2 : filtre de frais pour le rebond seulement (frais bien plus bas)
   return backtest(candles, { ...o, params: c.params as Params });
 }
 /** Exigences de validation (28/11) : 8 trades sur la période jamais vue pour « prometteuse », et 2 tiers gagnés sur 3. */
