@@ -158,23 +158,10 @@ jobs:
       - name: Chiffrement du résultat
         if: always()
         run: |
-          cat > /tmp/pub.asc <<'CLE'
-            -----BEGIN PGP PUBLIC KEY BLOCK-----
-            
-            mDMEaw3Q1xYJKwYBBAHaRw8BAQdAuymTGBQanJkXcfjgalprIE+MxFtUG9chM69R
-            pyZ7tVS0HVB1bHNlIGRpYWcgPGRpYWdAcHVsc2UubG9jYWw+iJMEExYKADsWIQRf
-            Alih5MTQVuSHlKe2QX0trWsyCwUCaw3Q1wIbAwULCQgHAgIiAgYVCgkICwIEFgID
-            AQIeBwIXgAAKCRC2QX0trWsyC0J3APwKDSz2XqIVGs9TIrohxzHf3RE+VbX7GgII
-            7JVhvHCzXwEAzF+PDYqpCRhkTA8iNQvqoskwxqer5QNsE2ldixpmiAS4OARrDdDX
-            EgorBgEEAZdVAQUBAQdAuhQ7xa3xamygbL4h6G/fwMT6aqtIo4n20xET5cOZDnYD
-            AQgHiHgEGBYKACAWIQRfAlih5MTQVuSHlKe2QX0trWsyCwUCaw3Q1wIbDAAKCRC2
-            QX0trWsyCzb5AQD6Ke5YDtkaDhR5NZaNDhV7zJRhwlweZLGd1k5igtgZBgD6AmyH
-            HPpgXyGIez/UxxgmccBsd/L+aVSWkwsWKIZBCgM=
-            =jNiS
-            -----END PGP PUBLIC KEY BLOCK-----
-          CLE
-          sed -i 's/^ *//' /tmp/pub.asc
-          gpg --batch --quiet --import /tmp/pub.asc
-          gpg --batch --yes --trust-model always --encrypt --armor -r diag@pulse.local -o diag.asc /tmp/diag.txt
+          # 30/11 : chiffré pour TOUTES les clés de keys/ (une par session qui lit le diagnostic : conversation, point quotidien…),
+          # pour que plusieurs sessions puissent lancer le diagnostic sans se gêner
+          for k in keys/*.asc; do gpg --batch --quiet --import "$k"; done
+          R=$(gpg --batch --with-colons --list-keys | awk -F: '/^uid/{ if (match($10,/<[^>]+>/)) print substr($10,RSTART+1,RLENGTH-2) }' | sort -u)
+          gpg --batch --yes --trust-model always --encrypt --armor $(for r in $R; do printf -- '-r %s ' "$r"; done) -o diag.asc /tmp/diag.txt
           rm -f /tmp/diag.txt
           echo "=== DEBUT CHIFFRE ==="; cat diag.asc; echo "=== FIN CHIFFRE ==="   # illisible sans la clé privée
