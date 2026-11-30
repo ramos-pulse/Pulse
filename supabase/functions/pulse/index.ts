@@ -608,6 +608,19 @@ const PAPER = { families: ["rebond", "retournement", "arrondi", "tasse", "bump"]
  */
 export const ROD = { minTrades: 8, maxLuck: 0.3 };
 const doubtful = (r: ResearchRow) => !r.live?.confirmed && (PAPER.families.includes(r.family) || (r.test.trades ?? 0) < ROD.minTrades || (r.test.luck ?? 0) > ROD.maxLuck);
+/**
+ * 30/11 « V EN RÉEL ENCADRÉ » (décidé par Ramos) : un retournement en V du bot 2 peut sauter le rodage, mais seulement sur un
+ * marché où le statisticien des figures a vu le V marcher (au moins FIG.minN figures, plus d'objectifs atteints que de stops),
+ * et avec un risque divisé par 2 tant que la stratégie n'a pas fait V_FAST.halfUntil trades réels. Le bot 1 reste en rodage.
+ */
+const V_FAST = { halfUntil: 10 };
+let FIG_CACHE: FigStore = {};
+function vFastTrack(r: ResearchRow): boolean {
+  if (r.family !== "retournement" || r.kind !== "perps" || r.live?.failed) return false;
+  const st = FIG_CACHE[r.market]?.[(r.params as { pause?: number } | null)?.pause ? "v_etendu" : "v"];
+  return !!st && st.n >= FIG.minN && st.targetPct > st.stopPct;
+}
+const vHalf = (r: ResearchRow) => !paperPassed(r) && vFastTrack(r) && (r.live?.trades ?? 0) < V_FAST.halfUntil;
 const paperPassed = (r: ResearchRow) => !doubtful(r) || (!!r.validated_at && Date.parse(r.validated_at) - Date.parse(r.created_at) >= PAPER.days * 86_400_000);
 
 // ------------------------------------------------------------------ pilote automatique
@@ -623,7 +636,7 @@ function qualifies(r: ResearchRow, a: AgentSettings = { aggressive: false, nerve
   // « fraîche » = créée ou re-validée sur des données récentes depuis moins de 10 jours (re-validation chaque semaine)
   const young = Date.now() - Date.parse(r.validated_at ?? r.created_at) < QUALIFY.maxAgeDays * 86_400_000;
   if (!young || r.verdict === "déçue en réel" || r.verdict === "périmée" || r.live?.failed) return false;
-  if (!paperPassed(r)) return false; // 28/11 rebond, 30/11 tout réglage douteux : d'abord revérifié sur des données nouvelles avant l'argent réel
+  if (!paperPassed(r) && !vFastTrack(r)) return false; // 28/11 rebond, 30/11 tout réglage douteux : d'abord revérifié sur des données nouvelles avant l'argent réel (sauf « V encadré »)
   if ((r.params as { hours?: string } | null)?.hours === "actives") return false;
   if (r.family === "orb" && (r.params as { session?: string } | null)?.session !== "utc") return false; // ORB Europe / Wall Street : muette le week-end // 24 h/24 demandé : pas de stratégie qui s'arrête la nuit et le week-end
   const luck = r.test.luck;
@@ -673,7 +686,7 @@ const spotFamily = (f: ResearchRow["family"]): SpotPlan["family"] => (f === "rsi
 /** Bot 1 : stratégies surveillées (plus que de positions possibles : plus d'occasions, même risque). */
 const SPOT_PLANS = { max: 10, maxGecko: 3 }; // 28/11 : 10 surveillées (6 auparavant), 3 au plus sur la sélection
 /** 30/11 : risque d'une stratégie = forme en réel × qualité du système (SQN de Van Tharp, ×0,75 à ×1,25), entre FORM.min et FORM.max. */
-const riskForm = (r: ResearchRow) => Math.round(Math.min(FORM.max, Math.max(FORM.min, formOf(r.live) * sqnRisk(strategySqn(r).sqn))) * 100) / 100;
+const riskForm = (r: ResearchRow) => vHalf(r) ? 0.5 /* 30/11 « V encadré » : risque ÷2 jusqu'à 10 trades réels */ : Math.round(Math.min(FORM.max, Math.max(FORM.min, formOf(r.live) * sqnRisk(strategySqn(r).sqn))) * 100) / 100;
 const toSpotPlan = (r: ResearchRow): SpotPlan => ({ symbol: symbolOfRow(r), family: spotFamily(r.family),
   params: r.family === "rsi" ? sanitizeRsi({ ...(r.params as RsiParams), riskPct: 1, naive: false }) : isSetup(r.family) ? sanitizeSetup(r.family, r.params)! : sanitizeTrend(r.params)!,
   interval: r.interval === "15m" ? "15m" : "1h", source: `chercheur #${r.id} · ${r.market}`, score: effScore(r), confidence: confidenceOf(r), ...(riskForm(r) !== 1 ? { form: riskForm(r) } : {}) });
@@ -695,6 +708,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   const noHalf = (r: ResearchRow) => !(r.kind === "perps" && !perpsCfg.half && (r.params as { half?: number } | null)?.half);
   // 30/11 AGENT TRADER : note de trader de chaque stratégie (calculée une fois), qui s'ajoute au classement du pilote
   const figAll = await loadFigStats().catch(() => ({} as FigStore)), views = new Map<number, ReturnType<typeof traderView>>();
+  FIG_CACHE = figAll; // 30/11 : « V encadré » (qualifies le lit)
   const tv = (r: ResearchRow) => { let v = views.get(r.id); if (!v) { v = traderView(r, rows, familyFactor(figAll[r.market], r.family)); views.set(r.id, v); } return v; };
   let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r)).sort(pilotRank(A0, await liveRegimes(), (r) => tv(r).total));
   if (A.soft) { // extra souple : si un bot n'a rien, il prend quand même la meilleure stratégie positive sur la période jamais vue
@@ -747,7 +761,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   }
   // 30/11 : journal de l'agent trader (pourquoi chaque stratégie suivie a été choisie), affiché dans l'app
   const journal = (kind: "spot" | "perps", sources: string[]) => sources.map((src) => { const r = rows.find((x) => src === `chercheur #${x.id} · ${x.market}`); const v = r ? tv(r) : null;
-    return { source: src, family: r?.family ?? null, note: v ? Math.round(v.total * 100) / 100 : null, why: v?.why ?? "choisie avant l'agent trader" }; });
+    return { source: src, family: r?.family ?? null, note: v ? Math.round(v.total * 100) / 100 : null, why: (r && vHalf(r) ? "V en réel encadré : rodage sauté (le V marche sur ce marché d'après le statisticien), risque ÷2 jusqu'à 10 trades réels · " : "") + (v?.why ?? "choisie avant l'agent trader") }; });
   const fresh2 = await readBots();
   await db.from("app_kv").upsert({ key: "trader", value: { at: new Date().toISOString(), spot: journal("spot", loadConfig(fresh2.spot.config).plans.map((p) => p.source ?? "")), perps: journal("perps", loadPerpsConfig(fresh2.perps.config).plans.map((p) => p.source ?? "")), maxFamilyShare: TRADER.maxFamilyShare }, updated_at: new Date().toISOString() }, { onConflict: "key" }).then(() => null, () => null);
   if (changes.length) await notify(`Agent trader : ${changes.join(" ; ")}`);
