@@ -111,6 +111,13 @@ nav svg{width:22px;height:22px}nav button.on{color:var(--lime)}
 .sheet-bg{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:30;display:none;align-items:flex-end}.sheet-bg.on{display:flex}
 .sheet{width:100%;max-width:560px;margin:0 auto;background:var(--card);border-radius:24px 24px 0 0;padding:24px 20px calc(20px + var(--sb));max-height:90vh;overflow-y:auto;box-sizing:border-box}
 .sheet h3{margin:0 0 6px;font:600 20px var(--sans)}
+/* 1/12 : panneau d'un bot qui monte depuis le bas (appui sur la tuile Bot 1 / Bot 2), la page ne bouge pas */
+#bpanel{position:fixed;inset:0;z-index:26;display:none;background:rgba(0,0,0,0);transition:background .28s}#bpanel.on{display:block}#bpanel.up{background:rgba(0,0,0,.55)}
+.bp-box{position:absolute;left:0;right:0;bottom:0;max-width:560px;margin:0 auto;max-height:88vh;overflow-y:auto;overscroll-behavior:contain;background:var(--bg);border:1px solid var(--line);border-bottom:0;border-radius:24px 24px 0 0;padding:6px 16px calc(24px + var(--sb));box-sizing:border-box;transform:translateY(105%);transition:transform .28s cubic-bezier(.2,.8,.2,1);box-shadow:0 -12px 40px rgba(0,0,0,.5)}
+#bpanel.up .bp-box{transform:none}
+.bp-head{position:sticky;top:-6px;z-index:2;background:var(--bg);padding:8px 0 6px;touch-action:none}.bp-grab{width:44px;height:5px;border-radius:5px;background:var(--line);margin:0 auto 10px}
+.bp-tabs{display:flex;gap:8px;align-items:center}.bp-tabs button{flex:1;min-height:44px;border-radius:12px;background:var(--card);border:1px solid var(--line);color:var(--muted);font:600 13px var(--mono)}.bp-tabs button.on{background:var(--lime);color:var(--onlime);border-color:var(--lime)}.bp-tabs .x{flex:0 0 44px;font-size:18px}
+.bp-box .eyebrow{margin-top:14px}
 .cpage{position:fixed;inset:0;z-index:35;background:var(--bg);display:none;overflow-y:auto;padding:calc(10px + env(safe-area-inset-top)) 16px calc(24px + var(--sb));box-sizing:border-box}.cpage.on{display:block}.cpage>div{max-width:560px;margin:0 auto}
 .cph{display:flex;align-items:center;gap:10px}.cph .bk{width:44px;height:44px;border-radius:14px;background:var(--card2);font-size:20px}.cph .nm{font:700 20px var(--sans)}
 .tfs{display:flex;gap:4px;margin:12px 0 8px}.tfs button{flex:1;min-height:38px;border-radius:10px;font:600 14px var(--mono);color:var(--muted)}.tfs button.on{background:var(--card2);color:var(--text)}
@@ -232,6 +239,7 @@ details.pos{margin:0}details.pos>summary{list-style:none;cursor:pointer;padding:
 
 <div class="sheet-bg" id="sheet"><div class="sheet" id="sheetBody"></div></div>
 <div class="cpage" id="cpage"><div id="cpBody"></div></div>
+<div id="bpanel"><div class="bp-box" id="bpBox"></div></div>
 <button id="mic" aria-label="Commande vocale" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
 
 <script>
@@ -448,16 +456,60 @@ function render() {
   let a = "";
   if (!S.secrets.customRpc) a += `<div class="warnbox">RPC Solana public utilisé : ajoute le secret SOLANA_RPC_URL (ton lien Helius) dans Supabase.</div>`;
   $("#alerts").innerHTML = a;
-  const sc = S.bots.spot.config || {};
-  const spotStrat = sc.autopilot ? `Pilote auto${sc.plans?.length ? " · " + sc.plans.map(p => p.symbol + (p.interval === "15m" ? " 15m" : "")).join(", ") : " · en attente"}`
-    : sc.plans?.length ? `Chercheur · ${sc.plans.map(p => p.symbol).join(", ")}` : sc.strategy === "rsi" ? (sc.rsi.naive ? "RSI naïf" : "RSI") : "Tendance";
-  if (PAGE === "home") { $("#p-home").innerHTML = summary() + missionCard("spot", `Bot 1 · Spot Solana · ${spotStrat}`) + missionCard("perps", `Bot 2 · Perps${S.perpsVenue === "hyperliquid" ? " Hyperliquid" : ""} · ${perpsLabel()}`) + bilanCard() + rulesNote();
+  if (PAGE === "home") { $("#p-home").innerHTML = summary() + missionCard("spot", botTitle("spot")) + missionCard("perps", botTitle("perps")) + HOME_TAIL();
     document.querySelectorAll("#p-home details[data-d]").forEach(d => { d.open = OPEN.has(d.dataset.d); }); // volets ouverts conservés au rafraîchissement
     rolls(); bindChart(); }
+  if (BP) bpRender(); // 1/12 : panneau du bot ouvert, mis à jour avec le reste
   if (PAGE === "hist") renderHist();
   if (PAGE === "bt") renderBt();
   if (PAGE === "ag" && !$("#p-ag").innerHTML) renderAg();
   if (PAGE === "set" && !$("#p-set").innerHTML) renderSet(); // dessinée une seule fois : une saisie en cours n'est jamais effacée
+}
+function botTitle(kind) {
+  if (kind === "perps") return `Bot 2 · Perps${S.perpsVenue === "hyperliquid" ? " Hyperliquid" : ""} · ${perpsLabel()}`;
+  const sc = S.bots.spot.config || {};
+  const spotStrat = sc.autopilot ? `Pilote auto${sc.plans?.length ? " · " + sc.plans.map(p => p.symbol + (p.interval === "15m" ? " 15m" : "")).join(", ") : " · en attente"}`
+    : sc.plans?.length ? `Chercheur · ${sc.plans.map(p => p.symbol).join(", ")}` : sc.strategy === "rsi" ? (sc.rsi.naive ? "RSI naïf" : "RSI") : "Tendance";
+  return `Bot 1 · Spot Solana · ${spotStrat}`;
+}
+const HOME_TAIL = () => bilanCard() + rulesNote();
+/**
+ * 1/12 (demande de Ramos) : un appui sur la tuile « Bot 1 » ou « Bot 2 » fait MONTER le bloc de ce bot dans un panneau,
+ * sans faire défiler la page. Appui sur l'autre bot : le panneau redescend puis remonte avec l'autre bloc.
+ * Fermeture : ✕, appui sur le fond, glisser vers le bas, ou bouton retour du téléphone.
+ */
+let BP = null, BP_ANIM = null;
+function bpHtml(k) {
+  const card = missionCard(k, botTitle(k)).replace(/ id="card-(spot|perps)"/, "").replace(/ data-roll="[^"]*"/g, ""); // pas de doublon d'id ni d'animation de chiffres
+  return `<div class="bp-head" id="bpHead"><div class="bp-grab"></div><div class="bp-tabs"><button class="${k === "spot" ? "on" : ""}" data-bptab="spot">Bot 1 · spot</button><button class="${k === "perps" ? "on" : ""}" data-bptab="perps">Bot 2 · perps</button><button class="x" data-bpclose="1" aria-label="Fermer">✕</button></div></div>${card}`;
+}
+function bpRender() {
+  const box = $("#bpBox"); if (!BP || !box || BP_ANIM) return;
+  const y = box.scrollTop; box.innerHTML = bpHtml(BP);
+  box.querySelectorAll("details[data-d]").forEach(d => { d.open = OPEN.has(d.dataset.d); });
+  box.scrollTop = y; bpSwipe();
+}
+function openBot(k) {
+  const pn = $("#bpanel"), box = $("#bpBox"); if (!S || !pn) return;
+  if (BP === k) return;
+  const show = () => { BP = k; BP_ANIM = null; box.innerHTML = bpHtml(k); box.scrollTop = 0; box.querySelectorAll("details[data-d]").forEach(d => { d.open = OPEN.has(d.dataset.d); }); bpSwipe();
+    requestAnimationFrame(() => requestAnimationFrame(() => pn.classList.add("up"))); };
+  if (BP) { BP_ANIM = 1; pn.classList.remove("up"); setTimeout(show, 260); return; } // l'autre bloc redescend, puis celui-ci monte
+  pn.classList.add("on"); if (!history.state?.bp) history.pushState({ bp: 1 }, ""); show();
+}
+function closeBot(fromBack) {
+  const pn = $("#bpanel"); if (!BP || !pn) return;
+  BP = null; BP_ANIM = 1; pn.classList.remove("up");
+  setTimeout(() => { if (!BP) { pn.classList.remove("on"); $("#bpBox").innerHTML = ""; BP_ANIM = null; } }, 280);
+  if (!fromBack && history.state?.bp) history.back();
+}
+function bpSwipe() { // glisser l'en-tête vers le bas pour fermer
+  const h = $("#bpHead"), box = $("#bpBox"); if (!h || h.dataset.sw) return; h.dataset.sw = "1";
+  let y0 = null, dy = 0;
+  h.addEventListener("pointerdown", e => { if (e.target.closest("button")) return; y0 = e.clientY; dy = 0; box.style.transition = "none"; try { h.setPointerCapture(e.pointerId); } catch (x) {} });
+  h.addEventListener("pointermove", e => { if (y0 == null) return; dy = Math.max(0, e.clientY - y0); box.style.transform = `translateY(${dy}px)`; });
+  const end = () => { if (y0 == null) return; y0 = null; box.style.transition = ""; box.style.transform = ""; if (dy > 80) closeBot(); };
+  h.addEventListener("pointerup", end); h.addEventListener("pointercancel", end);
 }
 
 function biasText(b) {
@@ -1334,7 +1386,7 @@ async function cpLoad() {
   me.data = d.err ? d : { candles: groupCandles(d.candles, tf.n), trades: d.trades || [] }; me.loadedAt = Date.now(); me.fresh = true; cpRender();
 }
 function cpClose() { if (!CP) return; clearInterval(CP.timer); CP = null; $("#cpage").classList.remove("on"); }
-window.addEventListener("popstate", () => { if (CP) cpClose(); });
+window.addEventListener("popstate", () => { if (CP) cpClose(); else if (BP) closeBot(true); });
 async function openChart(kind, symbol, interval) {
   if (CP) cpClose();
   CP = { kind, symbol, tf: interval === "15m" ? "15m" : "1h", data: null, iv: interval };
@@ -1759,6 +1811,11 @@ document.addEventListener("click", async e => {
     return quickApply(what, n); }
   const row = e.target.closest("[data-tr]");
   if (row && !e.target.closest("a")) { const [k, id] = row.dataset.tr.split(":"); const tr = S.bots[k].trades.find(x => String(x.id) === id); if (tr) whyTrade(tr, k); return; }
+  const tileA = e.target.closest('a[href^="#card-"]'); // 1/12 : tuile Bot 1 / Bot 2 → panneau qui monte, la page ne défile plus
+  if (tileA) { e.preventDefault(); return openBot(tileA.getAttribute("href").slice(6)); }
+  if (e.target.id === "bpanel") return closeBot();
+  const bpb = e.target.closest("[data-bptab],[data-bpclose]");
+  if (bpb) { return bpb.dataset.bpclose ? closeBot() : openBot(bpb.dataset.bptab); }
   if (e.target.closest("[data-hide]")) { HIDE = !HIDE; try { localStorage.setItem("pulse_hide", HIDE ? "1" : "0"); } catch (err) {}
     render(); updateFloat(); if (PAGE === "wal") renderWal(); if (PAGE === "ag") renderAg(); return; }
   const t = e.target.closest("button"); if (!t) return;
