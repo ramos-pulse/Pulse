@@ -284,7 +284,7 @@ function go(p) { PAGE = p; if (p === "wal") loadWal(); if (p === "set") $("#p-se
   document.querySelectorAll(".page").forEach(x => x.classList.toggle("on", x.id === "p-" + p)); render(); updateFloat(); scrollTo(0, 0); }
 
 async function refresh() {
-  try { S = await api("/api/state"); lastOk = Date.now(); $("#login").style.display = "none"; $("#app").style.display = "block"; $("#mic").style.display = "grid"; notifyNew(); if (!CURVE) loadCurve(); if (!SCRUB) render(); else fresh(); }
+  try { S = await api("/api/state"); lastOk = Date.now(); $("#login").style.display = "none"; $("#app").style.display = "block"; $("#mic").style.display = "grid"; notifyNew(); if (!CURVE) loadCurve(); if (!SCRUB && !document.querySelector("[data-armed]")) render(); else fresh(); } // 1/12 : pas de rafraîchissement pendant la confirmation « Fermer ce trade » (sinon le 2e appui retombait sur un bouton neuf)
   catch (e) { if (!lastOk && e.message !== "auth") showLogin(e.message); fresh(); }
 }
 function fresh() { const s = lastOk ? (Date.now() - lastOk) / 1000 : 999, ok = s < 25; // 30/11 : relu toutes les 10 s
