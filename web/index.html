@@ -15,7 +15,7 @@
   --mono:"JetBrains Mono",ui-monospace,Menlo,monospace;--sans:"Space Grotesk",-apple-system,Roboto,sans-serif;--sb:env(safe-area-inset-bottom)}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 var(--sans)}
-body{padding-bottom:calc(80px + var(--sb));overflow-x:clip}
+body{padding-bottom:calc(146px + var(--sb));overflow-x:clip} /* 1/12 : le bas des pages remonte au-dessus du micro */
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
 a{color:var(--blue)}
 .top{position:sticky;top:0;z-index:10;background:linear-gradient(var(--bg) 75%,transparent);padding:calc(14px + env(safe-area-inset-top)) 18px 10px;display:flex;justify-content:space-between;align-items:center}
@@ -25,8 +25,10 @@ a{color:var(--blue)}
 .dot.ok{background:var(--lime);box-shadow:0 0 10px var(--lime);animation:p 2s infinite}.dot.bad{background:var(--red)}.dot.warn{background:var(--amber)}
 @keyframes p{50%{opacity:.45}}
 main{max-width:560px;margin:0 auto;padding:4px 16px 20px}
-.page{display:none}.page.on{display:block}
+.page{display:none}.page.on{display:block;padding-top:var(--fsTop,0px)} /* 1/12 : place laissée à la bulle du capital */
 .eyebrow{font:600 12px var(--mono);letter-spacing:.3em;color:var(--amber);margin:24px 4px 12px;text-transform:uppercase}
+.agf{margin:6px 0;border:1px solid var(--line);border-radius:14px;background:var(--card)}.agf>summary{list-style:none;display:flex;align-items:center;gap:8px;min-height:48px;padding:6px 14px;cursor:pointer}.agf>summary::-webkit-details-marker{display:none}
+.agf>summary span{font:600 12px var(--mono);letter-spacing:.12em;color:var(--amber);text-transform:uppercase}.agf>summary small{flex:1;color:var(--muted);font-size:12px;text-align:right}.agf>summary i{font-style:normal;color:var(--muted);transition:transform .2s}.agf[open]>summary i{transform:rotate(180deg)}.agf>.card{margin:0 8px 8px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:20px;margin-bottom:14px}
 .status{display:flex;align-items:center;gap:10px;font:600 14px var(--mono);letter-spacing:.2em;text-transform:uppercase}
 .status.run{color:var(--lime)}.status.pause{color:var(--amber)}.status.off{color:var(--muted)}.status.win{color:var(--green)}
@@ -135,7 +137,7 @@ nav{background:color-mix(in srgb,var(--bg) 94%,transparent) !important}
 .hero .t{font:600 10.5px var(--mono);letter-spacing:.2em;color:var(--muted);display:flex;align-items:center;gap:8px}
 .hero .n{font:700 clamp(34px,11vw,44px)/1.05 var(--mono);letter-spacing:-.03em;margin:8px 0 2px}
 .hero .n small{font-size:.5em;margin-left:6px}
-.periods{display:flex;gap:6px;margin:10px 0 4px}.periods button{font:600 11px var(--mono);padding:6px 10px;border-radius:99px;background:var(--card2);color:var(--muted)}.periods button.on{background:var(--lime);color:var(--onlime)}
+.periods{display:flex;gap:6px;margin:10px 0 4px}.periods button{font:600 11px var(--mono);min-height:40px;min-width:44px;padding:6px 10px;border-radius:99px;background:var(--card2);color:var(--muted)}.periods button.on{background:var(--lime);color:var(--onlime)}
 .chart{position:relative;touch-action:pan-y;user-select:none;-webkit-user-select:none}
 .chart svg{display:block;width:100%}
 .chart .cur{position:absolute;top:0;bottom:16px;width:1px;background:var(--text);opacity:.5;display:none;pointer-events:none}
@@ -160,7 +162,8 @@ details.pos{margin:0}details.pos>summary{list-style:none;cursor:pointer;padding:
 .prow .nmx small{font:500 11px var(--mono);color:var(--muted);margin-left:4px}.prow .mb{margin-top:6px;height:4px;border-radius:2px;background:var(--line);position:relative;overflow:hidden}.prow .mb i{position:absolute;top:0;bottom:0;left:0;border-radius:2px}
 .prow .rs{text-align:right;font:600 14px var(--mono)}.prow .rs small{display:block;font:400 11px var(--mono);color:var(--muted)}.prow .chev{color:var(--muted);font-size:12px;width:12px}
 .jrn{font:400 12px var(--mono);line-height:1.8;color:var(--muted)}.jrn b{font-weight:400;color:var(--muted);opacity:.7;margin-right:8px}
-.qs .tg{font:600 10px var(--mono);padding:5px 8px;border-radius:8px;background:var(--card2);color:var(--muted);border:1px solid var(--line)}.qs .tg.on{background:var(--amber);color:#1a1205;border-color:var(--amber)}
+.qs .qbar{min-height:44px;padding:0 4px;background:none;border:0;color:inherit;display:flex;align-items:center} /* 1/12 : zone de doigt ≥ 44 px, ouvre le panneau */
+.qs .tg{min-height:44px;font:600 10px var(--mono);padding:5px 10px;border-radius:8px;background:var(--card2);color:var(--muted);border:1px solid var(--line)}.qs .tg.on{background:var(--amber);color:#1a1205;border-color:var(--amber)}
 /* ---- bulle flottante du capital ---- */
 #fsum{position:fixed;z-index:60;display:none;padding:7px 12px;border-radius:16px;background:color-mix(in srgb,var(--card) 82%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid var(--line);box-shadow:0 6px 20px rgba(0,0,0,.35);font:12px var(--mono);color:var(--text);touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;opacity:.94}
 #fsum .ft{display:flex;align-items:center;gap:6px;white-space:nowrap;font-size:13px}#fsum .fl{display:flex;align-items:center;gap:5px;white-space:nowrap;margin-top:4px;font-size:11.5px;color:var(--muted)}#fsum .fl b{color:var(--text);font-weight:600}
@@ -234,6 +237,12 @@ details.pos{margin:0}details.pos>summary{list-style:none;cursor:pointer;padding:
 <script>
 {
 const OPEN = new Set();
+/** 1/12 (agent design) : fermetures demandées, gardées 15 min (durée de validité côté serveur), pour afficher « ⏳ Fermeture demandée ». */
+const CLOSING = new Map(); try { for (const [k, t] of JSON.parse(sessionStorage.getItem("pulse_closing") || "[]")) if (Date.now() - t < 15 * 60000) CLOSING.set(k, t); } catch (e) {}
+const closeBtn = (kind, key, sym, mt) => { const t = CLOSING.get(`${kind}|${key}`);
+  return t && Date.now() - t < 15 * 60000
+    ? `<button class="btn sm" disabled style="width:100%;margin-top:${mt}px;opacity:.75">⏳ Fermeture demandée ${ago(new Date(t).toISOString())} : le bot ferme au prochain passage</button>`
+    : `<button class="btn sm" style="width:100%;margin-top:${mt}px;border-color:var(--red);color:var(--red)" data-close="${kind}|${esc(key)}|${esc(sym)}">✕ Fermer ce trade</button>`; };
 document.addEventListener("toggle", e => { const d = e.target; if (d.dataset?.d) d.open ? OPEN.add(d.dataset.d) : OPEN.delete(d.dataset.d); }, true);
 let TOKEN = "", BASE = "", S = null, PAGE = "home", HF = "all", BT = null, lastOk = 0, seen = 0;
 try { TOKEN = localStorage.getItem("pulse_token") || ""; BASE = localStorage.getItem("pulse_base") || ""; if (BASE && !/\.[a-z]+\/functions/.test(BASE)) BASE = serverUrl(BASE); seen = Number(localStorage.getItem("pulse_seen") || 0); } catch (e) {}
@@ -391,7 +400,7 @@ function missionCard(kind, title) {
       ${extremesBlock(p)}
       ${posBar(p)}
       <button class="btn sm" style="width:100%;margin-top:10px" data-chart="${kind}|${esc(p.symbol)}|${p.interval === "15m" ? "15m" : "1h"}">📈 Graphique et trades</button>
-      <button class="btn sm" style="width:100%;margin-top:8px;border-color:var(--red);color:var(--red)" data-close="${kind}|${esc(p.key)}|${esc(p.symbol)}">✕ Fermer ce trade</button></details>`;
+      ${closeBtn(kind, p.key, p.symbol, 8)}</details>`;
   };
   const pos = list.length ? `<div class="sep"></div><div class="k" style="display:flex;justify-content:space-between">Positions ouvertes · ${list.length}<span style="text-transform:none;letter-spacing:0">touche pour déplier</span></div>${list.map(posBlock).join("")}` : "";
   const running = b.status === "running", paused = b.status === "paused";
@@ -529,7 +538,7 @@ function renderHist() {
       <div><div class="k">Profit factor</div><div class="v ${pf >= 1 ? "up" : "down"}">${closes.length ? (pf === Infinity ? "∞" : nf(pf)) : "—"}</div></div>
     </div></div>
     <div class="card">${rows.map(t => { const act = ((t.k === "perps" ? t.action || t.side : t.side || t.action) || "").toUpperCase(), sell = act === "SELL" || act === "CLOSE"; // 30/11 : perps → OUVRE/FERME + sens (plus « SHORT SHORT »)
-      const label = {BUY: "ACHAT", SELL: "VENTE", OPEN: "OUVRE", CLOSE: "FERME", DEPOSIT: "DÉPÔT", WITHDRAW: "RETRAIT"}[act] || act;
+      const label = {BUY: "ACHAT", SELL: "VENTE", OPEN: "OUVRE", CLOSE: "FERME", PARTIAL: "MOITIÉ VENDUE", DEPOSIT: "DÉPÔT", WITHDRAW: "RETRAIT"}[act] || act;
       const amt = t.amount_usd ?? t.collateral_usd;
       return `<div class="row" data-tr="${t.k}:${t.id}" style="cursor:pointer"><div><div class="l1"><span class="${act === "DEPOSIT" || act === "WITHDRAW" ? "mut" : sell ? "amber" : "up"}">${label}</span> ${t.k === "perps" && t.side ? esc(t.side.toUpperCase()) + " " : ""}${esc(t.symbol || t.asset)}</div>
         <div class="l2">${new Date(t.created_at).toLocaleString("fr-FR", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})} · ${esc(REASONS[t.reason] || t.reason || "")}</div></div>
@@ -980,7 +989,14 @@ function agOrder(el) {
     if (p.fi >= 0 && p.fi < FLOORS.length && (k === 0 || all[k - 1].p.fi !== p.fi) && FLOORS[p.fi].sub) { // en-tête d'étage
       const h = document.createElement("div"); h.className = "floor"; h.innerHTML = `${esc(FLOORS[p.fi].name)}<small>${esc(FLOORS[p.fi].sub)}</small>`; el.appendChild(h); }
     if (p.role) { const r = document.createElement("div"); r.className = "role"; r.textContent = p.role; g.nodes[0].after(r); g.nodes.splice(1, 0, r); }
-    g.nodes.forEach(n => el.appendChild(n));
+    if (p.fi >= 0 && p.fi < FLOORS.length && g.title !== "Agent trader" && g.title !== "Parler au chercheur" && g.nodes.length > 1) { // 1/12 (agent design) : poste replié sur une ligne
+      const d = document.createElement("details"), sm = document.createElement("summary"), key = `ag-${g.title}`;
+      d.className = "agf"; d.dataset.d = key; d.open = OPEN.has(key);
+      sm.innerHTML = `<span>${esc(g.title)}</span>${p.role ? `<small>${esc(p.role)}</small>` : ""}<i>▾</i>`; d.appendChild(sm);
+      g.nodes.slice(1).filter(n => !n.classList.contains("role")).forEach(n => d.appendChild(n));
+      g.nodes.filter(n => n === g.nodes[0] || n.classList.contains("role")).forEach(n => n.remove()); // titre et rôle : dans la ligne repliée
+      el.appendChild(d);
+    } else g.nodes.forEach(n => el.appendChild(n));
   });
   lead.forEach(n => el.insertBefore(n, el.firstChild)); // squelette de chargement et tableau de la salle : restent en haut
 }
@@ -1074,7 +1090,7 @@ let FS_OPEN = false, FS_POS = null; try { FS_POS = JSON.parse(localStorage.getIt
 function updateFloat() {
   let el = $("#fsum");
   if (!el) { el = document.createElement("div"); el.id = "fsum"; document.body.appendChild(el); dragFloat(el); }
-  if (!S || PAGE === "home") { el.style.display = "none"; return; }
+  if (!S || PAGE === "home") { el.style.display = "none"; document.body.style.setProperty("--fsTop", "0px"); return; }
   const v = (S.bots.spot.last_value_usd ?? 0) + (S.bots.perps.last_value_usd ?? 0);
   const c = totalCurve(), ref = c.filter(x => x.t <= Date.now() - 864e5).at(-1) ?? c[0], d = ref ? v - ref.v : null;
   const bot = (k, n) => { const b = S.bots[k], val = b.last_value_usd, st = b.start_value_usd, g = val != null && st ? (val - st) / st * 100 : null;
@@ -1084,6 +1100,9 @@ function updateFloat() {
   const W = innerWidth, H = innerHeight, w = el.offsetWidth || 150, h = el.offsetHeight || 40;
   const x = Math.min(W - w - 6, Math.max(6, FS_POS?.x ?? W - w - 12)), y = Math.min(H - h - 90, Math.max(6, FS_POS?.y ?? 62));
   el.style.left = x + "px"; el.style.top = y + "px";
+  // 1/12 (agent design) : bulle en haut (place par défaut) → le haut de la page descend sous elle (« ↻ Actualiser », titres)
+  const pg = document.querySelector(".page.on"), top0 = pg ? pg.getBoundingClientRect().top + scrollY : 0; // la marge est à l'intérieur de la page : son bord haut ne bouge pas
+  document.body.style.setProperty("--fsTop", y < 160 ? Math.max(0, Math.round(y + (el.offsetHeight || h) + 8 - top0)) + "px" : "0px");
 }
 function dragFloat(el) {
   let sx = 0, sy = 0, ox = 0, oy = 0, moved = false, down = false;
@@ -1160,10 +1179,10 @@ function quickSettings(kind) {
   const seg = qsSeg;
   // 29/11 (maquette A) : sur la carte, seulement la barre principale ; tous les réglages dans le panneau « Réglages rapides »
   return kind === "perps"
-    ? `<div class="qs">${seg("qaggr", (S.rules.aggrLevels || []).length || 5, pc.aggr ?? 1, `Agressivité du bot perps : ${S.rules.aggrLevels?.[pc.aggr ?? 1]?.name || ""}. Touche une case pour changer.`, 3)}<button class="tg" data-qsheet="1">⚙ Réglages rapides</button></div>`
-    : `<div class="qs">${seg("qnerve", 4, sc.nerve ?? 1, `Nervosité des stratégies : ${["Calme", "Normal", "Nerveux", "Très nerveux"][sc.nerve ?? 1]}. Touche une case pour changer.`, 3)}<button class="tg" data-qsheet="1">⚙ Réglages rapides</button></div>`;
+    ? `<div class="qs"><button class="qbar" data-qsheet="1" aria-label="Réglages rapides">${seg(null, (S.rules.aggrLevels || []).length || 5, pc.aggr ?? 1, `Agressivité du bot perps : ${S.rules.aggrLevels?.[pc.aggr ?? 1]?.name || ""}. Touche pour régler.`, 3)}</button><button class="tg" data-qsheet="1">⚙ Réglages rapides</button></div>`
+    : `<div class="qs"><button class="qbar" data-qsheet="1" aria-label="Réglages rapides">${seg(null, 4, sc.nerve ?? 1, `Nervosité des stratégies : ${["Calme", "Normal", "Nerveux", "Très nerveux"][sc.nerve ?? 1]}. Touche pour régler.`, 3)}</button><button class="tg" data-qsheet="1">⚙ Réglages rapides</button></div>`;
 }
-const qsSeg = (attr, n, cur, label, hotFrom, full = false) => `<div class="seg" data-tip="${label}">${full ? `<span>${label}</span>` : label.split(" ")[0].toUpperCase()}<span class="bars">${Array.from({length: n}, (_, i) => `<i class="${i <= cur ? "on" : ""}${i <= cur && cur >= hotFrom ? (cur >= n - 1 && hotFrom < n ? " red" : " hot") : ""}" data-${attr}="${i}"></i>`).join("")}</span></div>`;
+const qsSeg = (attr, n, cur, label, hotFrom, full = false) => `<div class="seg" data-tip="${label}">${full ? `<span>${label}</span>` : label.split(" ")[0].toUpperCase()}<span class="bars">${Array.from({length: n}, (_, i) => `<i class="${i <= cur ? "on" : ""}${i <= cur && cur >= hotFrom ? (cur >= n - 1 && hotFrom < n ? " red" : " hot") : ""}"${attr ? ` data-${attr}="${i}"` : ""}></i>`).join("")}</span></div>`;
 /** 29/11 (maquette A) : panneau « Réglages rapides », rangé par bot ; mêmes boutons qu'avant (mêmes actions). */
 let QS_OPEN = false;
 function quickSheet() {
@@ -1231,10 +1250,10 @@ function realNet(p, kind, usd) {
 function extremesBlock(p) {
   const e = p.entry; if (!e || (p.peak == null && p.trough == null)) return "";
   const pct = (x) => x == null ? null : (p.side === "short" ? (e - x) / e : (x - e) / e) * 100; // en % dans le sens de la position
-  const cell = (k, tip, x) => `<div data-tip="${tip}"><div class="k">${k}</div><div class="v">${x == null ? "—" : `${px(x)} $ <span class="${cl(pct(x))}" style="font-size:.8em">${sg(pct(x), 1)} %</span>`}</div></div>`;
+  const cell = (k, tip, x) => `<div data-tip="${tip}"><div class="k">${k}</div><div class="v">${x == null ? "—" : `${px(x)} $ <span class="${cl(pct(x))}" style="font-size:.8em;white-space:nowrap">${sg(pct(x), 1)} %</span>`}</div></div>`;
   return `<div class="grid g3" style="margin-top:8px">
     ${cell("Meilleur (ATH)", `Meilleur prix atteint depuis l'entrée (le plus ${p.side === "short" ? "bas pour un short" : "haut"}), relevé à chaque passage du bot (toutes les minutes).`, p.peak)}
-    ${cell("Pire (creux)", `Pire prix atteint depuis l'entrée (le plus ${p.side === "short" ? "haut pour un short" : "bas"}), relevé à chaque passage du bot. Suivi depuis le 29/11 au soir : « — » pour les positions plus anciennes tant qu'il n'a pas été relevé.`, p.trough)}
+    ${cell("Pire (DEEP)", `Pire prix atteint depuis l'entrée (le plus ${p.side === "short" ? "haut pour un short" : "bas"}), relevé à chaque passage du bot. Suivi depuis le 29/11 au soir : « — » pour les positions plus anciennes tant qu'il n'a pas été relevé.`, p.trough)}
     <div></div></div>`;
 }
 function realBlock(p, kind, usd) {
@@ -1244,7 +1263,7 @@ function realBlock(p, kind, usd) {
   return `<div class="grid g3" style="margin-top:8px">
     ${kind === "spot" ? "" : `<div data-tip="${kind === "perps" ? "Ce que tu encaisserais en fermant maintenant, après les frais d'entrée et de sortie chez Hyperliquid (estimés à 0,045 % chacun)." : "Ce que tu encaisserais en vendant tout maintenant : prix de revente réel (cotation Jupiter), frais d'achat déjà comptés."}"><div class="k">Réel si fermé</div><div class="v ${cl(r.now)}">${r.approx ? "≈ " : ""}${sg(r.now)} $</div></div>`}
     <div data-tip="${locked ? "Le stop est au-delà de l'entrée : au pire, la position finit avec ce gain (frais compris)." : "Si le stop est touché, la position finit avec cette perte (frais compris) : c'est la perte maximale prévue."}"><div class="k">${locked ? "Garanti au stop" : "Au stop (pire cas)"}</div><div class="v ${cl(r.atStop)}">${r.atStop != null ? (kind === "spot" ? "≈ " : "") + sg(r.atStop) + " $" : "—"}</div></div>
-    <div data-tip="Frais Hyperliquid estimés pour l'entrée et la sortie, déjà retirés des deux montants."><div class="k">${r.fees != null ? "Frais" : ""}</div><div class="v mut">${r.fees != null ? nf(r.fees) + " $" : ""}</div></div></div>`;
+    ${r.fees != null ? `<div data-tip="Frais Hyperliquid estimés pour l'entrée et la sortie, déjà retirés des deux montants."><div class="k">Frais</div><div class="v mut">${nf(r.fees)} $</div></div>` : ""}</div>`;
 }
 
 function posBar(p) {
@@ -1376,7 +1395,7 @@ function cpRender() {
       <div class="grid g3"><div><div class="k">Entrée</div><div class="v">${px(p.entry)} $</div></div><div><div class="k">Stop</div><div class="v amber">${px(p.stop)} $</div></div><div><div class="k">Depuis</div><div class="v">${p.openedAt ? ago(new Date(p.openedAt).toISOString()) : "—"}</div></div></div>
       ${realBlock(p, kind, usd)}${extremesBlock(p)}${posBar(p)}
       ${p.why ? `<p class="sub" style="margin:10px 0 0">Pourquoi : ${esc(p.why)}</p>` : ""}</div>
-    <button class="btn sm" style="width:100%;margin-top:12px;border-color:var(--red);color:var(--red)" data-close="${kind}|${esc(p.key)}|${esc(symbol)}">✕ Fermer ce trade</button>` : "";
+    ${closeBtn(kind, p.key, symbol, 12)}` : "";
   const keepInfo = $("#cpInfo")?.innerHTML, keepX = $("#cpX")?.getAttribute("x1");
   $("#cpBody").innerHTML = head + chart + `<p class="sub" style="margin:8px 0 0;font-size:12px">▼ rouge = ouverture d’un short · ▲ vert = ouverture d’un long ou achat · ● = fermeture (verte gagnée, rouge perdue), touche-la pour son résultat · pointillés : stop et objectif · étiquette à droite : cours en direct.</p>` + stats;
   const svg = $("#cpSvg"); const fresh = CP.fresh; CP.fresh = false; if (!svg) return;
@@ -1749,9 +1768,11 @@ document.addEventListener("click", async e => {
   if (t.dataset.cpback != null) { history.state?.cp ? history.back() : cpClose(); return; }
   if (t.dataset.close) { // 29/11 : fermer une position précise — 2 appuis (le 1er arme le bouton 5 s)
     const [k, key, sym] = t.dataset.close.split("|");
-    if (!t.dataset.armed) { t.dataset.armed = "1"; t.textContent = `Confirmer : fermer ${sym} au prix du marché ?`; setTimeout(() => { if (t.isConnected) { delete t.dataset.armed; t.textContent = "✕ Fermer ce trade"; } }, 5000); return; }
+    if (!t.dataset.armed) { t.dataset.armed = "1"; t.textContent = `Confirmer : fermer ${sym} au prix du marché ?`; setTimeout(() => { if (t.isConnected && t.dataset.close && !t.disabled) { delete t.dataset.armed; t.textContent = "✕ Fermer ce trade"; } }, 5000); return; } // 1/12 : pas de retour au texte d'origine si la demande est partie
     t.disabled = true; t.textContent = "Fermeture demandée…";
-    try { await api("/api/close-position", { method: "POST", body: JSON.stringify({ kind: k, key }) }); toast(`${sym} : le bot ferme la position au prochain passage (moins d'une minute)`); }
+    try { await api("/api/close-position", { method: "POST", body: JSON.stringify({ kind: k, key }) }); toast(`${sym} : le bot ferme la position au prochain passage (moins d'une minute)`);
+      CLOSING.set(`${k}|${key}`, Date.now()); try { sessionStorage.setItem("pulse_closing", JSON.stringify([...CLOSING])); } catch (x) {}
+      t.textContent = "⏳ Fermeture demandée : le bot ferme au prochain passage"; delete t.dataset.armed; delete t.dataset.close; }
     catch (err) { t.disabled = false; delete t.dataset.armed; t.textContent = "✕ Fermer ce trade"; }
     return;
   }
