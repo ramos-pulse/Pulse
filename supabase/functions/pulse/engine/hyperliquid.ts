@@ -269,14 +269,23 @@ export async function hlMakerEntry(key: string, account: string, asset: HlAsset,
     makerSize = roundSize(makerSize + f, asset.szDecimals); makerCost += f * (got.px || px); // un ordre « faiseur » s'exécute à son prix limite
     lastOid = oid;
   }
-  const rest = roundSize(sz - makerSize, asset.szDecimals);
+  let rest = roundSize(sz - makerSize, asset.szDecimals);
   if (rest <= 0 || rest * refPx < HL_RULES.minNotionalUsd) {
-    if (makerSize > 0) return { size: makerSize, avgPx: makerCost / makerSize, oid: lastOid!, makerSize };
-    if (rest <= 0) throw new Error(`entrée ${asset.name} : rien d'exécuté`);
+    // 1/12 (technicien + directeur) : une position faiseur partielle SOUS 10 $ ne doit jamais rester seule — son stop et sa
+    // fermeture risquent d'être refusés par Hyperliquid (ordre minimum 10 $). On complète au marché d'au moins 10,2 $.
+    if (makerSize > 0 && makerSize * refPx >= HL_RULES.minNotionalUsd) return { size: makerSize, avgPx: makerCost / makerSize, oid: lastOid!, makerSize };
+    if (makerSize > 0) rest = Math.max(rest, minOrderSize(refPx, asset.szDecimals));
+    else if (rest <= 0) throw new Error(`entrée ${asset.name} : rien d'exécuté`);
   }
   const m = rest * refPx >= HL_RULES.minNotionalUsd || makerSize === 0 ? await hlMarketOrder(key, asset, isBuy, rest, refPx) : null;
   const size2 = makerSize + (m?.size ?? 0);
   return { size: size2, avgPx: (makerCost + (m ? m.size * m.avgPx : 0)) / size2, oid: m?.oid ?? lastOid!, makerSize };
+}
+
+/** 1/12 : plus petite taille (arrondie AU-DESSUS au pas du marché) dont la valeur dépasse 10,2 $ : un ordre accepté par Hyperliquid. */
+export function minOrderSize(px: number, szDecimals: number): number {
+  const step = 10 ** -szDecimals;
+  return Number((Math.ceil((HL_RULES.minNotionalUsd * 1.02) / px / step - 1e-9) * step).toFixed(szDecimals));
 }
 
 /** Stop posé CHEZ Hyperliquid (déclencheur « au marché », réduction seulement) : il protège même si le serveur tombe. */

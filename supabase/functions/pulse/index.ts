@@ -82,18 +82,22 @@ const perpsAddress = () => (onHl() ? getHlAddress() : getPerpsWalletAddress());
 const perpsLiquidate = (s: DbStore, b: Parameters<typeof liquidatePerps>[1], o: Parameters<typeof liquidatePerps>[2], m: string) => (onHl() ? liquidateHl(s, b, o, m) : liquidatePerps(s, b, o, m));
 
 // ------------------------------------------------------------------ tick
-/** 29/11 : demandes de fermeture d'un trade précis (bouton « Fermer ce trade »), app_kv « close_requests », valables 15 min. */
-type CloseReqs = Record<BotKind, Record<string, string>>;
-async function readCloseRequests(): Promise<CloseReqs> {
-  const { data } = await db.from("app_kv").select("value").eq("key", "close_requests").limit(1);
-  const v = ((data?.[0] as { value?: Partial<CloseReqs> } | undefined)?.value) ?? {};
-  return { spot: v.spot ?? {}, perps: v.perps ?? {} };
+/**
+ * 29/11 : demandes de fermeture d'un trade précis (bouton « Fermer ce trade »), valables 15 min.
+ * 1/12 (bug 3 du technicien) : UNE CLÉ PAR BOT (« close_requests_spot » / « close_requests_perps ») — avant, les deux bots
+ * relisaient et réécrivaient la même clé en même temps et pouvaient effacer une demande toute fraîche de l'appli.
+ */
+type CloseReq = Record<string, string>;
+const closeKey = (kind: BotKind) => `close_requests_${kind}`;
+async function readCloseRequests(kind: BotKind): Promise<CloseReq> {
+  const { data } = await db.from("app_kv").select("value").eq("key", closeKey(kind)).limit(1);
+  return ((data?.[0] as { value?: CloseReq } | undefined)?.value) ?? {};
 }
-async function updateCloseRequests(fn: (r: CloseReqs) => void) {
-  const r = await readCloseRequests(); fn(r);
+async function updateCloseRequests(kind: BotKind, fn: (r: CloseReq) => void) {
+  const r = await readCloseRequests(kind); fn(r);
   const fresh = Date.now() - 15 * 60_000;
-  for (const k of ["spot", "perps"] as const) for (const [key, at] of Object.entries(r[k])) if (Date.parse(at) < fresh) delete r[k][key];
-  await db.from("app_kv").upsert({ key: "close_requests", value: r, updated_at: new Date().toISOString() }, { onConflict: "key" });
+  for (const [key, at] of Object.entries(r)) if (Date.parse(at) < fresh) delete r[key];
+  await db.from("app_kv").upsert({ key: closeKey(kind), value: r, updated_at: new Date().toISOString() }, { onConflict: "key" });
 }
 
 /**
@@ -139,15 +143,15 @@ const ERR_LOGGED: Partial<Record<BotKind, { msg: string; at: number }>> = {};
 async function tickBot(kind: BotKind): Promise<string> {
   const store = await DbStore.claim(db, kind);
   if (!store) return "occupé (tick précédent en cours)";
-  const reqs = await readCloseRequests().catch(() => null);
+  const reqs = await readCloseRequests(kind).catch(() => null);
   const fresh = Date.now() - 15 * 60_000, done: string[] = [];
-  store.closeRequests = new Set(Object.entries(reqs?.[kind] ?? {}).filter(([, at]) => Date.parse(at) >= fresh).map(([k]) => k));
+  store.closeRequests = new Set(Object.entries(reqs ?? {}).filter(([, at]) => Date.parse(at) >= fresh).map(([k]) => k));
   store.closeDone = (key) => { done.push(key); };
   if (kind === "perps" && onHl()) store.extraPlans = await carouselPlans(store).catch(() => []);
   store.iaModel = await iaModel().catch(() => null); // 29/11 : avis de l'IA sur papier
   { const ev = newsBlock(await calendar().catch(() => []), Date.now()); store.news = ev ? newsText(ev, Date.now()) : null; } // 30/11 : desk calendrier économique
   try {
-    if (store.closeRequests.size) await updateCloseRequests(() => {}).catch(() => null); // purge des demandes périmées
+    if (store.closeRequests.size) await updateCloseRequests(kind, () => {}).catch(() => null); // purge des demandes périmées
     let out = kind === "spot" ? await runTick(store) : await perpsTick(store);
     if (kind === "spot") out = await freshWatch(store, out).catch(() => out); // 29/11 : nouveaux tokens surveillés toutes les 10 s
     // 30/11 : les bots attrapent eux-mêmes leurs erreurs (ils renvoient « error » sans la relancer) : on la garde ici aussi,
@@ -162,7 +166,7 @@ async function tickBot(kind: BotKind): Promise<string> {
         await db.from("agent_log").insert({ agent: "erreur", wallet: kind, action: "passage", detail: msg.slice(0, 500) }).then(() => null, () => null);
       }
     }
-    if (done.length) await updateCloseRequests((r) => { for (const k of done) delete r[kind][k]; }).catch(() => null);
+    if (done.length) await updateCloseRequests(kind, (r) => { for (const k of done) delete r[k]; }).catch(() => null);
     return out;
   } catch (e) {
     store.update(kind, { last_tick_at: new Date().toISOString(), last_message: `Erreur inattendue : ${(e as Error).message}`.slice(0, 280) + " — je réessaie." });
@@ -1914,9 +1918,10 @@ async function handle(req: Request): Promise<Response> {
       const kind = b.kind === "spot" ? "spot" : b.kind === "perps" ? "perps" : null, key = String(b.key ?? "").slice(0, 80);
       if (!kind || !key) return json({ error: "trade inconnu" }, 400);
       const bots = await readBots();
-      const pos = (bots[kind] as { positions?: { key: string; symbol?: string }[] }).positions?.find((p) => p.key === key);
+      // 1/12 : les positions sont dans la mémoire du bot (price_history), pas dans une colonne « positions » : avant, chaque demande était refusée
+      const pos = Object.values(migratePositions(loadMemory(bots[kind].price_history), bots[kind])).find((p) => p.key === key);
       if (!pos) return json({ error: "cette position n'est plus ouverte" }, 400);
-      await updateCloseRequests((r) => { r[kind][key] = new Date().toISOString(); });
+      await updateCloseRequests(kind, (r) => { r[key] = new Date().toISOString(); });
       await notify(`Fermeture demandée : ${pos.symbol ?? key} (${kind === "spot" ? "bot 1" : "bot 2"}), au prochain passage du bot`);
       return json({ ok: true });
     }

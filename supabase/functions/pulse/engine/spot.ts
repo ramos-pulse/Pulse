@@ -10,7 +10,7 @@ import { getBalances, loadKeyPairFrom, txStatus, waitForTx, type Balances } from
 import { dexPrices, tokenLiquidity } from "./dex.ts";
 import { liveRegimeOf, regimeFitLabel } from "./math.ts";
 import { FRESH, freshAffordable, freshStake, pumpWait } from "./agents.ts";
-import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type SetupParams, extendOnTime, EDGE, expectedMove, FAMILY_NAMES } from "./setups.ts";
+import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type SetupParams, extendOnTime, EDGE, expectedMove, FAMILY_NAMES, keepStop } from "./setups.ts";
 import { COSTS, spotFee } from "./costs.ts";
 import { adviseSignal } from "./ai.ts";
 import { extraSoftMult, brainMult, addToVault, applyTransfer, beStop, dayLock, exitRecord, trackPeak, trackTrough, conviction, pruneSignal, atr, detectTransfer, DEFAULT_PARAMS, dayKey, exitCheck, loadConfig, loadMemory, marketFilter, migratePositions, missionEnd, PARTIAL, PRESETS, RISK, riskFactor, riskGate, EXTRA_SOFT, cooldownMs, exitSlippageBps, floorOf, solReserveAlert, volScale, groupOf, LIQUIDITY, type SpotFamily, rsiExitSignal, rsiSignal, RULES, sampleCurve, SOL_MINT, TOKENS, allTokens, type TokenInfo, TOTAL_RISK, tradable, trailStop, trendSignal, USDC_MINT, type Interval, type Memory, type Params, type Position, type RsiParams, type Signal, type SpotConfig, type SpotStrategy, lossPause, stopProtects, spotOrderSize } from "./strategy.ts";
@@ -250,7 +250,8 @@ export async function runTick(admin: Admin): Promise<string> {
             setupOut = setupExit(fam!, c, "long", p.posParams as SetupParams, Math.round((now - since) / (iv === "15m" ? 900_000 : 3_600_000)), since);
             p.stopCandle = closed;
             const ext = extendOnTime(setupOut, fam!, c, "long", false, p.posParams as SetupParams); // durée atteinte, signal toujours là : on prolonge (28/11)
-            if (ext) { p.holdSince = now; p.stop = ext.stop; if (ext.target != null) p.target = ext.target; setupOut = null; }
+            if (ext) { p.holdSince = now; p.stop = keepStop("long", p.stop, ext.stop); if (ext.target != null) p.target = ext.target; setupOut = null; // 1/12 : stop jamais éloigné
+              p.prolongs = (p.prolongs ?? 0) + 1; if (p.entry && p.initialRisk) p.worstStopR = Math.max(p.worstStopR ?? 0, (p.entry - p.stop) / p.initialRisk); }
           }
         } else if (isRsi) { // décision à la clôture de chaque bougie : RSI repassé au-dessus du seuil de sortie ?
           const rp = (p.posParams as RsiParams | undefined) ?? cfg.rsi;

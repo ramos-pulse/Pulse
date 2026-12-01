@@ -126,3 +126,18 @@ test("entrée faiseur (29/11) : 3 essais, reposée au nouveau meilleur prix ; pa
   assert.deepEqual(sent, ["marché 0.5"]); assert.equal(g.makerSize, 0);
   globalThis.fetch = prev;
 });
+
+test("entrée faiseur (1/12, technicien) : partie faiseur sous 10 $ et reste sous 10 $ → complétée au marché, jamais une position < 10 $", async () => {
+  reset(); S.aloFill = 0.03; // 3 $ exécutés sur 10,50 $ voulus, reste 7,50 $ : avant, le bot gardait une position de 3 $ (stop risquant d'être refusé)
+  const f = await hlMakerEntry(KEY, ACC, ETH, true, 0.105, 100, 6, async () => {}, 1);
+  assert.deepEqual(S.sent, ["alo@100", "cancel", "marché 0.102"]); // au moins 10,2 $ au marché : ordre accepté par Hyperliquid
+  assert.ok(f.size * 100 >= 10, `taille finale ${f.size}`);
+  assert.equal(f.makerSize, 0.03);
+});
+
+test("entrée faiseur (1/12) : partie faiseur déjà ≥ 10 $ et reste < 10 $ → on garde la partie faiseur, rien au marché", async () => {
+  reset(); S.aloFill = 0.12; // 12 $ exécutés sur 15 $ voulus, reste 3 $
+  const f = await hlMakerEntry(KEY, ACC, ETH, true, 0.15, 100, 6, async () => {}, 1);
+  assert.equal(f.size, 0.12);
+  assert.ok(!S.sent.some((x) => x.startsWith("marché")));
+});

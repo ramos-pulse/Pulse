@@ -16,7 +16,7 @@ import {
   hlAccount, hlAsset, hlCancel, hlCredentials, hlFills, hlMarketOrder, hlMids, hlOpenOrders, hlPlaceStop, hlSetLeverage, hlTransfers, HL_RULES,
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
-import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, EDGE_FAMILIES, FAMILY_NAMES, expectedMove, needsFunding, runnerStop, RUNNER, type FundingParams } from "./setups.ts";
+import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, EDGE_FAMILIES, FAMILY_NAMES, expectedMove, needsFunding, runnerStop, keepStop, RUNNER, type FundingParams } from "./setups.ts";
 import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
 
 type Admin = Store;
@@ -288,7 +288,8 @@ export async function runHlTick(admin: Admin): Promise<string> {
             const extra = needsFunding(fam, p.posParams) ? { funding: await fundingHistory(p.key, c[0]!.t - 86_400_000).catch(() => []) } : undefined;
             const ext = extendOnTime(rangeOut, fam!, c, p.side, sideMult(cfg.bias, "short") > 0, p.posParams as SetupParams, extra);
             if (ext) {
-              p.holdSince = now; p.stop = ext.stop + (price - ext.price); if (ext.target != null) p.target = ext.target + (price - ext.price); // 28/11 : stop et objectif décalés pareil (bougies d'une autre source que le prix Hyperliquid)
+              p.holdSince = now; p.stop = keepStop(p.side, p.stop, ext.stop + (price - ext.price)); if (ext.target != null) p.target = ext.target + (price - ext.price); // 28/11 : stop et objectif décalés pareil (bougies d'une autre source que le prix Hyperliquid) ; 1/12 : le stop ne s'éloigne jamais
+              p.prolongs = (p.prolongs ?? 0) + 1; if (p.initialRisk) p.worstStopR = Math.max(p.worstStopR ?? 0, (p.side === "long" ? entry - p.stop : p.stop - entry) / p.initialRisk); // 1/12 : mesure (technicien)
               message = `${p.key} : durée maximale atteinte mais le signal est toujours valable : position prolongée (pas de frais de sortie et de re-entrée).`;
               rangeOut = null;
             } else if (rangeOut === "funding_temps" && (FUNDING_RUN_LIVE || (p.posParams as FundingParams | undefined)?.run) && (p.side === "long" ? price > entry : price < entry)) {
@@ -318,10 +319,20 @@ export async function runHlTick(admin: Admin): Promise<string> {
       // 29/11 : stratégie réglée « half » (validée par le chercheur) : la moitié vendue à 2 R, le reste continue avec le stop suiveur
       const hp = (p.posParams ?? {}) as { half?: number; hr?: number; hf?: number }, hAt = hp.hr ?? HALF.atR, hFrac = hp.hf ?? HALF.fraction; // 29/11 : niveau et part appris
       if (cfg.partialTp && cfg.half && !isRangePos && !p.halfDone && hp.half && r >= hAt) {
-        p.halfDone = true;
         const halfSz = o.size * hFrac;
-        if (halfSz * price >= HL_RULES.minNotionalUsd) {
-          const f = await hlMarketOrder(creds.key, asset, p.side === "short", halfSz, price, true);
+        if (halfSz * price < HL_RULES.minNotionalUsd) { // 1/12 : moitié trop petite pour Hyperliquid (< 10 $) : on ne vend rien, mais le stop monte quand même à l'entrée
+          p.halfDone = true;
+          p.stop = beStop(p.side, p.stop ?? entry, entry, marketOf(p.key)?.feePct ?? HL_RESEARCH_FEE);
+          message = `${p.key} : +${hAt} R atteint, la moitié vaut moins de 10 $ (minimum Hyperliquid) : rien n'est vendu, mais le stop est remonté au prix d'entrée.`;
+        } else {
+          let f: Awaited<ReturnType<typeof hlMarketOrder>> | null = null;
+          try { f = await hlMarketOrder(creds.key, asset, p.side === "short", halfSz, price, true); }
+          catch (e) { // 1/12 : ordre refusé → halfDone reste faux, nouvel essai au passage suivant (3 essais au plus), les autres positions sont gérées normalement
+            p.halfTries = (p.halfTries ?? 0) + 1; if (p.halfTries >= 3) p.halfDone = true;
+            message = `${p.key} : vente de la moitié refusée (${(e as Error).message.slice(0, 80)})${p.halfTries >= 3 ? ", abandonnée après 3 essais" : ", nouvel essai au prochain passage"}.`;
+          }
+          if (f) {
+          p.halfDone = true; // 1/12 : seulement APRÈS l'ordre réussi (avant, un ordre refusé faisait perdre la vente pour toujours)
           const gross = (p.side === "long" ? f.avgPx - entry : entry - f.avgPx) * f.size, fee = f.size * f.avgPx * HL_RULES.takerFee;
           const pnl = Math.round((gross - fee) * 1e6) / 1e6;
           p.halfPnl = (p.halfPnl ?? 0) + pnl;
@@ -332,6 +343,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
           message = `${p.key} : +${hAt} R atteint, ${hFrac < 0.45 ? "un tiers vendu" : "la moitié vendue"} (${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} $), le reste court avec le stop suiveur.`;
           await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value, last_message: message });
           return "partial";
+          }
         }
       }
       // le stop chez Hyperliquid suit le stop calculé ici (posé s'il manque, déplacé s'il a bougé)
@@ -451,7 +463,16 @@ export async function runHlTick(admin: Admin): Promise<string> {
         pos.stopOid = await hlPlaceStop(creds.key, asset, sig.side, fill.size, fillStop);
         pos.stopPx = fillStop;
       } catch (e) {
-        await hlMarketOrder(creds.key, asset, sig.side === "short", fill.size, fill.avgPx, true).catch(() => null);
+        const closeErr = await hlMarketOrder(creds.key, asset, sig.side === "short", fill.size, fill.avgPx, true).then(() => null, (x) => (x as Error).message);
+        if (closeErr) { // 1/12 (directeur + technicien) : l'échec de la fermeture de secours n'est plus avalé en silence
+          mine[plan.asset] = pos; // la position reste SUIVIE : stop retenté et sorties logicielles à chaque passage
+          admin.addTrade("perps", { action: "open", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: fill.avgPx, reason: sig.reason, source,
+            detail: { pourquoi: pos.why, stop: fillStop, strategie: source, levier: lev, plateforme: "Hyperliquid", alerte: "stop et fermeture de secours refusés" } });
+          admin.alert?.(`⚠ Bot perps : ${plan.asset} ouvert, stop refusé (${(e as Error).message.slice(0, 80)}) ET fermeture de secours refusée (${closeErr.slice(0, 80)}). Position suivie, stop retenté à chaque passage : vérifie-la sur Hyperliquid.`);
+          message = `⚠ ${plan.asset} : stop et fermeture de secours refusés par Hyperliquid, position suivie, stop retenté à chaque passage.`;
+          await save(admin, mem, { ...patch, ...mirror(mine), last_message: message });
+          return "open";
+        }
         admin.alert?.(`Bot perps : ${plan.asset} ouvert mais stop refusé par Hyperliquid (${(e as Error).message.slice(0, 100)}) : position refermée aussitôt par sécurité.`);
         message = `${plan.asset} : stop refusé par Hyperliquid, position refermée par sécurité.`; // prioritaire sur tout autre message
         return await hold(message);

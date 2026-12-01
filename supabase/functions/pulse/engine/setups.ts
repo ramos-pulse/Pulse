@@ -32,6 +32,10 @@ export interface VolumeParams { volMult: number; body: number; trailAtr: number;
 export interface FundingParams { level: number; stopAtr: number; hold: number; run?: 1 } // run (29/11) : en gain à la fin de la durée, stop suiveur au lieu de fermer
 /** 29/11 : « laisser courir » un trade funding gagnant : stop au moins à l'entrée, puis suiveur de stopAtr ATR ; sortie forcée après RUNNER.maxHolds × la durée. */
 export const RUNNER = { maxHolds: 4 };
+/** 1/12 (bug 2 du technicien) : à la prolongation, le stop ne peut que se RAPPROCHER du prix, jamais s'éloigner
+ *  (sinon la perte au stop dépasse le risque prévu et la liquidation se retrouve trop près du stop). */
+export const keepStop = (side: Side, cur: number | null | undefined, next: number): number =>
+  cur == null || !isFinite(cur) ? next : side === "long" ? Math.max(cur, next) : Math.min(cur, next);
 export function runnerStop(side: Side, stop: number, best: number, a: number, stopAtr: number, entry: number): number {
   return side === "long" ? Math.max(stop, entry, best - stopAtr * a) : Math.min(stop, entry, best + stopAtr * a);
 }
@@ -578,7 +582,7 @@ export function backtestSetup(family: SetupFamily, candles: Candle[], P: SetupPa
         const win = candles.slice(Math.max(0, i - 400), i + 1);
         const r = setupExit(family, win, pos.side, P, i - pos.i, pos.holdT ?? pos.t);
         const ext = extendOnTime(r, family, win, pos.side, o.allowShort, P, o.extra);
-        if (ext) { pos.i = i; pos.holdT = c.t; pos.stop = ext.stop; pos.target = ext.target; } // prolongée : pas de frais de sortie / re-entrée
+        if (ext) { pos.i = i; pos.holdT = c.t; pos.stop = keepStop(pos.side, pos.stop, ext.stop); pos.target = ext.target; } // prolongée : pas de frais de sortie / re-entrée ; 1/12 : stop jamais éloigné
         else if (r === "funding_temps" && (P as FundingParams).run && (long ? c.c > pos.entry : c.c < pos.entry)) {
           pos.runner = true; pos.i = i; pos.best = c.c; pos.stop = runnerStop(pos.side, pos.stop, c.c, atrs[i]!, (P as FundingParams).stopAtr, pos.entry);
         }
