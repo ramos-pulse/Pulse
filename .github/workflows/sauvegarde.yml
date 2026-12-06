@@ -24,7 +24,7 @@ jobs:
           version: 2.62.10
       - name: Liaison au projet
         run: |
-          supabase link --project-ref "$PROJECT_REF" --password "$PGPASSWORD" > /tmp/link.txt 2>&1 && echo "liaison ok" || { echo "liaison en échec :"; sed "s/$PROJECT_REF/***/g" /tmp/link.txt | tail -5; }
+          supabase link --project-ref "$PROJECT_REF" --password "$PGPASSWORD" > /tmp/link.txt 2>&1 && echo "liaison ok" || { echo "::error::Liaison Supabase en échec (clé SUPABASE_ACCESS_TOKEN expirée ou sans les bonnes permissions ?) : sauvegarde annulée."; sed "s/$PROJECT_REF/***/g" /tmp/link.txt | tail -5; exit 1; } # 6/12 : avant, l'échec passait en silence
           ls supabase/.temp 2>/dev/null || echo "pas de dossier .temp"
       - name: Export chiffré
         run: |
