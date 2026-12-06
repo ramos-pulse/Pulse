@@ -240,7 +240,7 @@ export interface Signal { side: Side | null; reason: string; price: number; atr:
  *  - VWAP perd dans la 1re heure après l'ouverture de Wall Street (0,70 sur 33 trades, contre 1,42 le reste de la semaine).
  * Appliqué au même endroit en réel et dans les tests du chercheur (signaux), pour le bot 2 seulement (le bot 1 n'a pas été étudié).
  */
-export const SESSION_RULES = { weekendOff: ["volume", "funding", "tendance"] as readonly string[], usOpenOffMin: { vwap: 60 } as Record<string, number> };
+export const SESSION_RULES = { weekendOff: ["volume", "tendance"] as readonly string[] /* 6/12 : funding réautorisé le week-end (décision de Ramos ; rejeu : 7 trades le week-end, 6 gagnants) */, usOpenOffMin: { vwap: 60 } as Record<string, number> };
 export const isWeekendUtc = (t: number) => { const d = new Date(t).getUTCDay(); return d === 0 || d === 6; };
 export function trendSignal(candles: Candle[], allowShort: boolean, P: Params = DEFAULT_PARAMS, venue: "spot" | "perps" = allowShort ? "perps" : "spot"): Signal {
   const S = STRATEGY;

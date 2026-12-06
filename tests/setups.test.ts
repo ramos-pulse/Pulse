@@ -165,7 +165,7 @@ test("barre du chercheur : répartition des cycles entre spot et perps", async (
   assert.ok(Math.abs(share(80) - 0.8) < 0.05, `80 % ⇒ ${share(80)}`);
 });
 
-test("calendrier des familles (30/11, bot 2) : volume, funding, tendance coupés le week-end ; VWAP coupé 1 h après l'ouverture de Wall Street", async () => {
+test("calendrier des familles (bot 2) : volume et tendance coupés le week-end, funding autorisé depuis le 6/12 ; VWAP coupé 1 h après l'ouverture de Wall Street", async () => {
   const { trendSignal, isWeekendUtc, SESSION_RULES } = await import("../supabase/functions/pulse/engine/strategy.ts");
   const closes: number[] = []; let p = 100;
   for (let i = 0; i < 260; i++) { p *= 1 + (rnd() - 0.5) * 0.004; closes.push(p); }
@@ -178,10 +178,10 @@ test("calendrier des familles (30/11, bot 2) : volume, funding, tendance coupés
   assert.equal(setupSignal("volume", c0, false, P, undefined, "spot").reason.includes("week-end"), false, "bot 1 : non concerné");
   assert.match(trendSignal(c0, true, { breakout: 24, trailAtr: 3, minTrend: 0.3 }).reason, /tendance : pas d'entrée le week-end/);
   assert.equal(trendSignal(c0, false, { breakout: 24, trailAtr: 3, minTrend: 0.3 }).reason.includes("week-end"), false);
-  assert.deepEqual([...SESSION_RULES.weekendOff], ["volume", "funding", "tendance"]);
-  // 6/12 (accord n° 1) : le funding aussi, testé avec un vrai signal le samedi (avant : seule la liste était vérifiée)
+  assert.deepEqual([...SESSION_RULES.weekendOff], ["volume", "tendance"]);
+  // 6/12 (décision de Ramos) : le funding n'est plus coupé le week-end, testé avec un vrai signal le samedi
   const endSat = c0.at(-1)!.t + H, fundingSat = Array.from({ length: 24 }, (_, k) => ({ t: endSat - (23 - k) * H, r: 0.0001 }));
-  assert.match(setupSignal("funding", c0, true, { level: 0.00004, stopAtr: 2, hold: 16 }, { funding: fundingSat }).reason, /week-end/);
+  assert.equal(setupSignal("funding", c0, true, { level: 0.00004, stopAtr: 2, hold: 16 }, { funding: fundingSat }).reason.includes("week-end"), false);
   // VWAP : lundi 2 novembre 2026, Wall Street ouvre à 14 h 30 UTC (heure d'hiver) ; bougie close à 15 h 00 → coupé
   const mon = fromCloses(closes, H, Date.UTC(2026, 10, 2, 15) - 260 * H, 0.001);
   assert.match(setupSignal("vwap", mon, true, { dev: 1.5, stopAtr: 1.5, maxTrend: 3 }).reason, /1re heure après l'ouverture de Wall Street/);
