@@ -27,7 +27,7 @@ import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type Setu
 import { fundingHistory } from "./engine/funding.ts";
 import { backtestGrid, type GridParams } from "./engine/grid.ts";
 import { AI, FEATURES as AI_FEATURES, loadModel, paperScore, samples as aiSamples, train as aiTrain, type AiModel, type Sample } from "./engine/ai.ts";
-import { addToLab, labBias, labView, loadLab, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState } from "./engine/exitlab.ts";
+import { addToLab, labBias, labView, loadLab, manualView, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState, type ManualTrade } from "./engine/exitlab.ts";
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
 import { NEWS, newsBlock, newsText, nextEvents, parseCalendar, type EcoEvent } from "./engine/calendar.ts";
 import { researchFee, summarizeTca, type TcaFill, type TcaSummary } from "./engine/tca.ts";
@@ -1462,8 +1462,14 @@ async function runExitLab(): Promise<string> {
     .lt("created_at", new Date(now - 12 * 3_600_000).toISOString()).gt("created_at", new Date(now - 30 * 86_400_000).toISOString()).order("created_at", { ascending: false }).limit(200);
   const todo = ((data ?? []) as { id: number | string; bot: string; symbol?: string | null; asset?: string | null; detail?: { sorties?: SortieRec } | null }[])
     .filter((t) => t.detail?.sorties?.entree && !st0.done.includes(String(t.id))).slice(0, 3);
-  if (!todo.length) return "rien de nouveau";
-  let st = st0, replayed = 0;
+  // 6/12 (accord 9 + P2 étape 1) : fermetures à la main, en lecture seule (comptées et décrites, aucune orientation du chercheur)
+  const man = await db.from("trades").select("id, reason, created_at, detail").eq("reason", "fermeture_manuelle").order("created_at", { ascending: false }).limit(200);
+  const manuel = man.error ? null : manualView((man.data ?? []) as ManualTrade[]);
+  if (!todo.length) {
+    if (manuel) await db.from("app_kv").upsert({ key: "exit_lab", value: { ...st0, manuel }, updated_at: new Date(now).toISOString() }, { onConflict: "key" });
+    return `rien de nouveau${manuel ? `, ${manuel.n} fermeture(s) à la main` : ""}`;
+  }
+  let st: LabState & { manuel?: unknown } = st0, replayed = 0;
   for (const t of todo) {
     const r = t.detail!.sorties!, kind = t.bot === "perps" ? "perps" as const : "spot" as const, iv = r.iv === "15m" ? "15m" : "1h";
     const g = r.reglages ?? {}, num = (x: unknown) => (Number.isFinite(Number(x)) ? Number(x) : undefined);
@@ -1479,6 +1485,7 @@ async function runExitLab(): Promise<string> {
     st = addToLab(st, String(t.id), T, candles, iv, Math.max(0, start));
   }
   st.at = new Date(now).toISOString();
+  if (manuel) st = { ...st, manuel };
   await db.from("app_kv").upsert({ key: "exit_lab", value: st, updated_at: st.at }, { onConflict: "key" });
   return `${todo.length} trade(s) étudié(s), ${replayed} rejoué(s)`;
 }

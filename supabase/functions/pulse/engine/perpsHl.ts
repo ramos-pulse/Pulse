@@ -17,7 +17,7 @@ import {
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, EDGE_FAMILIES, FAMILY_NAMES, expectedMove, needsFunding, runnerStop, keepStop, RUNNER, type FundingParams } from "./setups.ts";
-import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
+import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, snapPush, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
 
 type Admin = Store;
 type PerpsRow = BotState;
@@ -378,6 +378,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       p.live = { price, pnlPct: perpsChange(p.side, entry, price) * 100, at: now };
       p.peak = trackPeak(p.side, p.peak, entry, price); // 29/11 : gain maximal atteint (apprentissage des sorties)
       p.trough = trackTrough(p.side, p.trough, entry, price); // 29/11 : pire prix atteint (le creux)
+      p.snaps = snapPush(p.snaps, now, price); // 6/12 (accord 9 + P2 étape 1) : instantanés, observation seulement
       const hitTarget = p.target != null && (p.side === "long" ? price >= p.target : price <= p.target);
       const manual = admin.closeRequests?.has(p.key) ? "fermeture_manuelle" : null; // 29/11 : bouton « Fermer ce trade »
       const exit = manual ?? (isRangePos

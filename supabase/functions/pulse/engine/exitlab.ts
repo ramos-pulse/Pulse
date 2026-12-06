@@ -110,3 +110,19 @@ export function labBias(st: LabState): Record<string, { tight?: number; half?: n
   }
   return out;
 }
+
+/**
+ * 6/12 (accord 9 + P2 étape 1) : fermetures à la main de Ramos, en LECTURE SEULE (aucune orientation, aucune décision).
+ * Sert à compter et décrire ces fermetures avant d'en tirer une règle (étape 2, à partir de 30).
+ */
+export interface ManualTrade { id: number | string; reason?: string | null; created_at: string; detail?: { sorties?: Record<string, unknown> } | null }
+export interface ManualView { n: number; mesurees: number; r_moy: number | null; rendu_moy: number | null;
+  derniers: { id: string; at: string; r: number | null; rendu: number | null; heure: number | null; elan: number | null }[] }
+export function manualView(trades: ManualTrade[], keep = 10): ManualView {
+  const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : null);
+  const man = trades.filter((t) => t.reason === "fermeture_manuelle").sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+  const rows = man.map((t) => { const s = t.detail?.sorties ?? {}; return { id: String(t.id), at: t.created_at, r: num(s.r_atteint), rendu: num(s.rendu), heure: num(s.heure), elan: num(s.elan) }; });
+  const rs = rows.filter((x) => x.r != null), gs = rows.filter((x) => x.rendu != null);
+  const avg = (l: number[]) => (l.length ? Math.round((l.reduce((a, b) => a + b, 0) / l.length) * 1000) / 1000 : null);
+  return { n: man.length, mesurees: rs.length, r_moy: avg(rs.map((x) => x.r!)), rendu_moy: avg(gs.map((x) => x.rendu!)), derniers: rows.slice(0, keep) };
+}

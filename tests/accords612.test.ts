@@ -18,3 +18,43 @@ test("P4 : prix de la moitié séparé du prix de sortie final", () => {
   assert.equal(exitPxAfterHalf(null, 10, 1.02, 5), null);
   assert.equal((exitRecord({ side: "long", entry: 1, initialRisk: 0.01 }, 0.99) as { sorties: Record<string, unknown> }).sorties.moitie_px, undefined);
 });
+
+import { snapPush, SNAPS } from "../supabase/functions/pulse/engine/strategy.ts";
+import { manualView } from "../supabase/functions/pulse/engine/exitlab.ts";
+
+test("accord 9 + P2 étape 1 : une fermeture à la main donne R, part rendue, heure et élan ; instantanés limités à 48", () => {
+  const M = 60_000, t0 = Date.UTC(2026, 11, 6, 10);
+  let snaps: [number, number][] | undefined;
+  snaps = snapPush(snaps, t0, 1.0);
+  snaps = snapPush(snaps, t0 + 5 * M, 1.01); // moins de 15 min : ignoré
+  assert.equal(snaps.length, 1);
+  for (let i = 1; i <= 100; i++) snaps = snapPush(snaps, t0 + i * 15 * M, 1 + i / 1000);
+  assert.equal(snaps.length, SNAPS.max);
+  assert.equal(SNAPS.max, 48);
+  const before = snaps; snaps = snapPush(snaps, t0 + 200 * 15 * M, 2);
+  assert.equal(snaps, before, "arrêt à 48, rien d'autre ne change");
+  // long entré à 1, risque 0,01, pic à 1,05 (5 R), fermé à la main à 1,03 (3 R) à 14 h 30 UTC
+  const now = Date.UTC(2026, 11, 6, 14, 30);
+  const s = [[now - 2 * 3_600_000, 1.04], [now - 75 * M, 1.045], [now - 30 * M, 1.035]] as [number, number][];
+  const r = exitRecord({ side: "long", entry: 1, initialRisk: 0.01, openedAt: t0, peak: 1.05, snaps: s }, 1.03, now) as { sorties: Record<string, unknown> };
+  assert.ok(Math.abs((r.sorties.r_atteint as number) - 3) < 1e-9);
+  assert.ok(Math.abs((r.sorties.rendu as number) - 0.4) < 1e-9);
+  assert.equal(r.sorties.heure, 14);
+  assert.ok(Math.abs((r.sorties.elan as number) - (3 - 4.5)) < 1e-9, "élan = R de sortie − R il y a au moins 1 h");
+  assert.equal((r.sorties.instantanes as unknown[]).length, 3);
+  // sans pic ni instantanés : pas d'erreur, valeurs vides
+  const r2 = exitRecord({ side: "short", entry: 1, initialRisk: 0.01 }, 1.01, now) as { sorties: Record<string, unknown> };
+  assert.equal(r2.sorties.r_atteint, -1);
+  assert.equal(r2.sorties.rendu, null);
+  assert.equal(r2.sorties.elan, null);
+  // exit_lab.manuel : lecture seule, seulement les fermetures à la main
+  const v = manualView([
+    { id: 1, reason: "fermeture_manuelle", created_at: "2026-12-06T14:30:00Z", detail: { sorties: r.sorties } },
+    { id: 2, reason: "stop_loss", created_at: "2026-12-06T15:00:00Z", detail: { sorties: r.sorties } },
+    { id: 3, reason: "fermeture_manuelle", created_at: "2026-12-06T16:00:00Z", detail: null },
+  ]);
+  assert.equal(v.n, 2);
+  assert.equal(v.mesurees, 1);
+  assert.ok(Math.abs((v.r_moy as number) - 3) < 1e-9);
+  assert.deepEqual(v.derniers.map((x) => x.id), ["3", "1"], "plus récente d'abord");
+});
