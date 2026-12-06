@@ -5,11 +5,18 @@ name: Déployer Pulse
 
 on:
   push:
-    branches: [main]
+    # 6/12 : le technicien installe sur une branche installation/… ; si tout passe, ce workflow la fusionne dans main
+    branches: [main, "installation/**"]
   workflow_dispatch:
+    inputs:
+      app_seule:
+        description: "Déployer seulement l'app (lancé après une installation)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  actions: write
   pages: write
   id-token: write
 
@@ -31,6 +38,19 @@ jobs:
           fetch-depth: 0
       - id: chg
         run: |
+          if [ "${{ inputs.app_seule }}" = "true" ]; then echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          case "$GITHUB_REF" in refs/heads/installation/*)
+            git fetch -q origin main
+            if ! git merge-base --is-ancestor origin/main HEAD; then
+              echo "::error::La branche d'installation n'est pas à jour avec main : refais-la à partir de main. Rien n'a été touché."; exit 1
+            fi
+            if git diff --name-only origin/main HEAD | grep -qE '^(supabase/|tests/|package\.json|\.github/workflows/deploy\.yml)'; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run=false" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0;;
+          esac
           BEFORE="${{ github.event.before }}"
           if [ "${{ github.event_name }}" != "push" ] || [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
@@ -156,6 +176,7 @@ jobs:
           if sante; then echo "Mise à jour installée et contrôlée."; exit 0; fi
           repause "la mise à jour a un problème, retour à la version d'avant."
           PREV="$BEFORE"
+          case "$GITHUB_REF" in refs/heads/installation/*) git fetch -q origin main && PREV=$(git rev-parse origin/main);; esac
           if [ -z "$PREV" ] || ! git cat-file -e "$PREV^{commit}" 2>/dev/null; then PREV=$(git rev-parse HEAD~1); fi
           git checkout "$PREV" -- supabase/functions
           if supabase functions deploy pulse --no-verify-jwt --yes; then
@@ -166,8 +187,32 @@ jobs:
           echo "::error::Mise à jour et retour arrière en échec : les bots restent en pause."
           exit 1
 
+  # 6/12 : branche installation/… → si les tests, l'installation et le contrôle sont bons (ou si seul web/ change),
+  # main avance jusqu'à cette branche (avance rapide seulement), puis l'app est déployée depuis main.
+  fusion:
+    name: Fusion dans main
+    needs: [changes, tests, supabase]
+    if: always() && startsWith(github.ref, 'refs/heads/installation/') && needs.changes.result == 'success' && (needs.tests.result == 'success' || needs.tests.result == 'skipped') && (needs.supabase.result == 'success' || needs.supabase.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Avancer main jusqu'à l'installation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git push origin HEAD:refs/heads/main
+          echo "main avance jusqu'à $(git rev-parse --short HEAD)."
+          gh workflow run deploy.yml --ref main -f app_seule=true
+          echo "Déploiement de l'app lancé depuis main."
+
   app-build:
     name: App mobile (préparation)
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
