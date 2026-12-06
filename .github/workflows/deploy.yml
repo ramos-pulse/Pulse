@@ -119,7 +119,10 @@ jobs:
           relance() {
             [ -z "$PAUSED" ] && return 0
             for i in 1 2 3; do
-              q "update public.bot_state set status='running', last_tick_at=now(), last_message='Je reprends la mission après la mise à jour.' where kind in ('$LIST') and status='paused' and last_message like 'Pause automatique%'" > /dev/null && { echo "Bots relancés : $PAUSED"; return 0; }
+              # 6/12 : plus de condition sur le message (un passage du bot pendant la pause le réécrit) ; on vérifie le nombre de bots relancés
+              N=$(q "with u as (update public.bot_state set status='running', last_tick_at=now(), last_message='Je reprends la mission après la mise à jour.' where kind in ('$LIST') and status='paused' returning kind) select count(*) from u")
+              W=$(q "select count(*) from public.bot_state where kind in ('$LIST') and status='running'")
+              if [ -n "$W" ] && [ "$W" -ge "$(echo "$PAUSED" | tr ',' '\n' | grep -c .)" ]; then echo "Bots relancés : $PAUSED ($N mis à jour)"; return 0; fi
               sleep 10
             done
             echo "::error::Impossible de relancer les bots : relance-les depuis l'appli."; return 1
@@ -138,7 +141,7 @@ jobs:
             echo "Appels de la fonction en 3 min : ${OK:-?} réussis, ${KO:-?} en échec"
             [ -n "$OK" ] && [ "$OK" -ge 2 ] && [ "$KO" = "0" ] || return 1
             if [ -n "$PAUSED" ]; then
-              BAD=$(q "select count(*) from public.bot_state where kind in ('$LIST') and (last_tick_at is null or last_tick_at < '$T0' or last_message like 'Erreur inattendue%')")
+              BAD=$(q "select count(*) from public.bot_state where kind in ('$LIST') and (status <> 'running' or last_tick_at is null or last_tick_at < '$T0' or last_message like 'Erreur inattendue%')")
               [ "$BAD" = "0" ] || { echo "Un bot relancé n'a pas tourné normalement."; return 1; }
             fi
             return 0
