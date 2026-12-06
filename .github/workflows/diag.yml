@@ -29,7 +29,8 @@ jobs:
       - name: Requêtes
         run: |
           exec > /tmp/diag.txt 2>&1   # tout le résultat va dans un fichier, chiffré à l'étape suivante
-          URL=$(cat supabase/.temp/pooler-url 2>/dev/null)
+          echo "=== LIEN SUPABASE ==="; supabase link --project-ref "$PROJECT_REF" --password "$PGPASSWORD" 2>&1 | tail -4 | sed "s/$PROJECT_REF/[ref]/g" || true
+          URL=$(cat supabase/.temp/pooler-url 2>/dev/null || true)
           [ -z "$URL" ] && URL="postgresql://postgres.$PROJECT_REF@aws-0-eu-central-1.pooler.supabase.com:5432/postgres"
           URL=$(echo "$URL" | sed 's/:\[YOUR-PASSWORD\]//')
           q() { psql "$URL" -X -A -F ' | ' -c "$1" 2>&1 | cut -c1-4000; echo; }
