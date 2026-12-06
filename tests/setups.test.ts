@@ -179,6 +179,9 @@ test("calendrier des familles (30/11, bot 2) : volume, funding, tendance coupés
   assert.match(trendSignal(c0, true, { breakout: 24, trailAtr: 3, minTrend: 0.3 }).reason, /tendance : pas d'entrée le week-end/);
   assert.equal(trendSignal(c0, false, { breakout: 24, trailAtr: 3, minTrend: 0.3 }).reason.includes("week-end"), false);
   assert.deepEqual([...SESSION_RULES.weekendOff], ["volume", "funding", "tendance"]);
+  // 6/12 (accord n° 1) : le funding aussi, testé avec un vrai signal le samedi (avant : seule la liste était vérifiée)
+  const endSat = c0.at(-1)!.t + H, fundingSat = Array.from({ length: 24 }, (_, k) => ({ t: endSat - (23 - k) * H, r: 0.0001 }));
+  assert.match(setupSignal("funding", c0, true, { level: 0.00004, stopAtr: 2, hold: 16 }, { funding: fundingSat }).reason, /week-end/);
   // VWAP : lundi 2 novembre 2026, Wall Street ouvre à 14 h 30 UTC (heure d'hiver) ; bougie close à 15 h 00 → coupé
   const mon = fromCloses(closes, H, Date.UTC(2026, 10, 2, 15) - 260 * H, 0.001);
   assert.match(setupSignal("vwap", mon, true, { dev: 1.5, stopAtr: 1.5, maxTrend: 3 }).reason, /1re heure après l'ouverture de Wall Street/);

@@ -110,6 +110,11 @@ export async function currentHlValue() {
 export const HL_RESEARCH_FEE = 0.0007;
 
 export async function realizedPnl(account: string, coin: string, since: number, opts: { tries?: number; waitMs?: number } = {}): Promise<number | null> {
+  return (await realizedClose(account, coin, since, opts))?.pnl ?? null;
+}
+
+/** 6/12 (accord n° 2) : résultat réel ET prix de sortie réel (moyenne des exécutions « Close » pondérée par la taille). */
+export async function realizedClose(account: string, coin: string, since: number, opts: { tries?: number; waitMs?: number } = {}): Promise<{ pnl: number; exitPx: number | null } | null> {
   const tries = opts.tries ?? 4, waitMs = opts.waitMs ?? 2_000;
   for (let i = 0; i < tries; i++) {
     if (i) await new Promise((r) => setTimeout(r, waitMs));
@@ -126,9 +131,17 @@ export async function realizedPnl(account: string, coin: string, since: number, 
     const openSz = after.filter((f) => /^Open/.test(f.dir)).reduce((s, f) => s + f.sz, 0);
     const closeSz = after.filter((f) => /^Close/.test(f.dir)).reduce((s, f) => s + f.sz, 0);
     if (closeSz < openSz * 0.99) continue;
-    return after.reduce((s, f) => s + f.closedPnl - f.fee, 0); // frais d'ouverture inclus (closedPnl = 0 à l'ouverture)
+    const pnl = after.reduce((s, f) => s + f.closedPnl - f.fee, 0); // frais d'ouverture inclus (closedPnl = 0 à l'ouverture)
+    const closes = after.filter((f) => /^Close/.test(f.dir) && f.px > 0 && f.sz > 0), csz = closes.reduce((s, f) => s + f.sz, 0);
+    return { pnl, exitPx: csz > 0 ? closes.reduce((s, f) => s + f.px * f.sz, 0) / csz : null };
   }
   return null; // illisible : résultat estimé à partir de la valeur de la position
+}
+
+/** 6/12 (accord n° 5) : distance du stop en ATR, arrondie à 0,01 (null si l'ATR manque). */
+export function stopAtr(entry: number, stop: number, atr: number): number | null {
+  if (!(atr > 0) || !Number.isFinite(entry) || !Number.isFinite(stop)) return null;
+  return Math.round((Math.abs(entry - stop) / atr) * 100) / 100;
 }
 
 /** Pose (ou déplace) le stop chez Hyperliquid : le nouveau d'abord, l'ancien annulé ensuite (jamais sans stop). */
@@ -223,12 +236,12 @@ export async function runHlTick(admin: Admin): Promise<string> {
     if (realOf(p.key)) { p.missing = 0; continue; }
     p.missing = (p.missing ?? 0) + 1;
     if (p.missing < 2) continue; // une réponse vide isolée ne doit pas faire oublier une position
-    const pnl = await realizedPnl(creds.account, p.key, p.openedAt ?? now - 86_400_000);
+    const rc = await realizedClose(creds.account, p.key, p.openedAt ?? now - 86_400_000), pnl = rc?.pnl ?? null;
     // 29/11 : fermée par l'objectif faiseur ou par le stop ? L'ordre restant (l'autre) est annulé tout de suite.
     const tpHit = p.tpOid ? (await hlOrderStatus(creds.account, p.tpOid)) === "filled" : false;
     const leftover = tpHit ? p.stopOid : p.tpOid;
     if (leftover) await hlCancel(creds.key, await hlAsset(p.key), leftover).catch(() => null);
-    message = recordClose(admin, mem, cfg, p.key, value, pnl, tpHit ? "objectif_faiseur" : p.stopOid ? "stop_hl" : "fermee_ailleurs");
+    message = recordClose(admin, mem, cfg, p.key, value, pnl, tpHit ? "objectif_faiseur" : p.stopOid ? "stop_hl" : "fermee_ailleurs", rc?.exitPx);
   }
   for (const o of acct.positions) {
     if (mine[o.coin]) continue;
@@ -328,8 +341,9 @@ export async function runHlTick(admin: Admin): Promise<string> {
           let f: Awaited<ReturnType<typeof hlMarketOrder>> | null = null;
           try { f = await hlMarketOrder(creds.key, asset, p.side === "short", halfSz, price, true); }
           catch (e) { // 1/12 : ordre refusé → halfDone reste faux, nouvel essai au passage suivant (3 essais au plus), les autres positions sont gérées normalement
-            p.halfTries = (p.halfTries ?? 0) + 1; if (p.halfTries >= 3) p.halfDone = true;
-            message = `${p.key} : vente de la moitié refusée (${(e as Error).message.slice(0, 80)})${p.halfTries >= 3 ? ", abandonnée après 3 essais" : ", nouvel essai au prochain passage"}.`;
+            p.halfTries = (p.halfTries ?? 0) + 1;
+            if (p.halfTries >= 3) { p.halfDone = true; p.stop = beStop(p.side, p.stop ?? entry, entry, marketOf(p.key)?.feePct ?? HL_RESEARCH_FEE); } // 6/12 (accord n° 4) : abandon → stop à l'entrée + frais, comme sous 10 $
+            message = `${p.key} : vente de la moitié refusée (${(e as Error).message.slice(0, 80)})${p.halfTries >= 3 ? ", abandonnée après 3 essais, stop remonté au prix d'entrée" : ", nouvel essai au prochain passage"}.`;
           }
           if (f) {
           p.halfDone = true; // 1/12 : seulement APRÈS l'ordre réussi (avant, un ordre refusé faisait perdre la vente pour toujours)
@@ -359,11 +373,18 @@ export async function runHlTick(admin: Admin): Promise<string> {
         ? ((p.side === "long" ? price <= (p.stop ?? 0) : price >= (p.stop ?? Infinity)) ? (p.runner ? "trailing_stop" : "stop_loss") : hitTarget ? "objectif" : rangeOut)
         : exitCheck({ side: p.side, entry, price, stop: p.stop ?? entry, initialRisk: p.initialRisk ?? entry * 0.03, openedAt: p.openedAt ?? now, interval: iv }, now));
       if (exit) {
-        if (p.tpOid) await hlCancel(creds.key, asset, p.tpOid).catch(() => null); // 29/11 : l'objectif faiseur d'abord (sinon il resterait seul)
-        await hlMarketOrder(creds.key, asset, p.side === "short", o.size, price, true);
+        const tpGone = p.tpOid ? await hlCancel(creds.key, asset, p.tpOid).then(() => true, () => false) : false; // 29/11 : l'objectif faiseur d'abord (sinon il resterait seul)
+        try { await hlMarketOrder(creds.key, asset, p.side === "short", o.size, price, true); }
+        catch (e) { // 6/12 (accord n° 3) : fermeture refusée → position suivie, stop chez Hyperliquid laissé en place, demande manuelle gardée, les autres positions sont gérées
+          if (tpGone) p.tpOid = undefined; // objectif annulé : reposé au passage suivant
+          const why = (e as Error).message.slice(0, 80);
+          admin.alert?.(`⚠ Bot perps : fermeture de ${p.key} refusée par Hyperliquid (${why}). Position suivie, stop en place, nouvel essai au prochain passage.`);
+          message = `⚠ ${p.key} : fermeture refusée (${why}), position suivie avec son stop, nouvel essai au prochain passage.`;
+          continue;
+        }
         if (p.stopOid) await hlCancel(creds.key, asset, p.stopOid).catch(() => null);
-        const pnl = await realizedPnl(creds.account, p.key, p.openedAt ?? now - 86_400_000);
-        message = recordClose(admin, mem, cfg, p.key, value, pnl, exit);
+        const rc = await realizedClose(creds.account, p.key, p.openedAt ?? now - 86_400_000);
+        message = recordClose(admin, mem, cfg, p.key, value, rc?.pnl ?? null, exit, rc?.exitPx);
         if (manual) admin.closeDone?.(p.key);
         await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value, last_message: message });
         return "close";
@@ -479,7 +500,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       }
       mine[plan.asset] = pos;
       admin.addTrade("perps", { action: "open", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: fill.avgPx, reason: sig.reason, source,
-        detail: { pourquoi: pos.why, stop: fillStop, strategie: source, levier: lev, plateforme: "Hyperliquid", entree_faiseur_pct: Math.round((fill.makerSize / fill.size) * 100),
+        detail: { pourquoi: pos.why, stop: fillStop, ...((): { stop_atr?: number } => { const k = stopAtr(fill.avgPx, fillStop, sig.atr); return k != null ? { stop_atr: k } : {}; })() /* 6/12 (accord n° 5) */, strategie: source, levier: lev, plateforme: "Hyperliquid", entree_faiseur_pct: Math.round((fill.makerSize / fill.size) * 100),
           arrivee: price, signal_px: sig.price, /* 30/11 analyste des coûts : prix du marché à la décision, et clôture de la bougie du signal */ ...(iaP != null ? { ia_p: iaP } : {}) } });
       mem.signal = `${plan.asset} : ${sig.reason}`;
       await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value,
@@ -497,18 +518,19 @@ export async function runHlTick(admin: Admin): Promise<string> {
 }
 
 /** Fermeture : résultat réel (gains réalisés − frais) ; sinon dernière valeur connue. Une part du gain va au coffre. */
-function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, value: number, pnlUsd: number | null, reason: string) {
+function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, value: number, pnlUsd: number | null, reason: string, exitPx?: number | null) {
   const p = mem.positions?.[coin];
+  const px = exitPx ?? p?.live?.price; // 6/12 (accord n° 2) : prix réel d'exécution ; à défaut, dernier prix vu par le bot
   // 29/11 : le résultat Hyperliquid compte TOUTES les exécutions depuis l'ouverture, vente de la moitié comprise : on la retire
   // (déjà inscrite à part) ; l'estimation, elle, ne porte que sur ce qui reste ouvert.
   const pnl = pnlUsd != null ? pnlUsd - (p?.halfPnl ?? 0) : ((p?.lastValueUsd ?? 0) - (p?.collateralUsd ?? 0));
   const whole = pnl + (p?.halfPnl ?? 0); // la mémoire du bot juge la position entière
   const pnlPct = value > 0 ? (pnl / value) * 100 : 0;
   mem.vault = addToVault(mem.vault, pnl, cfg.vaultPct);
-  admin.addTrade("perps", { action: "close", asset: coin, side: p?.side, collateral_usd: (p?.collateralUsd ?? 0) + pnl, price: p?.live?.price, pnl_usd: pnl, reason, source: p?.source,
+  admin.addTrade("perps", { action: "close", asset: coin, side: p?.side, collateral_usd: (p?.collateralUsd ?? 0) + pnl, price: px, pnl_usd: pnl, reason, source: p?.source,
     detail: { pourquoi: label(reason), entree: p?.entry, stop: p?.stop, strategie: p?.source, duree_h: p?.openedAt ? Math.round((Date.now() - p.openedAt) / 360_000) / 10 : null, entree_pourquoi: p?.why, coffre: mem.vault, plateforme: "Hyperliquid", note: "résultat hors financement horaire (funding), qui s'ajoute ou se retire du compte à part",
       ...(pnlUsd == null ? { estimation: "résultat estimé (exécutions Hyperliquid illisibles)" } : {}),
-      ...(p?.regimeFit ? { regime: p.regime, regime_accord: p.regimeFit } : {}), ...exitRecord(p, p?.live?.price), ...(p?.iaP != null ? { ia_p: p.iaP } : {}) } });
+      ...(p?.regimeFit ? { regime: p.regime, regime_accord: p.regimeFit } : {}), ...exitRecord(p, px), ...(p?.iaP != null ? { ia_p: p.iaP } : {}) } });
   learn(mem.brain ?? newBrain(value), coin, value > 0 ? (whole / value) * 100 : pnlPct, value, Date.now(), stopProtects(p) && /stop/.test(String(reason ?? "")));
   if (lossPause(whole, stopProtects(p) && /stop/.test(String(reason ?? "")))) mem.cooldownUntil = Date.now() + cooldownMs(p?.posInterval); // sortie à l'équilibre par le stop : pas de pause
   if (mem.positions) delete mem.positions[coin];

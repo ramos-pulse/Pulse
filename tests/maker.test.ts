@@ -141,3 +141,18 @@ test("entrée faiseur (1/12) : partie faiseur déjà ≥ 10 $ et reste < 10 $ �
   assert.equal(f.size, 0.12);
   assert.ok(!S.sent.some((x) => x.startsWith("marché")));
 });
+
+test("prix de sortie réel (6/12, accord n° 2) : deux « Close » à 1,00 et 1,02, même taille → sortie 1,01", async () => {
+  const { realizedClose, realizedPnl } = await import("../supabase/functions/pulse/engine/perpsHl.ts");
+  const t0 = Date.parse("2026-12-02T10:00:00Z");
+  S.fills = [
+    { coin: "ENA", dir: "Open Long", px: "0.99", sz: "20", closedPnl: "0", fee: "0.01", time: t0, oid: 1, side: "B" },
+    { coin: "ENA", dir: "Close Long", px: "1.00", sz: "10", closedPnl: "0.1", fee: "0.005", time: t0 + 60_000, oid: 2, side: "A" },
+    { coin: "ENA", dir: "Close Long", px: "1.02", sz: "10", closedPnl: "0.3", fee: "0.005", time: t0 + 61_000, oid: 3, side: "A" },
+  ];
+  S.fillsLag = false;
+  const r = await realizedClose(ACC, "ENA", t0);
+  assert.ok(r && Math.abs(r.exitPx! - 1.01) < 1e-9, `sortie ${r?.exitPx}`);
+  assert.ok(Math.abs(r!.pnl - 0.38) < 1e-9, `résultat ${r?.pnl}`);
+  assert.equal(await realizedPnl(ACC, "ENA", t0), r!.pnl, "realizedPnl = enveloppe de realizedClose");
+});

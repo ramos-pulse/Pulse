@@ -4,9 +4,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { addressOf, l1Digest, recoverAddress } from "../supabase/functions/pulse/engine/evm.ts";
 import { floatToWire, roundPrice, roundSize } from "../supabase/functions/pulse/engine/hyperliquid.ts";
-import { hlSafeLeverage, hlSizing, openRisk, resumeStopDist, runHlTick } from "../supabase/functions/pulse/engine/perpsHl.ts";
+import { hlSafeLeverage, hlSizing, openRisk, resumeStopDist, runHlTick, stopAtr, HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
 const MERCREDI = Date.UTC(2026, 11, 2, 12); // mercredi 2/12/2026, 12 h UTC
-import { conviction, setPerpsMarkets, type Candle } from "../supabase/functions/pulse/engine/strategy.ts";
+import { beStop, conviction, setPerpsMarkets, type Candle } from "../supabase/functions/pulse/engine/strategy.ts";
 
 test("Hyperliquid : arrondis des prix et des tailles", () => {
   assert.equal(floatToWire(100), "100");
@@ -96,7 +96,7 @@ interface FakePos { szi: number; entryPx: number; lev: number }
 const hl = {
   cash: 50, mids: { BTC: 60000, ETH: 3000, SOL: 70 } as Record<string, number>, pos: {} as Record<string, FakePos>, orders: [] as { oid: number; coin: string; trig: number; isBuy: boolean; sz: number }[],
   fills: [] as { coin: string; px: string; sz: string; side: string; time: number; closedPnl: string; fee: string; oid: number; dir: string }[],
-  ledger: [] as { time: number; delta: { type: string; usdc: string } }[], oid: 100, signers: new Set<string>(), solTrend: 0, dir: 1, rejectStops: false, down: false,
+  ledger: [] as { time: number; delta: { type: string; usdc: string } }[], oid: 100, signers: new Set<string>(), solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "" as string,
 };
 /** Bougies 1 h de SOL : tendance haussière régulière, la dernière casse franchement le plus haut. */
 function solCandles(start: number, end: number): Candle[] {
@@ -157,6 +157,7 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
     const o = a.orders[0], coin = META[o.a]!.name, sz = Number(o.s);
     if (o.t.trigger && hl.rejectStops) return ok({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Invalid trigger price" }] } } });
     if (o.t.trigger) { const oid = ++hl.oid; hl.orders.push({ oid, coin, trig: Number(o.t.trigger.triggerPx), isBuy: o.b, sz }); return ok({ status: "ok", response: { type: "order", data: { statuses: [{ resting: { oid } }] } } }); }
+    if (hl.rejectMarket === coin) return ok({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Insufficient margin to place order" }] } } }); // 6/12 : ordre refusé
     const px = hl.mids[coin]!;
     if (o.b ? Number(o.p) < px : Number(o.p) > px) return ok({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Order could not immediately match" }] } } });
     fill(coin, o.b, sz, px);
@@ -196,6 +197,7 @@ test("simulation : ouverture, stop chez Hyperliquid, stop suiveur, stop déclenc
   assert.deepEqual([...hl.signers], [addressOf(AGENT_KEY)], "toutes les actions signées par l'agent");
   assert.equal(trades.filter((x) => x.action === "open").length, 1);
   assert.match(String((trades[0]!.detail as { pourquoi: string }).pourquoi), /confiance ×1\.\d+/);
+  assert.equal(typeof (trades[0]!.detail as { stop_atr?: number }).stop_atr, "number", "6/12 : stop_atr dans le détail d'entrée");
 
   // le marché monte fortement : à la bougie suivante, le stop suiveur monte et le stop chez Hyperliquid est déplacé
   const mem = b.price_history as { positions: Record<string, { stopCandle?: number; stop?: number }> };
@@ -215,6 +217,7 @@ test("simulation : ouverture, stop chez Hyperliquid, stop suiveur, stop déclenc
   const close = trades.find((x) => x.action === "close")!;
   assert.ok(close, "fermeture enregistrée");
   assert.equal(close.reason, "stop_hl");
+  assert.equal(close.price, o.trig, "6/12 : prix de sortie = exécution réelle du stop, pas le dernier prix vu par le bot");
   assert.ok(Math.abs(Number(close.pnl_usd) - hl.fills.reduce((x, f) => x + Number(f.closedPnl) - Number(f.fee), 0)) < 1e-6, "résultat = gains réalisés − frais");
 
   // dépôt de 20 $ : point de départ ajusté, ce n'est pas un gain
@@ -226,7 +229,7 @@ test("simulation : ouverture, stop chez Hyperliquid, stop suiveur, stop déclenc
 });
 
 function reset() {
-  Object.assign(hl, { cash: 50, pos: {}, orders: [], fills: [], ledger: [], solTrend: 0, dir: 1, rejectStops: false, down: false });
+  Object.assign(hl, { cash: 50, pos: {}, orders: [], fills: [], ledger: [], solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "" });
   hl.signers.clear();
 }
 const PLAN = { asset: "SOL", params: { breakout: 8, minTrend: 0.3, trailAtr: 2.5 }, interval: "1h", source: "chercheur #1 · Perps SOL", score: 2, confidence: "nouvelle" };
@@ -328,4 +331,62 @@ test("règle du week-end : un samedi, pas d'entrée en tendance (6/12)", async (
   assert.notEqual(r, "open", "aucune entrée le week-end");
   assert.equal(Object.keys(hl.pos).length, 0, "aucune position ouverte");
   assert.match(JSON.stringify(b), /week-end/, String(b.last_message));
+});
+
+test("stop_atr (6/12, accord n° 5) : |entrée − stop| / ATR, arrondi à 0,01 ; ATR absent → rien", () => {
+  assert.equal(stopAtr(100, 98, 1), 2);
+  assert.equal(stopAtr(100, 101.234, 0.5), 2.47);
+  assert.equal(stopAtr(100, 98, 0), null);
+  assert.equal(stopAtr(100, 98, Number.NaN), null);
+});
+
+/** Ouvre un long SOL (mercredi figé) et renvoie le magasin et la mémoire du bot. */
+async function openSol(t: { mock: { timers: { enable: (o: { apis: string[]; now: number }) => void } } }, cfg: Record<string, unknown> = {}) {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
+  process.env.HL_ACCOUNT_ADDRESS = ACCOUNT; process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
+  setPerpsMarkets([{ asset: "BTC", candles: "hl:BTC" }, { asset: "ETH", candles: "hl:ETH" }, { asset: "SOL", candles: "hl:SOL" }]);
+  reset(); hl.mids.SOL = lastSol();
+  const st = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans: [PLAN], maxPositions: 3, ...cfg });
+  let r = await runHlTick(st.s as never);
+  if (r !== "open") r = await runHlTick(st.s as never);
+  assert.equal(r, "open", String(st.b.last_message));
+  return st;
+}
+type Mem = { positions: Record<string, Record<string, unknown> & { stop?: number; entry: number; stopCandle?: number }> };
+
+test("fermeture refusée (6/12, accord n° 3) : la position reste suivie, le passage continue pour les autres", async (t) => {
+  const { b, s, trades, alerts } = await openSol(t);
+  hl.pos.ETH = { szi: 0.01, entryPx: 3000, lev: 5 }; hl.mids.ETH = 3000; // position reprise : ETH
+  await runHlTick(s as never);
+  const mem = b.price_history as Mem;
+  assert.ok(mem.positions.ETH, "ETH reprise");
+  mem.positions = { ETH: mem.positions.ETH!, SOL: mem.positions.SOL! }; // ETH passe en premier
+  const done: string[] = [];
+  Object.assign(s, { closeRequests: new Set(["ETH"]), closeDone: (k: string) => done.push(k) });
+  hl.rejectMarket = "ETH";
+  const solStop = hl.orders.find((o) => o.coin === "SOL")!.trig;
+  mem.positions.SOL!.stopCandle = 0; hl.solTrend = 0.08; hl.mids.SOL = lastSol();
+  const r = await runHlTick(s as never);
+  assert.notEqual(r, "error", String(b.last_message));
+  const m2 = b.price_history as Mem;
+  assert.ok(hl.pos.ETH && m2.positions.ETH, "ETH toujours ouverte et suivie");
+  assert.equal(trades.filter((x) => x.action === "close").length, 0, "aucune fermeture inscrite");
+  assert.equal(done.length, 0, "la demande manuelle est gardée");
+  assert.ok(hl.orders.some((o) => o.coin === "ETH"), "le stop d'ETH reste en place");
+  assert.match(alerts.join(" "), /ETH/);
+  assert.ok(hl.orders.find((o) => o.coin === "SOL")!.trig > solStop, "le stop de SOL a quand même bougé");
+});
+
+test("moitié abandonnée après 3 refus (6/12, accord n° 4) : stop remonté au prix d'entrée + frais", async (t) => {
+  const { b, s } = await openSol(t, { partialTp: true, half: true });
+  const mem = b.price_history as Mem, p = mem.positions.SOL!;
+  p.posParams = { ...(p.posParams as object), half: 1, hr: 0.1, hf: 1 };
+  const stopBefore = p.stop!;
+  assert.ok(stopBefore < p.entry, "stop de départ sous l'entrée");
+  hl.rejectMarket = "SOL"; hl.mids.SOL = p.entry * 1.01;
+  for (let i = 0; i < 3; i++) await runHlTick(s as never);
+  const q = (b.price_history as Mem).positions.SOL!;
+  assert.equal(q.halfTries, 3); assert.equal(q.halfDone, true);
+  assert.equal(q.stop, beStop("long", stopBefore, q.entry, HL_RESEARCH_FEE), "stop = entrée + frais");
+  assert.ok(q.stop! > q.entry, "le stop protège l'entrée");
 });
