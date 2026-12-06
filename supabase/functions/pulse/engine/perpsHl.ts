@@ -114,7 +114,7 @@ export async function realizedPnl(account: string, coin: string, since: number, 
 }
 
 /** 6/12 (accord n° 2) : résultat réel ET prix de sortie réel (moyenne des exécutions « Close » pondérée par la taille). */
-export async function realizedClose(account: string, coin: string, since: number, opts: { tries?: number; waitMs?: number } = {}): Promise<{ pnl: number; exitPx: number | null } | null> {
+export async function realizedClose(account: string, coin: string, since: number, opts: { tries?: number; waitMs?: number } = {}): Promise<{ pnl: number; exitPx: number | null; closedSz?: number } | null> {
   const tries = opts.tries ?? 4, waitMs = opts.waitMs ?? 2_000;
   for (let i = 0; i < tries; i++) {
     if (i) await new Promise((r) => setTimeout(r, waitMs));
@@ -133,9 +133,19 @@ export async function realizedClose(account: string, coin: string, since: number
     if (closeSz < openSz * 0.99) continue;
     const pnl = after.reduce((s, f) => s + f.closedPnl - f.fee, 0); // frais d'ouverture inclus (closedPnl = 0 à l'ouverture)
     const closes = after.filter((f) => /^Close/.test(f.dir) && f.px > 0 && f.sz > 0), csz = closes.reduce((s, f) => s + f.sz, 0);
-    return { pnl, exitPx: csz > 0 ? closes.reduce((s, f) => s + f.px * f.sz, 0) / csz : null };
+    return { pnl, exitPx: csz > 0 ? closes.reduce((s, f) => s + f.px * f.sz, 0) / csz : null, closedSz: csz }; // 6/12 (P4) : taille fermée, vente de la moitié comprise
   }
   return null; // illisible : résultat estimé à partir de la valeur de la position
+}
+
+/** 6/12 (P4) : prix de sortie du RESTE de la position, la vente de la moitié retirée de la moyenne Hyperliquid. Données seulement. */
+export function exitPxAfterHalf(avgPx: number | null | undefined, closedSz: number | null | undefined, halfPx: number | null | undefined, halfSz: number | null | undefined): number | null {
+  if (avgPx == null) return null;
+  if (!(halfPx! > 0) || !(halfSz! > 0) || !(closedSz! > 0)) return avgPx;
+  const rest = closedSz! - halfSz!;
+  if (rest <= closedSz! * 1e-6) return avgPx; // tailles incohérentes : on garde la moyenne
+  const px = (avgPx * closedSz! - halfPx! * halfSz!) / rest;
+  return px > 0 && Number.isFinite(px) ? px : avgPx;
 }
 
 /** 6/12 (accord n° 5) : distance du stop en ATR, arrondie à 0,01 (null si l'ATR manque). */
@@ -241,7 +251,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
     const tpHit = p.tpOid ? (await hlOrderStatus(creds.account, p.tpOid)) === "filled" : false;
     const leftover = tpHit ? p.stopOid : p.tpOid;
     if (leftover) await hlCancel(creds.key, await hlAsset(p.key), leftover).catch(() => null);
-    message = recordClose(admin, mem, cfg, p.key, value, pnl, tpHit ? "objectif_faiseur" : p.stopOid ? "stop_hl" : "fermee_ailleurs", rc?.exitPx);
+    message = recordClose(admin, mem, cfg, p.key, value, pnl, tpHit ? "objectif_faiseur" : p.stopOid ? "stop_hl" : "fermee_ailleurs", exitPxAfterHalf(rc?.exitPx, rc?.closedSz, p.halfPx, p.halfSz));
   }
   for (const o of acct.positions) {
     if (mine[o.coin]) continue;
@@ -350,6 +360,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
           const gross = (p.side === "long" ? f.avgPx - entry : entry - f.avgPx) * f.size, fee = f.size * f.avgPx * HL_RULES.takerFee;
           const pnl = Math.round((gross - fee) * 1e6) / 1e6;
           p.halfPnl = (p.halfPnl ?? 0) + pnl;
+          p.halfPx = f.avgPx; p.halfSz = f.size; // 6/12 (P4) : prix et taille de la moitié, pour séparer le prix de sortie final
           p.stop = beStop(p.side, p.stop ?? entry, entry, marketOf(p.key)?.feePct ?? HL_RESEARCH_FEE); // 29/11 : entrée + frais
           mem.vault = addToVault(mem.vault, pnl, cfg.vaultPct);
           admin.addTrade("perps", { action: "partial", asset: p.key, side: p.side, collateral_usd: 0, price: f.avgPx, pnl_usd: pnl, reason: "prise de bénéfices partielle", source: p.source,
@@ -384,7 +395,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
         }
         if (p.stopOid) await hlCancel(creds.key, asset, p.stopOid).catch(() => null);
         const rc = await realizedClose(creds.account, p.key, p.openedAt ?? now - 86_400_000);
-        message = recordClose(admin, mem, cfg, p.key, value, rc?.pnl ?? null, exit, rc?.exitPx);
+        message = recordClose(admin, mem, cfg, p.key, value, rc?.pnl ?? null, exit, exitPxAfterHalf(rc?.exitPx, rc?.closedSz, p.halfPx, p.halfSz));
         if (manual) admin.closeDone?.(p.key);
         await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value, last_message: message });
         return "close";

@@ -585,6 +585,8 @@ export interface Position {
   prolongs?: number;        // 1/12 : nombre de prolongations (fin de durée, signal toujours valable)
   worstStopR?: number;      // 1/12 : stop le plus éloigné atteint, en R de risque de départ (mesure du bug de la prolongation)
   halfPnl?: number;
+  halfPx?: number;           // 6/12 (P4) : prix d'exécution de la vente de la moitié
+  halfSz?: number;           // 6/12 (P4) : taille vendue à la moitié
   iaP?: number;              // 29/11 : avis de l'IA prédictive à l'entrée (probabilité, sur papier)
   peak?: number;             // 29/11 : meilleur prix atteint depuis l'entrée (apprentissage des sorties)
   trough?: number;           // 29/11 : pire prix atteint depuis l'entrée (relevé à chaque passage)
@@ -971,11 +973,11 @@ export const trackPeak = (side: Side, peak: number | undefined, entry: number, p
 /** 29/11 : pire prix atteint depuis l'entrée (le « creux » de la position, affiché dans l'appli à côté du meilleur). */
 export const trackTrough = (side: Side, trough: number | undefined, entry: number, price: number) => side === "long" ? Math.min(trough ?? entry, price) : Math.max(trough ?? entry, price);
 /** 29/11 : ce que l'apprentissage des sorties garde d'une position fermée (dans le détail du trade). */
-export function exitRecord(p: { side?: Side; entry?: number; initialRisk?: number; openedAt?: number; peak?: number; strategy?: string; posInterval?: Interval; posParams?: unknown; prolongs?: number; worstStopR?: number } | undefined, exitPx: number | undefined) {
+export function exitRecord(p: { side?: Side; entry?: number; initialRisk?: number; openedAt?: number; peak?: number; strategy?: string; posInterval?: Interval; posParams?: unknown; prolongs?: number; worstStopR?: number; halfPx?: number } | undefined, exitPx: number | undefined) {
   if (!p?.entry || !p.side) return {};
   const pp = (p.posParams ?? {}) as Record<string, unknown>, keep: Record<string, unknown> = {};
   for (const k of ["trailAtr", "half", "hr", "hf", "tight", "tr", "tm"]) if (pp[k] != null) keep[k] = pp[k];
-  return { ...(p.prolongs ? { prolongations: p.prolongs, stop_pire_R: p.worstStopR ?? null } : {}), sorties: { sens: p.side, entree: p.entry, risque: p.initialRisk ?? null, ouvert: p.openedAt ?? null, pic: p.peak ?? null, sortie: exitPx ?? null, famille: p.strategy ?? "tendance", iv: p.posInterval ?? "1h", reglages: keep } };
+  return { ...(p.prolongs ? { prolongations: p.prolongs, stop_pire_R: p.worstStopR ?? null } : {}), sorties: { sens: p.side, entree: p.entry, risque: p.initialRisk ?? null, ouvert: p.openedAt ?? null, pic: p.peak ?? null, sortie: exitPx ?? null, famille: p.strategy ?? "tendance", iv: p.posInterval ?? "1h", reglages: keep, ...(p.halfPx ? { moitie_px: p.halfPx } : {}) } }; // 6/12 (P4) : prix de la moitié à part
 }
 
 /**
