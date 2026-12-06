@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { addressOf, l1Digest, recoverAddress } from "../supabase/functions/pulse/engine/evm.ts";
 import { floatToWire, roundPrice, roundSize } from "../supabase/functions/pulse/engine/hyperliquid.ts";
 import { hlSafeLeverage, hlSizing, openRisk, resumeStopDist, runHlTick } from "../supabase/functions/pulse/engine/perpsHl.ts";
+const MERCREDI = Date.UTC(2026, 11, 2, 12); // mercredi 2/12/2026, 12 h UTC
 import { conviction, setPerpsMarkets, type Candle } from "../supabase/functions/pulse/engine/strategy.ts";
 
 test("Hyperliquid : arrondis des prix et des tailles", () => {
@@ -171,7 +172,9 @@ function store(config: unknown) {
   return { b, trades, alerts, s: { bot: () => b as never, update: (_k: string, p: Record<string, unknown>) => Object.assign(b, p), addTrade: (_k: string, r: Record<string, unknown>) => trades.push(r), alert: (t: string) => alerts.push(t) } };
 }
 
-test("simulation : ouverture, stop chez Hyperliquid, stop suiveur, stop déclenché, dépôt", async () => {
+test("simulation : ouverture, stop chez Hyperliquid, stop suiveur, stop déclenché, dépôt", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI }); // 6/12 : heure figée un mercredi, sinon la règle « pas de tendance le week-end » bloque l'entrée le samedi et le dimanche
+
   process.env.HL_ACCOUNT_ADDRESS = ACCOUNT;
   process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
   setPerpsMarkets([{ asset: "BTC", candles: "hl:BTC" }, { asset: "ETH", candles: "hl:ETH" }, { asset: "SOL", candles: "hl:SOL" }]);
@@ -229,7 +232,9 @@ function reset() {
 const PLAN = { asset: "SOL", params: { breakout: 8, minTrend: 0.3, trailAtr: 2.5 }, interval: "1h", source: "chercheur #1 · Perps SOL", score: 2, confidence: "nouvelle" };
 const lastSol = () => solCandles(Date.now() - 2 * 3_600_000, Math.floor(Date.now() / 3_600_000) * 3_600_000).at(-1)!.c;
 
-test("short sur marché baissier : vente à découvert, stop AU-DESSUS du prix", async () => {
+test("short sur marché baissier : vente à découvert, stop AU-DESSUS du prix", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI }); // 6/12 : heure figée un mercredi, sinon la règle « pas de tendance le week-end » bloque l'entrée le samedi et le dimanche
+
   reset(); hl.dir = -1; hl.mids.SOL = lastSol();
   const { b, s } = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans: [PLAN], maxPositions: 3 });
   const r = await runHlTick(s as never);
@@ -239,7 +244,9 @@ test("short sur marché baissier : vente à découvert, stop AU-DESSUS du prix",
   assert.equal(hl.orders[0]!.isBuy, true, "le stop d'un short rachète");
 });
 
-test("stop refusé par Hyperliquid : la position est refermée aussitôt et une alerte part", async () => {
+test("stop refusé par Hyperliquid : la position est refermée aussitôt et une alerte part", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI }); // 6/12 : heure figée un mercredi, sinon la règle « pas de tendance le week-end » bloque l'entrée le samedi et le dimanche
+
   reset(); hl.rejectStops = true; hl.mids.SOL = lastSol();
   const { s, alerts, b } = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans: [PLAN], maxPositions: 3 });
   const r = await runHlTick(s as never);
@@ -308,4 +315,17 @@ test("30/11 : taille arrondie au pas du marché sans repasser sous 10 $ (XMR, pa
   assert.equal(hlSizing(12, 12, 407, 380, 0.001, 10, 0.03, 2), null); // monter au pas dépasserait le risque permis → pas de trade
   // relecture du 30/11 : une vente au marché part jusqu'à 1 % sous le prix moyen → au moins 10 × 1,015 $ au prix moyen
   for (const px of [333.4, 501.7, 249.95, 1012.3]) { const r = hlSizing(77, 77, px, px * 0.99, 0.001, 10, 0.03, 2); if (r) assert.ok(r.coins * px * 0.99 >= 10, `${px} : ${r.coins * px * 0.99}`); }
+});
+
+test("règle du week-end : un samedi, pas d'entrée en tendance (6/12)", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 5, 12) }); // samedi 5/12/2026, 12 h UTC
+  process.env.HL_ACCOUNT_ADDRESS = ACCOUNT; process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
+  setPerpsMarkets([{ asset: "BTC", candles: "hl:BTC" }, { asset: "ETH", candles: "hl:ETH" }, { asset: "SOL", candles: "hl:SOL" }]);
+  reset(); hl.dir = -1; hl.mids.SOL = lastSol();
+  const { b, s } = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans: [PLAN], maxPositions: 3 });
+  await runHlTick(s as never); // 1er passage : bascule sur Hyperliquid
+  const r = await runHlTick(s as never);
+  assert.notEqual(r, "open", "aucune entrée le week-end");
+  assert.equal(Object.keys(hl.pos).length, 0, "aucune position ouverte");
+  assert.match(JSON.stringify(b), /week-end/, String(b.last_message));
 });

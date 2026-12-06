@@ -18,8 +18,50 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Le moteur des bots n'est redéployé que si son code (ou la base, ou ce fichier) a changé :
+  # une modif de l'app seule ne touche jamais aux bots en train de tourner.
+  changes:
+    name: Le moteur a-t-il changé ?
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.chg.outputs.run }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: chg
+        run: |
+          BEFORE="${{ github.event.before }}"
+          if [ "${{ github.event_name }}" != "push" ] || [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if git diff --name-only "$BEFORE" "${{ github.sha }}" | grep -qE '^(supabase/|tests/|package\.json|\.github/)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Seule l'app a changé : le moteur des bots n'est pas redéployé."
+          fi
+
+  # 6/12 : aucun moteur ne s'installe si un seul test échoue.
+  tests:
+    name: Tests du moteur
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Dépendance des tests
+        run: npm install --no-save --no-package-lock @solana/kit@^2.1.0
+      - name: Tests
+        run: npm test
+
   supabase:
     name: Bots (Supabase)
+    needs: [changes, tests]
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
@@ -29,41 +71,97 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      # Le moteur des bots n'est redéployé que si son code (ou la base, ou ce fichier) a changé :
-      # une modif de l'app seule ne touche jamais aux bots en train de tourner.
-      - name: Le moteur des bots a-t-il changé ?
-        id: chg
-        run: |
-          BEFORE="${{ github.event.before }}"
-          if [ "${{ github.event_name }}" != "push" ] || [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if git diff --name-only "$BEFORE" "${{ github.sha }}" | grep -qE '^(supabase/|\.github/)'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Seule l'app a changé : le moteur des bots n'est pas redéployé."
-          fi
       - name: Vérifier les secrets
-        if: steps.chg.outputs.run == 'true'
         run: |
           for v in SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD PROJECT_REF; do
             if [ -z "${!v}" ]; then echo "::error::Secret GitHub manquant : $v (Settings → Secrets and variables → Actions)"; exit 1; fi
           done
+      # 6/12 : version figée (testée avec la clé limitée) ; passer à une version plus récente seulement après un essai
       - uses: supabase/setup-cli@v1
-        if: steps.chg.outputs.run == 'true'
         with:
-          version: latest
+          version: 2.62.10
       - name: Relier le projet
-        if: steps.chg.outputs.run == 'true'
         run: supabase link --project-ref "$PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
+      # 6/12 : les bots en marche passent en pause pendant l'installation (une position ouverte reste protégée par son stop chez Hyperliquid)
+      - name: Pause automatique des bots
+        id: pause
+        run: |
+          export PGPASSWORD="$SUPABASE_DB_PASSWORD"
+          URL=$(sed 's/:\[YOUR-PASSWORD\]//' supabase/.temp/pooler-url 2>/dev/null || true)
+          if [ -z "$URL" ]; then echo "::error::Adresse de la base introuvable : installation annulée, les bots n'ont pas été touchés."; exit 1; fi
+          echo "::add-mask::$URL"
+          echo "DBURL=$URL" >> "$GITHUB_ENV"
+          PAUSED=$(psql "$URL" -X -q -At -v ON_ERROR_STOP=1 -c "with u as (update public.bot_state set status='paused', last_message='Pause automatique : installation d''une mise à jour, je reprends dans quelques minutes.' where status='running' returning kind) select coalesce(string_agg(kind, ','), '') from u")
+          echo "PAUSED=$PAUSED" >> "$GITHUB_ENV"
+          echo "Bots mis en pause : ${PAUSED:-aucun}"
+          for i in $(seq 1 30); do
+            n=$(psql "$URL" -X -q -At -c "select count(*) from public.bot_state where lock_until > now()" || echo 1)
+            [ "$n" = "0" ] && break
+            sleep 5
+          done
       - name: Base de données (tables + cron)
-        if: steps.chg.outputs.run == 'true'
         # selon la version de l'outil Supabase, l'option s'appelle --remote ou --linked
         run: supabase db push --remote --password "$SUPABASE_DB_PASSWORD" --yes || supabase db push --linked --password "$SUPABASE_DB_PASSWORD" --yes
       - name: Fonction des bots
-        if: steps.chg.outputs.run == 'true'
+        id: fn
         run: supabase functions deploy pulse --no-verify-jwt --yes
+      # 6/12 : contrôle après 3 min de marche ; au moindre problème, retour à la version d'avant ; si le retour échoue aussi, les bots restent en pause
+      - name: Contrôle, relance des bots ou retour à la version d'avant
+        if: always() && steps.pause.outcome == 'success'
+        env:
+          FN: ${{ steps.fn.outcome }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set +e
+          export PGPASSWORD="$SUPABASE_DB_PASSWORD"
+          q() { psql "$DBURL" -X -q -At -v ON_ERROR_STOP=1 -c "$1"; }
+          LIST=$(echo "$PAUSED" | sed "s/[^a-z,]//g; s/,/','/g")
+          relance() {
+            [ -z "$PAUSED" ] && return 0
+            for i in 1 2 3; do
+              q "update public.bot_state set status='running', last_tick_at=now(), last_message='Je reprends la mission après la mise à jour.' where kind in ('$LIST') and status='paused' and last_message like 'Pause automatique%'" > /dev/null && { echo "Bots relancés : $PAUSED"; return 0; }
+              sleep 10
+            done
+            echo "::error::Impossible de relancer les bots : relance-les depuis l'appli."; return 1
+          }
+          repause() {
+            [ -z "$PAUSED" ] && return 0
+            M=$(printf '%s' "$1" | sed "s/'/''/g")
+            q "update public.bot_state set status='paused', last_message='Pause automatique : $M' where kind in ('$LIST')" > /dev/null
+          }
+          sante() {
+            T0=$(q "select now()")
+            [ -z "$T0" ] && return 1
+            sleep 180
+            R=$(q "select count(*) filter (where status_code between 200 and 299) || ' ' || count(*) filter (where status_code is null or status_code >= 300) from net._http_response where created > '$T0'")
+            OK=${R%% *}; KO=${R##* }
+            echo "Appels de la fonction en 3 min : ${OK:-?} réussis, ${KO:-?} en échec"
+            [ -n "$OK" ] && [ "$OK" -ge 2 ] && [ "$KO" = "0" ] || return 1
+            if [ -n "$PAUSED" ]; then
+              BAD=$(q "select count(*) from public.bot_state where kind in ('$LIST') and (last_tick_at is null or last_tick_at < '$T0' or last_message like 'Erreur inattendue%')")
+              [ "$BAD" = "0" ] || { echo "Un bot relancé n'a pas tourné normalement."; return 1; }
+            fi
+            return 0
+          }
+          if [ "$FN" != "success" ]; then
+            # la fonction n'a pas été remplacée : l'ancienne version tourne toujours
+            relance
+            echo "::error::Installation en échec avant le remplacement de la fonction : ancienne version conservée, bots relancés."
+            exit 1
+          fi
+          relance
+          if sante; then echo "Mise à jour installée et contrôlée."; exit 0; fi
+          repause "la mise à jour a un problème, retour à la version d'avant."
+          PREV="$BEFORE"
+          if [ -z "$PREV" ] || ! git cat-file -e "$PREV^{commit}" 2>/dev/null; then PREV=$(git rev-parse HEAD~1); fi
+          git checkout "$PREV" -- supabase/functions
+          if supabase functions deploy pulse --no-verify-jwt --yes; then
+            relance
+            if sante; then echo "::error::Mise à jour annulée : retour à la version ${PREV:0:7}, bots relancés."; exit 1; fi
+          fi
+          repause "mise à jour ET retour arrière en échec. Intervention nécessaire."
+          echo "::error::Mise à jour et retour arrière en échec : les bots restent en pause."
+          exit 1
 
   app-build:
     name: App mobile (préparation)
