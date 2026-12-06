@@ -79,3 +79,21 @@ test("T1 : alerte « fermeture refusée » au 1er refus, puis une toutes les 30 
   assert.equal(closeFailAlert(p, t0 + 32 * M), null);
   assert.equal(CLOSE_FAIL.everyMs, 30 * M);
 });
+
+import { demotedTwin, TWIN } from "../supabase/functions/pulse/engine/trader.ts";
+
+test("P1 : pas de retour d'un marché déclassé (jumeau « déçue en réel » de moins de 14 jours)", () => {
+  const D = 86_400_000, now = Date.UTC(2026, 12 - 1, 6, 18);
+  const r = { id: 25315, market: "Perps ENA", kind: "perps" as const, family: "tendance", interval: "15m" };
+  const twin = (daysAgo: number, o: Record<string, unknown> = {}) => ({ id: 16329, market: "Perps ENA", kind: "perps" as const, family: "tendance", interval: "15m", verdict: "déçue en réel", live: { lastAt: new Date(now - daysAgo * D).toISOString() }, ...o });
+  assert.equal(TWIN.days, 14);
+  assert.equal(demotedTwin(r, [twin(2)], now), 16329, "écartée : jumeau déçu depuis 2 jours");
+  assert.equal(demotedTwin(r, [twin(15)], now), null, "acceptée après 15 jours");
+  assert.equal(demotedTwin(r, [twin(2, { interval: "1h" })], now), null, "autre intervalle");
+  assert.equal(demotedTwin(r, [twin(2, { family: "squeeze" })], now), null, "autre famille");
+  assert.equal(demotedTwin(r, [twin(2, { market: "Perps SOL" })], now), null, "autre marché");
+  assert.equal(demotedTwin(r, [twin(2, { verdict: "prometteuse" })], now), null, "jumeau non déçu");
+  assert.equal(demotedTwin(r, [twin(2, { id: 25315 })], now), null, "elle-même ne compte pas");
+  assert.equal(demotedTwin(r, [twin(2, { live: null })], now), null, "sans date de dernier trade réel : pas d'exclusion");
+  assert.equal(demotedTwin({ ...r, interval: null }, [twin(2, { interval: "1h" })], now), 16329, "intervalle absent = 1 h");
+});

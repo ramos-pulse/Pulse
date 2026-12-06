@@ -171,3 +171,21 @@ export function mergeEq(list: EqFilter[]): EqFilter {
   const s = (k: keyof EqFilter) => Math.round(list.reduce((a, x) => a + x[k], 0) * 100) / 100;
   return { trades: s("trades"), skipped: s("skipped"), skippedWins: s("skippedWins"), skippedLosses: s("skippedLosses"), pnlAll: s("pnlAll"), pnlFiltered: s("pnlFiltered") };
 }
+
+/**
+ * 6/12 (P1) : PAS DE RETOUR D'UN MARCHÉ DÉCLASSÉ. Une stratégie est écartée si un jumeau (même marché, même famille, même
+ * intervalle) est « déçue en réel » avec un dernier trade réel de moins de TWIN.days jours. Renvoie l'id du jumeau, sinon null.
+ * La recherche sur papier n'est pas touchée.
+ */
+export const TWIN = { days: 14 };
+export interface TwinRow { id: number; market: string; kind?: string; family: string; interval?: string | null; verdict?: string; live?: { lastAt?: string | null } | null }
+export function demotedTwin(r: TwinRow, twins: TwinRow[], now: number): number | null {
+  const iv = (x: TwinRow) => (x.interval === "15m" ? "15m" : "1h");
+  for (const t of twins) {
+    if (t.id === r.id || t.verdict !== "déçue en réel" || t.market !== r.market || t.family !== r.family || iv(t) !== iv(r)) continue;
+    if (t.kind && r.kind && t.kind !== r.kind) continue;
+    const last = Date.parse(t.live?.lastAt ?? "");
+    if (Number.isFinite(last) && now - last < TWIN.days * 86_400_000) return t.id;
+  }
+  return null;
+}

@@ -31,7 +31,7 @@ import { addToLab, labBias, labView, loadLab, manualView, RULES as EXIT_RULES, E
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
 import { NEWS, newsBlock, newsText, nextEvents, parseCalendar, type EcoEvent } from "./engine/calendar.ts";
 import { researchFee, summarizeTca, type TcaFill, type TcaSummary } from "./engine/tca.ts";
-import { diversify, equityFilter, EQ, mergeEq, randomFilter, SQN, sqnOfList, sqnRisk, strategySqn, traderView, TRADER, weakIsolated, type EqFilter } from "./engine/trader.ts";
+import { diversify, equityFilter, EQ, mergeEq, randomFilter, SQN, sqnOfList, sqnRisk, strategySqn, traderView, TRADER, weakIsolated, demotedTwin, type TwinRow, type EqFilter } from "./engine/trader.ts";
 import { familyFactor, FIG, FIG_STD, merge as mergeFig, studyEvents, summarize as summarizeFig, type FigSummary } from "./engine/figstats.ts";
 import { backtestFundingCarousel, backtestTokenCarousel, CAROUSEL, CAROUSEL_RUN_MS, carouselValid, loadCarouselState, shuffledGrid, stepPaper, stepTrack, TOKEN_CAROUSEL, type CarouselMarket, type CarouselResult, type CarouselState, type FundingCarousel, type TokenCarousel, type TokenSeries } from "./engine/carousel.ts";
 
@@ -733,11 +733,14 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
     return { ...(strict ? { strict: 1 as const } : {}), ...(q != null && q >= PLAN_RISK.minSqn && q <= SQN.suspect && !losing ? { floor: PLAN_RISK.floor } : {}) };
   };
   const tv = (r: ResearchRow) => { let v = views.get(r.id); if (!v) { v = traderView(r, rows, familyFactor(figAll[r.market], r.family)); views.set(r.id, v); } return v; };
-  let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r) && !weakIsolated(r, rows) /* 30/11 soir : faible ET isolée → écartée */).sort(pilotRank(A0, await liveRegimes(), (r) => tv(r).total));
+  // 6/12 (P1) : jumeaux « déçue en réel » lus à part (pas dans la liste des 300) ; un marché déclassé ne revient pas avant 14 jours
+  const tw = await db.from("research").select("id, market, kind, family, interval, verdict, live").eq("verdict", "déçue en réel").limit(1000);
+  const twins = (tw.error ? [] : tw.data ?? []) as TwinRow[], nowP = Date.now(), noTwin = (r: ResearchRow) => demotedTwin(r, twins, nowP) == null;
+  let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r) && noTwin(r) && !weakIsolated(r, rows) /* 30/11 soir : faible ET isolée → écartée */).sort(pilotRank(A0, await liveRegimes(), (r) => tv(r).total));
   if (A.soft) { // extra souple : si un bot n'a rien, il prend quand même la meilleure stratégie positive sur la période jamais vue
     for (const kind of ["spot", "perps"] as const) {
       if (!AK[kind].soft || good.some((r) => r.kind === kind)) continue;
-      const fallback = rows.filter((r) => r.kind === kind && (kind !== "spot" || !SPOT_SCALPING || r.interval === "15m") && r.family !== "grille" && r.verdict !== "déçue en réel" && r.verdict !== "périmée" && !r.live?.failed && paperPassed(r) /* 30/11 : le rodage vaut aussi en extra souple */ && (r.test.returnPct ?? 0) > 0 && (r.test.trades ?? 0) >= 2 && (kind === "spot" || (r.train.profitFactor ?? 0) >= EXTRA_SOFT.minTrainPF)).slice(0, 3);
+      const fallback = rows.filter((r) => r.kind === kind && (kind !== "spot" || !SPOT_SCALPING || r.interval === "15m") && r.family !== "grille" && r.verdict !== "déçue en réel" && r.verdict !== "périmée" && !r.live?.failed && noTwin(r) /* 6/12 (P1) */ && paperPassed(r) /* 30/11 : le rodage vaut aussi en extra souple */ && (r.test.returnPct ?? 0) > 0 && (r.test.trades ?? 0) >= 2 && (kind === "spot" || (r.train.profitFactor ?? 0) >= EXTRA_SOFT.minTrainPF)).slice(0, 3);
       good = [...good, ...fallback];
     }
   }
