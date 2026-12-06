@@ -58,3 +58,11 @@ test("accord 9 + P2 étape 1 : une fermeture à la main donne R, part rendue, he
   assert.ok(Math.abs((v.r_moy as number) - 3) < 1e-9);
   assert.deepEqual(v.derniers.map((x) => x.id), ["3", "1"], "plus récente d'abord");
 });
+
+import { loadPerpsConfig, perpsConfigNote } from "../supabase/functions/pulse/engine/strategy.ts";
+
+test("accord 12 : la notification du réglage perps dit que le levier max est ignoré sur Hyperliquid", () => {
+  const txt = perpsConfigNote(loadPerpsConfig({ maxLev: 5 }));
+  assert.match(txt, /levier max x5 \(ignoré sur Hyperliquid : levier automatique tiré du stop\)/);
+  assert.match(txt, /^Bot perps : agressivité /);
+});

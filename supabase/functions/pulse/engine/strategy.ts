@@ -1224,3 +1224,8 @@ export function conviction(score: number | undefined | null): number {
   return Math.round(Math.min(CONVICTION.max, Math.max(CONVICTION.min, 0.6 + 0.3 * Math.log2(1 + score))) * 100) / 100;
 }
 export const EXTRA_SOFT = { riskMult: 0.5, minTestTrades: 3, minTestPF: 1.0, maxTestDD: 25, minTrainPF: 1.0 }; // minTrainPF : une stratégie qui perd sur l'entraînement n'a gagné sur la période jamais vue que par chance
+
+/** 6/12 (accord 12) : texte de la notification du réglage perps. Sur Hyperliquid, le levier est tiré du stop (le « levier max » est ignoré). */
+export function perpsConfigNote(config: PerpsConfig): string {
+  return `Bot perps : agressivité ${AGGR_LEVELS[config.aggr]!.name.toLowerCase()}${effectiveAggr(config) !== config.aggr ? ` (plafonnée à ${AGGR_LEVELS[effectiveAggr(config)]!.name.toLowerCase()} en pilote automatique)` : ""}, levier max x${config.maxLev} (ignoré sur Hyperliquid : levier automatique tiré du stop), ${config.bias === 0 ? "longs et shorts équilibrés" : config.bias > 0 ? `longs favorisés (shorts à ${100 - config.bias} %)` : `shorts favorisés (longs à ${100 + config.bias} %)`}`;
+}
