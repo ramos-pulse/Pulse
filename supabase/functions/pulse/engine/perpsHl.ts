@@ -138,6 +138,15 @@ export async function realizedClose(account: string, coin: string, since: number
   return null; // illisible : résultat estimé à partir de la valeur de la position
 }
 
+/** 6/12 (T1) : fermeture refusée → une alerte au 1er refus, puis une toutes les 30 min au plus. Renvoie le nombre d'essais si on alerte. */
+export const CLOSE_FAIL = { everyMs: 30 * 60_000 };
+export function closeFailAlert(p: { closeFailAt?: number; closeFails?: number }, now: number): number | null {
+  p.closeFails = (p.closeFails ?? 0) + 1;
+  if (p.closeFailAt != null && now - p.closeFailAt < CLOSE_FAIL.everyMs) return null;
+  p.closeFailAt = now;
+  return p.closeFails;
+}
+
 /** 6/12 (P4) : prix de sortie du RESTE de la position, la vente de la moitié retirée de la moyenne Hyperliquid. Données seulement. */
 export function exitPxAfterHalf(avgPx: number | null | undefined, closedSz: number | null | undefined, halfPx: number | null | undefined, halfSz: number | null | undefined): number | null {
   if (avgPx == null) return null;
@@ -390,7 +399,8 @@ export async function runHlTick(admin: Admin): Promise<string> {
         catch (e) { // 6/12 (accord n° 3) : fermeture refusée → position suivie, stop chez Hyperliquid laissé en place, demande manuelle gardée, les autres positions sont gérées
           if (tpGone) p.tpOid = undefined; // objectif annulé : reposé au passage suivant
           const why = (e as Error).message.slice(0, 80);
-          admin.alert?.(`⚠ Bot perps : fermeture de ${p.key} refusée par Hyperliquid (${why}). Position suivie, stop en place, nouvel essai au prochain passage.`);
+          const tries = closeFailAlert(p, now); // 6/12 (T1) : une alerte au 1er refus, puis une toutes les 30 min
+          if (tries != null) admin.alert?.(`⚠ Bot perps : fermeture de ${p.key} refusée par Hyperliquid (${why}), ${tries} essai(s). Position suivie, stop en place, nouvel essai au prochain passage.`);
           message = `⚠ ${p.key} : fermeture refusée (${why}), position suivie avec son stop, nouvel essai au prochain passage.`;
           continue;
         }

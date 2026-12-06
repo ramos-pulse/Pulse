@@ -587,6 +587,8 @@ export interface Position {
   halfPnl?: number;
   halfPx?: number;           // 6/12 (P4) : prix d'exécution de la vente de la moitié
   halfSz?: number;           // 6/12 (P4) : taille vendue à la moitié
+  closeFailAt?: number;      // 6/12 (T1) : dernière alerte « fermeture refusée »
+  closeFails?: number;       // 6/12 (T1) : nombre de fermetures refusées
   snaps?: [number, number][]; // 6/12 (accord 9) : instantanés [heure, prix], toutes les 15 min, 48 au plus (observation)
   iaP?: number;              // 29/11 : avis de l'IA prédictive à l'entrée (probabilité, sur papier)
   peak?: number;             // 29/11 : meilleur prix atteint depuis l'entrée (apprentissage des sorties)

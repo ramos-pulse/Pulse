@@ -66,3 +66,16 @@ test("accord 12 : la notification du réglage perps dit que le levier max est ig
   assert.match(txt, /levier max x5 \(ignoré sur Hyperliquid : levier automatique tiré du stop\)/);
   assert.match(txt, /^Bot perps : agressivité /);
 });
+
+import { closeFailAlert, CLOSE_FAIL } from "../supabase/functions/pulse/engine/perpsHl.ts";
+
+test("T1 : alerte « fermeture refusée » au 1er refus, puis une toutes les 30 min, avec le nombre d'essais", () => {
+  const M = 60_000, t0 = Date.UTC(2026, 11, 6, 12);
+  const p: { closeFailAt?: number; closeFails?: number } = {};
+  const sent = [0, 1, 2].map((i) => closeFailAlert(p, t0 + i * M)).filter((x) => x != null);
+  assert.deepEqual(sent, [1], "3 refus en 3 min → 1 alerte (1er essai)");
+  assert.equal(p.closeFails, 3);
+  assert.equal(closeFailAlert(p, t0 + 31 * M), 4, "31 min plus tard → 2e alerte, 4 essais");
+  assert.equal(closeFailAlert(p, t0 + 32 * M), null);
+  assert.equal(CLOSE_FAIL.everyMs, 30 * M);
+});
