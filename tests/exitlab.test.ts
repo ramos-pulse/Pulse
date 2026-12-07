@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AB_RULES, addToLab, giveBack, labBias, labView, newLab, replay, RULES, type ExitTrade, type LabState } from "../supabase/functions/pulse/engine/exitlab.ts";
-import { exitParams, sanitizeTrend, tightMult } from "../supabase/functions/pulse/engine/strategy.ts";
+import { exitParams, exitRecord, sanitizeTrend, tightMult } from "../supabase/functions/pulse/engine/strategy.ts";
 import { sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
 import { applyExitBias, randomCandidate, seeded, setExitBias } from "../supabase/functions/pulse/engine/research.ts";
 
@@ -98,4 +98,16 @@ test("T2 (b) : labBias inchangé quand suiv3 est la meilleure", () => {
   // même si une règle suiv se retrouvait parmi les règles du labo, labBias ne la choisit pas (ni ne plante)
   const leaked = labBias({ v: 1, done: [], cells: { "perps|tendance": { ...cells["perps|tendance"], rules: { ...cells["perps|tendance"].rules, suiv3: 60 } } } });
   assert.deepEqual(leaked, ref);
+});
+
+test("P4 + T1 : une seule règle « rendu » (giveBack, seuil 0,5 R en observation, 1 R au labo)", () => {
+  const rendu = (peak: number, exit: number) => (exitRecord({ side: "long", entry: 1, initialRisk: 0.01, peak }, exit) as { sorties: Record<string, unknown> }).sorties.rendu;
+  assert.equal(rendu(1.002, 1.001), null, "pic 0,2 R : null");
+  assert.ok(Math.abs((rendu(1.01, 0.998) as number) - 1.2) < 1e-9, "pic 1 R, sortie −0,2 R : 1,2");
+  assert.equal(rendu(1, 0.99), null, "pic = entrée : null");
+  assert.equal(rendu(1.005, 1.0), 1, "pic 0,5 R pile : mesuré");
+  assert.ok(Math.abs((rendu(1.05, 0.95) as number) - 1.5) < 1e-9, "borne 1,5 gardée");
+  // labo : seuil 1 R inchangé ; le même calcul avec le seuil 0,5 R
+  assert.equal(giveBack(T({ peak: 101.5, exit: 100 })), null, "0,75 R : pas au labo");
+  assert.equal(giveBack(T({ peak: 101.5, exit: 100 }), 0.5), 1);
 });

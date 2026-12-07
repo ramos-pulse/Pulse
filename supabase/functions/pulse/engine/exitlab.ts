@@ -4,7 +4,7 @@
 //  3. L'orientation du chercheur qui en découle (quelles sorties tester plus souvent, pour quelle famille et quel bot).
 // Rien n'est appliqué en réel directement : le chercheur teste davantage ces réglages, et seuls ceux qui gagnent sur
 // des prix jamais vus passent ensuite chez les bots (règle habituelle).
-import { atr, type Candle, type Side } from "./strategy.ts";
+import { atr, giveBackShare, type Candle, type Side } from "./strategy.ts";
 
 export interface ExitTrade { kind: "spot" | "perps"; family: string; side: Side; entry: number; risk: number; peak: number | null; exit: number | null; openedAt: number; trailAtr: number;
   half?: number; hr?: number; hf?: number; tight?: number; tr?: number; tm?: number }
@@ -27,12 +27,10 @@ export const AB_RULES: Rule[] = [
 ];
 export const EXIT_LAB = { minTrades: 5, minEdgeR: 0.2, maxBars: { "1h": 168, "15m": 384 } as Record<string, number>, giveBackHigh: 0.5, minPeakR: 1, keep: 300 };
 
-/** Part du gain maximal rendue au marché (0 = sorti au plus haut, 1 = tout rendu). null si le trade n'a jamais atteint minPeakR. */
-export function giveBack(t: Pick<ExitTrade, "side" | "entry" | "risk" | "peak" | "exit">): number | null {
-  if (!t.peak || !t.exit || !(t.risk > 0)) return null;
-  const dir = t.side === "long" ? 1 : -1, best = (t.peak - t.entry) * dir, got = (t.exit - t.entry) * dir;
-  if (best < EXIT_LAB.minPeakR * t.risk) return null;
-  return Math.max(0, Math.min(1.5, (best - got) / best));
+/** Part du gain maximal rendue au marché (0 = sorti au plus haut, 1 = tout rendu). null si le trade n'a jamais atteint minPeakR.
+ *  7/12 (P4 + T1) : même règle que le « rendu » des fermetures (giveBackShare), seuil en paramètre. */
+export function giveBack(t: Pick<ExitTrade, "side" | "entry" | "risk" | "peak" | "exit">, minPeakR = EXIT_LAB.minPeakR): number | null {
+  return giveBackShare(t, minPeakR);
 }
 
 /**

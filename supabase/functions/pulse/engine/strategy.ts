@@ -976,6 +976,18 @@ export const trackPeak = (side: Side, peak: number | undefined, entry: number, p
 /** 29/11 : pire prix atteint depuis l'entrée (le « creux » de la position, affiché dans l'appli à côté du meilleur). */
 export const trackTrough = (side: Side, trough: number | undefined, entry: number, price: number) => side === "long" ? Math.min(trough ?? entry, price) : Math.max(trough ?? entry, price);
 /** 29/11 : ce que l'apprentissage des sorties garde d'une position fermée (dans le détail du trade). */
+/**
+ * 7/12 (accord P4 + T1) : la seule règle « part rendue » (0 = sorti au pic, 1 = tout rendu, jusqu'à 1,5 = gagnant devenu
+ * perdant). null si le pic n'a jamais atteint minPeakR. Utilisée par exitRecord (0,5 R) et par le labo (giveBack, 1 R).
+ */
+export function giveBackShare(t: { side: Side; entry: number; risk: number; peak: number | null | undefined; exit: number | null | undefined }, minPeakR: number): number | null {
+  if (!t.peak || !t.exit || !(t.risk > 0)) return null;
+  const dir = t.side === "long" ? 1 : -1, best = (t.peak - t.entry) * dir, got = (t.exit - t.entry) * dir;
+  if (best < minPeakR * t.risk - 1e-12) return null;
+  return Math.max(0, Math.min(1.5, (best - got) / best));
+}
+export const RENDU_MIN_R = 0.5;
+
 export function exitRecord(p: { side?: Side; entry?: number; initialRisk?: number; openedAt?: number; peak?: number; strategy?: string; posInterval?: Interval; posParams?: unknown; prolongs?: number; worstStopR?: number; halfPx?: number; snaps?: [number, number][] } | undefined, exitPx: number | undefined, now = Date.now()) {
   if (!p?.entry || !p.side) return {};
   const pp = (p.posParams ?? {}) as Record<string, unknown>, keep: Record<string, unknown> = {};
@@ -986,7 +998,7 @@ export function exitRecord(p: { side?: Side; entry?: number; initialRisk?: numbe
   const R = (px: number) => (risk > 0 ? ((px - p.entry!) * dir) / risk : null);
   const rx = exitPx != null ? R(exitPx) : null, rp = p.peak != null ? R(p.peak) : null;
   const ago = (p.snaps ?? []).filter(([t]) => t <= now - 3_600_000).pop(), ra = ago ? R(ago[1]) : null;
-  const obs = { r_atteint: rx != null ? r3(rx) : null, rendu: rx != null && rp != null && rp > 0 ? r3(Math.max(0, Math.min(1.5, (rp - rx) / rp))) : null,
+  const obs = { r_atteint: rx != null ? r3(rx) : null, rendu: (() => { const g = giveBackShare({ side: p.side!, entry: p.entry!, risk, peak: p.peak, exit: exitPx }, RENDU_MIN_R); return g != null ? r3(g) : null; })(),
     heure: new Date(now).getUTCHours(), elan: rx != null && ra != null ? r3(rx - ra) : null,
     ...(p.snaps?.length && risk > 0 ? { instantanes: p.snaps.map(([t, px]) => [Math.round((t - (p.openedAt ?? t)) / 60_000), r3(R(px)!)]) } : {}) };
   return { ...(p.prolongs ? { prolongations: p.prolongs, stop_pire_R: p.worstStopR ?? null } : {}), sorties: { sens: p.side, entree: p.entry, risque: p.initialRisk ?? null, ouvert: p.openedAt ?? null, pic: p.peak ?? null, sortie: exitPx ?? null, famille: p.strategy ?? "tendance", iv: p.posInterval ?? "1h", reglages: keep, ...(p.halfPx ? { moitie_px: p.halfPx } : {}) /* 6/12 (P4) */, ...obs } };
