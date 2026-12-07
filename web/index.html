@@ -1127,6 +1127,10 @@ function totalCurve() {
   for (const t of ts) {
     while (ia < a.length && a[ia].t < t + 3600000) va = a[ia++].v;
     while (ib < b.length && b[ib].t < t + 3600000) vb = b[ib++].v;
+    // 7/12 : après le dernier point de sa courbe (bot arrêté), un bot compte pour sa valeur actuelle ;
+    // sinon son vieux dernier point s'ajoute à l'argent déjà passé à l'autre bot (compté deux fois, faux -17 $ sur 24 h).
+    if (a.length && t > a[a.length - 1].t) va = nowA;
+    if (b.length && t > b[b.length - 1].t) vb = nowB;
     out.push({t, v: va + vb});
   }
   const now = nowA + nowB;
