@@ -975,7 +975,6 @@ export function sameSideRisk(held: { side?: Side; entry?: number; stop?: number 
 export const trackPeak = (side: Side, peak: number | undefined, entry: number, price: number) => side === "long" ? Math.max(peak ?? entry, price) : Math.min(peak ?? entry, price);
 /** 29/11 : pire prix atteint depuis l'entrée (le « creux » de la position, affiché dans l'appli à côté du meilleur). */
 export const trackTrough = (side: Side, trough: number | undefined, entry: number, price: number) => side === "long" ? Math.min(trough ?? entry, price) : Math.max(trough ?? entry, price);
-/** 29/11 : ce que l'apprentissage des sorties garde d'une position fermée (dans le détail du trade). */
 /**
  * 7/12 (accord P4 + T1) : la seule règle « part rendue » (0 = sorti au pic, 1 = tout rendu, jusqu'à 1,5 = gagnant devenu
  * perdant). null si le pic n'a jamais atteint minPeakR. Utilisée par exitRecord (0,5 R) et par le labo (giveBack, 1 R).
@@ -988,6 +987,7 @@ export function giveBackShare(t: { side: Side; entry: number; risk: number; peak
 }
 export const RENDU_MIN_R = 0.5;
 
+/** 29/11 : ce que l'apprentissage des sorties garde d'une position fermée (dans le détail du trade). */
 export function exitRecord(p: { side?: Side; entry?: number; initialRisk?: number; openedAt?: number; peak?: number; strategy?: string; posInterval?: Interval; posParams?: unknown; prolongs?: number; worstStopR?: number; halfPx?: number; snaps?: [number, number][] } | undefined, exitPx: number | undefined, now = Date.now()) {
   if (!p?.entry || !p.side) return {};
   const pp = (p.posParams ?? {}) as Record<string, unknown>, keep: Record<string, unknown> = {};
