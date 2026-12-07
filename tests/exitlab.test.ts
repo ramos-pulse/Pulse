@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addToLab, giveBack, labBias, labView, newLab, replay, RULES, type ExitTrade } from "../supabase/functions/pulse/engine/exitlab.ts";
+import { AB_RULES, addToLab, giveBack, labBias, labView, newLab, replay, RULES, type ExitTrade, type LabState } from "../supabase/functions/pulse/engine/exitlab.ts";
 import { exitParams, sanitizeTrend, tightMult } from "../supabase/functions/pulse/engine/strategy.ts";
 import { sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
 import { applyExitBias, randomCandidate, seeded, setExitBias } from "../supabase/functions/pulse/engine/research.ts";
@@ -63,4 +63,39 @@ test("labo : avis seulement après 5 trades, et orientation du chercheur", () =>
   assert.ok(b && (b.tight === 0.75 || b.half === 0.75), JSON.stringify(b));
   const spot = addToLab(newLab(), "s", T({ kind: "spot" }), mk(path), "1h", 20);
   assert.equal(spot.cells["spot|tendance"]!.rules.moitie2, undefined, "pas de vente partielle « half » en spot");
+});
+
+// 7/12 (accord P2 + T2) : stop suiveur 2,5 et 3 ATR, sur papier, comparé en paires ; jamais choisi par labBias.
+const PATH = [...Array.from({ length: 21 }, () => 100), 101, 102, 103, 104, 105, 106, 107, 108, 107, 105, 103, 101, 99, 97, 95];
+test("P2 (a) : suiv3 sur une famille déjà à 3 ATR donne exactement la base ; suiv25 existe", () => {
+  const s3 = AB_RULES.find((r) => r.id === "suiv3")!, s25 = AB_RULES.find((r) => r.id === "suiv25")!;
+  assert.equal(s3.trail, 3); assert.equal(s25.trail, 2.5);
+  const c = mk(PATH);
+  assert.equal(replay(c, T({ trailAtr: 3 }), s3, 200, 20), replay(c, T({ trailAtr: 3 }), null, 200, 20));
+  assert.equal(replay(c, T({ trailAtr: 2 }), s3, 200, 20), replay(c, T({ trailAtr: 3 }), null, 200, 20), "trail de la règle prioritaire");
+  assert.ok(!RULES.some((r) => r.id.startsWith("suiv")), "hors de RULES");
+});
+test("P2 : comparaison en paires (exit_ab) par famille, sur les nouveaux trades seulement", () => {
+  let st = newLab();
+  st = addToLab(st, "a", T({ trailAtr: 2 }), mk(PATH), "1h", 20);
+  st = addToLab(st, "a", T({ trailAtr: 2 }), mk(PATH), "1h", 20);
+  const cell = st.cells["perps|tendance"]!;
+  assert.equal(cell.ab?.suiv3?.n, 1, "un trade compté une fois");
+  assert.equal(cell.ab!.suiv3!.base, cell.base, "même base, mêmes trades");
+  assert.equal(cell.ab!.suiv3!.r, replay(mk(PATH), T({ trailAtr: 3 }), null, 168, 20));
+  const v = labView(st)[0]!;
+  assert.equal(v.ab.find((x) => x.id === "suiv25")!.n, 1);
+  // un ancien état (sans ab) garde ses cases : les règles suiv ne comptent que les trades ajoutés ensuite
+  const old: LabState = { v: 1, done: ["x"], cells: { "perps|tendance": { n: 3, base: 1, rules: {}, giveN: 0, give: 0 } } };
+  const nx = addToLab(old, "y", T(), mk(PATH), "1h", 20);
+  assert.equal(nx.cells["perps|tendance"]!.n, 4); assert.equal(nx.cells["perps|tendance"]!.ab!.suiv3!.n, 1);
+});
+test("T2 (b) : labBias inchangé quand suiv3 est la meilleure", () => {
+  const cells = { "perps|tendance": { n: 6, base: 0, rules: { serre2: 0.3, moitie2: 0.1 }, giveN: 0, give: 0 } };
+  const ref = labBias({ v: 1, done: [], cells });
+  const withAb = labBias({ v: 1, done: [], cells: { "perps|tendance": { ...cells["perps|tendance"], ab: { suiv3: { n: 6, base: 0, r: 60 } } } } });
+  assert.deepEqual(withAb, ref);
+  // même si une règle suiv se retrouvait parmi les règles du labo, labBias ne la choisit pas (ni ne plante)
+  const leaked = labBias({ v: 1, done: [], cells: { "perps|tendance": { ...cells["perps|tendance"], rules: { ...cells["perps|tendance"].rules, suiv3: 60 } } } });
+  assert.deepEqual(leaked, ref);
 });

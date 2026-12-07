@@ -8,7 +8,7 @@ import { atr, type Candle, type Side } from "./strategy.ts";
 
 export interface ExitTrade { kind: "spot" | "perps"; family: string; side: Side; entry: number; risk: number; peak: number | null; exit: number | null; openedAt: number; trailAtr: number;
   half?: number; hr?: number; hf?: number; tight?: number; tr?: number; tm?: number }
-export interface Rule { id: string; label: string; half?: { atR: number; frac: number }; tight?: { atR: number; mult: number }; target?: number }
+export interface Rule { id: string; label: string; half?: { atR: number; frac: number }; tight?: { atR: number; mult: number }; target?: number; trail?: number }
 export const RULES: Rule[] = [
   { id: "serre2", label: "stop resserré dès 2 R", tight: { atR: 2, mult: 2 / 3 } },
   { id: "serre15", label: "stop resserré dès 1,5 R", tight: { atR: 1.5, mult: 2 / 3 } },
@@ -16,6 +16,14 @@ export const RULES: Rule[] = [
   { id: "moitie2", label: "moitié vendue à 2 R", half: { atR: 2, frac: 0.5 } },
   { id: "tiers3", label: "un tiers vendu à 3 R", half: { atR: 3, frac: 0.33 } },
   { id: "objectif2", label: "tout vendu à 2 R", target: 2 },
+];
+/**
+ * 7/12 (accord P2 + T2) : stop suiveur plus large, sur papier seulement. Comparé en paires à la base, par famille, sur les
+ * trades ajoutés après l'installation (case `ab`). Hors de RULES : labBias ne les choisit jamais (seulement tight, half, target).
+ */
+export const AB_RULES: Rule[] = [
+  { id: "suiv25", label: "stop suiveur 2,5 ATR", trail: 2.5 },
+  { id: "suiv3", label: "stop suiveur 3 ATR", trail: 3 },
 ];
 export const EXIT_LAB = { minTrades: 5, minEdgeR: 0.2, maxBars: { "1h": 168, "15m": 384 } as Record<string, number>, giveBackHigh: 0.5, minPeakR: 1, keep: 300 };
 
@@ -51,14 +59,15 @@ export function replay(c: Candle[], t: ExitTrade, rule: Rule | null, maxBars: nu
     if (r.half && !half && hiR >= r.half.atR && t.kind === "perps") { half = true; done += size * r.half.frac * r.half.atR; size *= 1 - r.half.frac; stop = long ? Math.max(stop, t.entry) : Math.min(stop, t.entry); }
     best = long ? Math.max(best, k.c) : Math.min(best, k.c);
     const bestR = R(best), m = r.tight ? (bestR >= r.tight.atR + 1 ? r.tight.mult * 0.75 : bestR >= r.tight.atR ? r.tight.mult : 1) : 1;
-    const ch = best - dir * t.trailAtr * m * (a[i] ?? 0);
+    const ch = best - dir * (r.trail ?? t.trailAtr) * m * (a[i] ?? 0);
     stop = long ? Math.max(stop, ch) : Math.min(stop, ch);
   }
   const last = c[Math.min(c.length - 1, start + maxBars)]!;
   return done + size * R(last.c);
 }
 
-export interface LabCell { n: number; base: number; rules: Record<string, number>; giveN: number; give: number }
+export interface AbCell { n: number; base: number; r: number }
+export interface LabCell { n: number; base: number; rules: Record<string, number>; giveN: number; give: number; ab?: Record<string, AbCell> }
 export interface LabState { v: 1; done: string[]; cells: Record<string, LabCell>; at?: string }
 export const newLab = (): LabState => ({ v: 1, done: [], cells: {} });
 export function loadLab(raw: unknown): LabState {
@@ -75,17 +84,23 @@ export function addToLab(st: LabState, id: string, t: ExitTrade, candles: Candle
   if (g != null) { cell.giveN++; cell.give += g; }
   if (candles && candles.length > start + 2) {
     const maxBars = EXIT_LAB.maxBars[iv] ?? 168;
-    cell.n++; cell.base += replay(candles, t, null, maxBars, start);
+    const base = replay(candles, t, null, maxBars, start);
+    cell.n++; cell.base += base;
     for (const r of RULES) if (!(r.half && t.kind === "spot")) cell.rules[r.id] = (cell.rules[r.id] ?? 0) + replay(candles, t, r, maxBars, start);
+    const ab = { ...(cell.ab ?? {}) };
+    for (const r of AB_RULES) { const o = ab[r.id] ?? { n: 0, base: 0, r: 0 }; ab[r.id] = { n: o.n + 1, base: o.base + base, r: o.r + replay(candles, t, r, maxBars, start) }; }
+    cell.ab = ab;
   }
   return { ...st, done: [...st.done, id].slice(-EXIT_LAB.keep), cells: { ...st.cells, [key]: cell } };
 }
 
-export interface LabView { key: string; n: number; baseR: number; best: { id: string; label: string; r: number } | null; giveN: number; give: number | null }
+export interface LabView { key: string; n: number; baseR: number; best: { id: string; label: string; r: number } | null; giveN: number; give: number | null;
+  ab: { id: string; label: string; n: number; baseR: number; r: number }[] }
 export function labView(st: LabState): LabView[] {
   return Object.entries(st.cells).map(([key, c]) => {
-    const rs = Object.entries(c.rules).map(([id, s]) => ({ id, label: RULES.find((r) => r.id === id)?.label ?? id, r: c.n ? s / c.n : 0 })).sort((x, y) => y.r - x.r);
-    return { key, n: c.n, baseR: c.n ? c.base / c.n : 0, best: rs[0] ?? null, giveN: c.giveN, give: c.giveN ? c.give / c.giveN : null };
+    const rs = Object.entries(c.rules).filter(([id]) => RULES.some((r) => r.id === id)).map(([id, s]) => ({ id, label: RULES.find((r) => r.id === id)?.label ?? id, r: c.n ? s / c.n : 0 })).sort((x, y) => y.r - x.r);
+    return { key, n: c.n, baseR: c.n ? c.base / c.n : 0, best: rs[0] ?? null, giveN: c.giveN, give: c.giveN ? c.give / c.giveN : null,
+      ab: Object.entries(c.ab ?? {}).map(([id, a]) => ({ id, label: AB_RULES.find((r) => r.id === id)?.label ?? id, n: a.n, baseR: a.n ? a.base / a.n : 0, r: a.n ? a.r / a.n : 0 })) };
   }).sort((a, b) => b.n - a.n);
 }
 
@@ -101,10 +116,10 @@ export function labBias(st: LabState): Record<string, { tight?: number; half?: n
     const b: { tight?: number; half?: number; tr?: number; hr?: number } = {};
     if (v.giveN >= EXIT_LAB.minTrades && (v.give ?? 0) > EXIT_LAB.giveBackHigh) b.tight = 0.75;
     if (v.n >= EXIT_LAB.minTrades && v.best && v.best.r >= v.baseR + EXIT_LAB.minEdgeR) {
-      const r = RULES.find((x) => x.id === v.best!.id)!;
-      if (r.tight) { b.tight = 0.75; b.tr = r.tight.atR; }
-      if (r.half && v.key.startsWith("perps|")) { b.half = 0.75; b.hr = r.half.atR; }
-      if (r.target != null && v.key.startsWith("perps|")) { b.half = 0.75; b.hr = r.target; }
+      const r = RULES.find((x) => x.id === v.best!.id); // T2 : seulement tight, half ou target (jamais suiv25/suiv3)
+      if (r?.tight) { b.tight = 0.75; b.tr = r.tight.atR; }
+      if (r?.half && v.key.startsWith("perps|")) { b.half = 0.75; b.hr = r.half.atR; }
+      if (r?.target != null && v.key.startsWith("perps|")) { b.half = 0.75; b.hr = r.target; }
     }
     if (Object.keys(b).length) out[v.key] = b;
   }
