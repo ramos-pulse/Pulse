@@ -193,3 +193,21 @@ test("T3 — recul : décidé sur la clôture, sorti à l'ouverture suivante, ri
   assert.ok(Math.abs(full - 0.525) < 1e-9, `sortie à l'ouverture de la bougie 26 (${full})`);
   assert.equal(replay(c.slice(0, 27), t, r40, 100, 19), full);
 });
+
+// 8/12 (accord C1) : stop à l'entrée dès +0,7 R, sur papier seulement (AB_RULES, jamais RULES ni ordre réel).
+test("C1 — be07 : pic 0,8 R puis retour → 0 R ; pic 0,6 R → −1 R ; hors de RULES", () => {
+  const be07 = AB_RULES.find((r) => r.id === "be07");
+  assert.ok(be07, "be07 dans AB_RULES");
+  assert.ok(!RULES.some((r) => r.id === "be07"), "hors de RULES : labBias ne la choisit jamais");
+  const path = (peakHi: number, long = true) => {
+    const s = long ? 1 : -1, px = (x: number) => 1 + s * (x - 1);
+    const rows = [...Array(20).fill([1, 1.001, 0.999, 1]), [1, peakHi, 0.999, 1.005], [1.005, 1.006, 0.95, 0.96], [0.96, 0.97, 0.9, 0.92]] as number[][];
+    return rows.map(([o, h, l, c], i) => { const a = px(h!), b = px(l!); return { t: i * Q, o: px(o!), h: Math.max(a, b), l: Math.min(a, b), c: px(c!), v: 1 }; });
+  };
+  for (const side of ["long", "short"] as const) {
+    const t: ExitTrade = { kind: "perps", family: "tendance", side, entry: 1, risk: 0.02, peak: null, exit: null, openedAt: 19 * Q, trailAtr: 50 };
+    assert.ok(Math.abs(replay(path(1.016, side === "long"), t, be07!, 100, 19)) < 1e-9, `${side} : pic 0,8 R puis retour → 0 R`);
+    assert.ok(Math.abs(replay(path(1.012, side === "long"), t, be07!, 100, 19) + 1) < 1e-9, `${side} : pic 0,6 R → −1 R`);
+    assert.ok(Math.abs(replay(path(1.016, side === "long"), t, null, 100, 19) + 1) < 1e-9, `${side} : la base, elle, perd 1 R`);
+  }
+});

@@ -9,7 +9,8 @@ import { atr, giveBackShare, type Candle, type Side } from "./strategy.ts";
 export interface ExitTrade { kind: "spot" | "perps"; family: string; side: Side; entry: number; risk: number; peak: number | null; exit: number | null; openedAt: number; trailAtr: number;
   half?: number; hr?: number; hf?: number; tight?: number; tr?: number; tm?: number }
 export interface Rule { id: string; label: string; half?: { atR: number; frac: number }; tight?: { atR: number; mult: number }; target?: number; trail?: number;
-  recul?: { minPeakR: number; share: number } } // 8/12 (P7) : recul depuis le meilleur (sur clôture, sortie à l'ouverture suivante)
+  recul?: { minPeakR: number; share: number }; // 8/12 (P7) : recul depuis le meilleur (sur clôture, sortie à l'ouverture suivante)
+  be?: number } // 8/12 (C1) : stop remonté à l'entrée dès que le plus haut atteint `be` R (papier seulement)
 export const RULES: Rule[] = [
   { id: "serre2", label: "stop resserré dès 2 R", tight: { atR: 2, mult: 2 / 3 } },
   { id: "serre15", label: "stop resserré dès 1,5 R", tight: { atR: 1.5, mult: 2 / 3 } },
@@ -28,6 +29,8 @@ export const AB_RULES: Rule[] = [
   // 8/12 (P7) : recul depuis le meilleur, comparé en paires comme suiv25/suiv3 ; hors de RULES, donc jamais choisi par labBias
   { id: "recul40", label: "recul de 40 % depuis le meilleur (après 1 R)", recul: { minPeakR: 1, share: 0.4 } },
   { id: "recul50", label: "recul de 50 % depuis le meilleur (après 1 R)", recul: { minPeakR: 1, share: 0.5 } },
+  // 8/12 (C1) : stop à l'entrée dès +0,7 R, sur papier ; hors de RULES, aucun ordre réel
+  { id: "be07", label: "stop à l'entrée dès 0,7 R", be: 0.7 },
 ];
 export const EXIT_LAB = { minTrades: 5, minEdgeR: 0.2, maxBars: { "1h": 168, "15m": 384 } as Record<string, number>, giveBackHigh: 0.5, minPeakR: 1, keep: 300 };
 
@@ -60,6 +63,7 @@ export function replay(c: Candle[], t: ExitTrade, rule: Rule | null, maxBars: nu
       if (t.kind === "spot") { done += 0.5 * 1.5; size -= 0.5; }
       stop = long ? Math.max(stop, t.entry) : Math.min(stop, t.entry);
     }
+    if (r.be != null && hiR >= r.be) stop = long ? Math.max(stop, t.entry) : Math.min(stop, t.entry); // C1 : effectif dès la bougie suivante
     if (r.half && !half && hiR >= r.half.atR && t.kind === "perps") { half = true; done += size * r.half.frac * r.half.atR; size *= 1 - r.half.frac; stop = long ? Math.max(stop, t.entry) : Math.min(stop, t.entry); }
     best = long ? Math.max(best, k.c) : Math.min(best, k.c);
     if (r.recul && R(best) >= r.recul.minPeakR && R(k.c) <= R(best) * (1 - r.recul.share)) reculOut = true;
