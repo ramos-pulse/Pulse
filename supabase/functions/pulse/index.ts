@@ -27,7 +27,7 @@ import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type Setu
 import { fundingHistory } from "./engine/funding.ts";
 import { backtestGrid, type GridParams } from "./engine/grid.ts";
 import { AI, FEATURES as AI_FEATURES, loadModel, paperScore, samples as aiSamples, train as aiTrain, type AiModel, type Sample } from "./engine/ai.ts";
-import { addToLab, labBias, labView, loadLab, manualView, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState, type ManualTrade } from "./engine/exitlab.ts";
+import { addToLab, labBias, labView, loadLab, loadRetro, manualView, retroRow, retroView, RETRO, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState, type ManualTrade } from "./engine/exitlab.ts";
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
 import { NEWS, newsBlock, newsText, nextEvents, parseCalendar, type EcoEvent } from "./engine/calendar.ts";
 import { researchFee, summarizeTca, type TcaFill, type TcaSummary } from "./engine/tca.ts";
@@ -1493,6 +1493,39 @@ async function runExitLab(): Promise<string> {
   return `${todo.length} trade(s) étudié(s), ${replayed} rejoué(s)`;
 }
 
+/** 8/12 (accord « rejeu rétroactif ») : chaque trade fermé du bot 2 (30 j) rejoué une fois en 15 min, base contre AB_RULES.
+ *  Papier seulement, clé app_kv `exit_retro` (lignes + comparaison en paires par famille). Quelques trades par cycle. */
+async function runExitRetro(): Promise<string> {
+  const { data: kv } = await db.from("app_kv").select("value").eq("key", "exit_retro").limit(1);
+  const st = loadRetro((kv?.[0] as { value?: unknown } | undefined)?.value), now = Date.now();
+  const seen = new Set([...st.rows.map((x) => x.id), ...st.skip]);
+  const { data, error } = await db.from("trades").select("id, bot, symbol, asset, detail").eq("bot", "perps").not("pnl_usd", "is", null)
+    .gt("created_at", new Date(now - 30 * 86_400_000).toISOString()).order("created_at", { ascending: false }).limit(400);
+  if (error) throw new Error(error.message);
+  const all = ((data ?? []) as { id: number | string; symbol?: string | null; asset?: string | null; detail?: { sorties?: SortieRec } | null }[]).filter((t) => t.detail?.sorties?.entree);
+  const todo = all.filter((t) => !seen.has(String(t.id))).slice(0, RETRO.perCycle);
+  const bar = 900_000, maxBars = EXIT_LAB.maxBars[RETRO.iv]!;
+  let added = 0;
+  for (const t of todo) {
+    const r = t.detail!.sorties!, g = r.reglages ?? {}, num = (x: unknown) => (Number.isFinite(Number(x)) ? Number(x) : undefined);
+    const T: ExitTrade = { kind: "perps", family: String(r.famille ?? "tendance"), side: r.sens === "short" ? "short" : "long", entry: Number(r.entree), risk: Number(r.risque) || 0, peak: r.pic ?? null, exit: r.sortie ?? null,
+      openedAt: Number(r.ouvert) || 0, trailAtr: num(g.trailAtr) ?? 3, half: num(g.half), hr: num(g.hr), hf: num(g.hf), tight: num(g.tight), tr: num(g.tr), tm: num(g.tm) };
+    let row = null;
+    if (T.risk > 0 && T.openedAt > 0) {
+      const name = t.asset ?? t.symbol ?? "", product = perpsMarkets().find((m) => m.asset === name)?.candles ?? `hl:${name}`;
+      const end = Math.min(now, T.openedAt + (maxBars + 2) * bar), need = Math.ceil((end - T.openedAt) / bar) + 40;
+      const c = await getCandles(product, "15m", need, end).catch(() => null);
+      const start = c ? c.findIndex((k) => k.t + bar > T.openedAt) : -1;
+      if (c && start >= 15) row = retroRow(String(t.id), T, c, start);
+    }
+    if (row) { st.rows.push(row); added++; } else st.skip.push(String(t.id));
+  }
+  const at = new Date(now).toISOString();
+  const value = { ...loadRetro({ ...st, at }), vue: retroView(st.rows), total: all.length };
+  await db.from("app_kv").upsert({ key: "exit_retro", value, updated_at: at }, { onConflict: "key" });
+  return `${added} trade(s) rejoué(s), ${value.rows.length}/${all.length}`;
+}
+
 // ------------------------------------------------------------------ CARROUSELS (29/11)
 async function readCarousel(): Promise<CarouselState> {
   const { data } = await db.from("app_kv").select("value").eq("key", "carousel").limit(1);
@@ -1862,7 +1895,8 @@ async function handle(req: Request): Promise<Response> {
       const costs = await runCostScout().catch(err);
       const bandit = await runBandit().catch(err);
       const sorties = await runExitLab().catch(err);
-      return json({ watchdog, research, swap, bilan, semaine, selector, fresh, arb, costs, bandit, sorties, ...(hl ? { hl } : {}), ...(oi ? { oi } : {}) });
+      const retro = await runExitRetro().catch(err);
+      return json({ watchdog, research, swap, bilan, semaine, selector, fresh, arb, costs, bandit, sorties, retro, ...(hl ? { hl } : {}), ...(oi ? { oi } : {}) });
     }
     if (route === "/carousel" && req.method === "POST") {
       if (!TOKEN || !safeEqual(req.headers.get("x-cron-secret") ?? "", await cronSecret())) return json({ error: "interdit" }, 403);

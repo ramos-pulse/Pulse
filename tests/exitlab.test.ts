@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AB_RULES, addToLab, giveBack, labBias, labView, newLab, replay, RULES, type ExitTrade, type LabState } from "../supabase/functions/pulse/engine/exitlab.ts";
+import { AB_RULES, addToLab, giveBack, labBias, labView, loadRetro, newLab, replay, retroRow, retroView, RULES, type ExitTrade, type LabState } from "../supabase/functions/pulse/engine/exitlab.ts";
 import { exitParams, exitRecord, sanitizeTrend, tightMult } from "../supabase/functions/pulse/engine/strategy.ts";
 import { sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
 import { applyExitBias, randomCandidate, seeded, setExitBias } from "../supabase/functions/pulse/engine/research.ts";
@@ -210,4 +210,35 @@ test("C1 — be07 : pic 0,8 R puis retour → 0 R ; pic 0,6 R → −1 R ; hors 
     assert.ok(Math.abs(replay(path(1.012, side === "long"), t, be07!, 100, 19) + 1) < 1e-9, `${side} : pic 0,6 R → −1 R`);
     assert.ok(Math.abs(replay(path(1.016, side === "long"), t, null, 100, 19) + 1) < 1e-9, `${side} : la base, elle, perd 1 R`);
   }
+});
+
+// 8/12 (accord « rejeu rétroactif », P5 du 7/12) : passe séparée exit_retro, base contre chaque règle de AB_RULES, en paires.
+test("exit_retro : une ligne par trade, base + chaque règle de AB_RULES, anti-avenir", () => {
+  const c = walk(11, 300), start = 20, e0 = c[start]!.c;
+  const t: ExitTrade = { kind: "perps", family: "squeeze", side: "short", entry: e0, risk: e0 * 0.01, peak: null, exit: null, openedAt: start * Q, trailAtr: 3 };
+  const row = retroRow("7", t, c, start)!;
+  assert.equal(row.id, "7"); assert.equal(row.family, "squeeze");
+  assert.deepEqual(Object.keys(row.r).sort(), AB_RULES.map((r) => r.id).sort());
+  assert.equal(row.base, Math.round(replay(c, t, null, 384, start) * 1000) / 1000);
+  const e = Math.max(exitBar(c, t, null, 384, start), ...AB_RULES.map((r) => exitBar(c, t, r, 384, start)));
+  assert.ok(e < c.length - 1, "toutes les règles sont sorties avant la fin");
+  assert.deepEqual(retroRow("7", t, c.slice(0, e + 1), start), row, "bougies supprimées après la dernière sortie");
+  assert.deepEqual(retroRow("7", t, absurd(c, e), start), row, "suite absurde après la dernière sortie");
+  assert.equal(retroRow("8", t, c.slice(0, start + 2), start), null, "pas assez de bougies : pas de ligne");
+  assert.equal(retroRow("9", { ...t, risk: 0 }, c, start), null, "risque inconnu : pas de ligne");
+});
+test("exit_retro : comparaison en paires par famille (et toutes familles), état borné", () => {
+  const rows = [
+    { id: "1", family: "tendance", side: "long" as const, base: -1, r: { be07: 0, suiv3: -1 } },
+    { id: "2", family: "tendance", side: "short" as const, base: 2, r: { be07: 2, suiv3: 1 } },
+    { id: "3", family: "squeeze", side: "long" as const, base: 1, r: { be07: 1.5, suiv3: 1 } },
+  ];
+  const v = retroView(rows);
+  const tb = v.find((x) => x.family === "tendance" && x.rule === "be07")!;
+  assert.deepEqual({ n: tb.n, base: tb.base, r: tb.r, ecart: tb.ecart, mieux: tb.mieux, pire: tb.pire }, { n: 2, base: 0.5, r: 1, ecart: 0.5, mieux: 1, pire: 0 });
+  const all = v.find((x) => x.family === "toutes" && x.rule === "suiv3")!;
+  assert.deepEqual({ n: all.n, ecart: all.ecart, mieux: all.mieux, pire: all.pire }, { n: 3, ecart: -0.333, mieux: 0, pire: 1 });
+  const st = loadRetro({ rows: [...rows, { id: "x" }], skip: ["4", 5] });
+  assert.equal(st.rows.length, 3, "ligne illisible écartée"); assert.deepEqual(st.skip, ["4", "5"]);
+  assert.deepEqual(loadRetro(null), { v: 1, rows: [], skip: [] });
 });

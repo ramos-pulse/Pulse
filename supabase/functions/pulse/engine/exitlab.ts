@@ -150,3 +150,38 @@ export function manualView(trades: ManualTrade[], keep = 10): ManualView {
   const avg = (l: number[]) => (l.length ? Math.round((l.reduce((a, b) => a + b, 0) / l.length) * 1000) / 1000 : null);
   return { n: man.length, mesurees: rs.length, r_moy: avg(rs.map((x) => x.r!)), rendu_moy: avg(gs.map((x) => x.rendu!)), derniers: rows.slice(0, keep) };
 }
+
+// ------------------------------------------------------------------ REJEU RÉTROACTIF (8/12, accord « exit_retro », P5 du 7/12)
+// Passe séparée du labo : chaque trade fermé du bot 2 (30 j) est rejoué une fois sur ses bougies 15 min, base contre chaque
+// règle de AB_RULES. Papier seulement : aucun ordre, aucune orientation du chercheur. Résultats en R, hors frais.
+export interface RetroRow { id: string; family: string; side: Side; base: number; r: Record<string, number> }
+export interface RetroState { v: 1; rows: RetroRow[]; skip: string[]; at?: string }
+export const RETRO = { iv: "15m", keep: 400, perCycle: 4 };
+const r3 = (x: number) => Math.round(x * 1000) / 1000;
+export function retroRow(id: string, t: ExitTrade, candles: Candle[] | null, start: number): RetroRow | null {
+  if (!candles || candles.length <= start + 2 || !(t.risk > 0) || !(t.entry > 0)) return null;
+  const maxBars = EXIT_LAB.maxBars[RETRO.iv]!;
+  const r: Record<string, number> = {};
+  for (const rule of AB_RULES) r[rule.id] = r3(replay(candles, t, rule, maxBars, start));
+  return { id, family: t.family, side: t.side, base: r3(replay(candles, t, null, maxBars, start)), r };
+}
+export function loadRetro(raw: unknown): RetroState {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Partial<RetroState>;
+  const rows = (Array.isArray(o.rows) ? o.rows : []).filter((x): x is RetroRow => !!x && typeof x === "object" && typeof (x as RetroRow).base === "number" && !!(x as RetroRow).r && typeof (x as RetroRow).r === "object");
+  return { v: 1, rows: rows.slice(-RETRO.keep), skip: Array.isArray(o.skip) ? o.skip.slice(-RETRO.keep).map(String) : [], ...(o.at ? { at: o.at } : {}) };
+}
+export interface RetroCell { family: string; rule: string; n: number; base: number; r: number; ecart: number; mieux: number; pire: number }
+/** Comparaison en paires (même trade, base contre règle), par famille puis toutes familles. */
+export function retroView(rows: RetroRow[]): RetroCell[] {
+  const out: RetroCell[] = [];
+  for (const fam of [...new Set(rows.map((x) => x.family))].sort().concat("toutes")) {
+    const rs = fam === "toutes" ? rows : rows.filter((x) => x.family === fam);
+    for (const rule of [...new Set(rs.flatMap((x) => Object.keys(x.r)))].sort()) {
+      const p = rs.filter((x) => typeof x.r[rule] === "number");
+      if (!p.length) continue;
+      const base = p.reduce((s, x) => s + x.base, 0) / p.length, r = p.reduce((s, x) => s + x.r[rule]!, 0) / p.length;
+      out.push({ family: fam, rule, n: p.length, base: r3(base), r: r3(r), ecart: r3(r - base), mieux: p.filter((x) => x.r[rule]! > x.base).length, pire: p.filter((x) => x.r[rule]! < x.base).length });
+    }
+  }
+  return out;
+}
