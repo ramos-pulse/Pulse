@@ -8,7 +8,8 @@ import { atr, giveBackShare, type Candle, type Side } from "./strategy.ts";
 
 export interface ExitTrade { kind: "spot" | "perps"; family: string; side: Side; entry: number; risk: number; peak: number | null; exit: number | null; openedAt: number; trailAtr: number;
   half?: number; hr?: number; hf?: number; tight?: number; tr?: number; tm?: number }
-export interface Rule { id: string; label: string; half?: { atR: number; frac: number }; tight?: { atR: number; mult: number }; target?: number; trail?: number }
+export interface Rule { id: string; label: string; half?: { atR: number; frac: number }; tight?: { atR: number; mult: number }; target?: number; trail?: number;
+  recul?: { minPeakR: number; share: number } } // 8/12 (P7) : recul depuis le meilleur (sur clôture, sortie à l'ouverture suivante)
 export const RULES: Rule[] = [
   { id: "serre2", label: "stop resserré dès 2 R", tight: { atR: 2, mult: 2 / 3 } },
   { id: "serre15", label: "stop resserré dès 1,5 R", tight: { atR: 1.5, mult: 2 / 3 } },
@@ -24,6 +25,9 @@ export const RULES: Rule[] = [
 export const AB_RULES: Rule[] = [
   { id: "suiv25", label: "stop suiveur 2,5 ATR", trail: 2.5 },
   { id: "suiv3", label: "stop suiveur 3 ATR", trail: 3 },
+  // 8/12 (P7) : recul depuis le meilleur, comparé en paires comme suiv25/suiv3 ; hors de RULES, donc jamais choisi par labBias
+  { id: "recul40", label: "recul de 40 % depuis le meilleur (après 1 R)", recul: { minPeakR: 1, share: 0.4 } },
+  { id: "recul50", label: "recul de 50 % depuis le meilleur (après 1 R)", recul: { minPeakR: 1, share: 0.5 } },
 ];
 export const EXIT_LAB = { minTrades: 5, minEdgeR: 0.2, maxBars: { "1h": 168, "15m": 384 } as Record<string, number>, giveBackHigh: 0.5, minPeakR: 1, keep: 300 };
 
@@ -40,12 +44,14 @@ export function giveBack(t: Pick<ExitTrade, "side" | "entry" | "risk" | "peak" |
  */
 export function replay(c: Candle[], t: ExitTrade, rule: Rule | null, maxBars: number, start = 0): number {
   const long = t.side === "long", dir = long ? 1 : -1, a = atr(c, 14);
-  let stop = t.entry - dir * t.risk, best = t.entry, size = 1, done = 0, partialBase = false, half = false;
+  let stop = t.entry - dir * t.risk, best = t.entry, size = 1, done = 0, partialBase = false, half = false, reculOut = false;
   const R = (px: number) => ((px - t.entry) * dir) / t.risk;
   const own: Rule = { id: "actuel", label: "", ...(t.half ? { half: { atR: t.hr ?? 2, frac: t.hf ?? 0.5 } } : {}), ...(t.tight ? { tight: { atR: t.tr ?? 2, mult: t.tm ?? 2 / 3 } } : {}) };
   const r = rule ? { ...own, ...rule } : own;
   for (let i = start + 1; i < c.length && i <= start + maxBars; i++) {
-    const k = c[i]!, hit = long ? k.l <= stop : k.h >= stop;
+    const k = c[i]!;
+    if (reculOut) return done + size * R(k.o); // 8/12 (P7) : décidé sur la clôture précédente, sorti à l'ouverture (aucune donnée future)
+    const hit = long ? k.l <= stop : k.h >= stop;
     if (hit) return done + size * R(long ? Math.min(k.o, stop) : Math.max(k.o, stop));
     const hiR = R(long ? k.h : k.l);
     if (r.target != null && hiR >= r.target) return done + size * r.target;
@@ -56,6 +62,7 @@ export function replay(c: Candle[], t: ExitTrade, rule: Rule | null, maxBars: nu
     }
     if (r.half && !half && hiR >= r.half.atR && t.kind === "perps") { half = true; done += size * r.half.frac * r.half.atR; size *= 1 - r.half.frac; stop = long ? Math.max(stop, t.entry) : Math.min(stop, t.entry); }
     best = long ? Math.max(best, k.c) : Math.min(best, k.c);
+    if (r.recul && R(best) >= r.recul.minPeakR && R(k.c) <= R(best) * (1 - r.recul.share)) reculOut = true;
     const bestR = R(best), m = r.tight ? (bestR >= r.tight.atR + 1 ? r.tight.mult * 0.75 : bestR >= r.tight.atR ? r.tight.mult : 1) : 1;
     const ch = best - dir * (r.trail ?? t.trailAtr) * m * (a[i] ?? 0);
     stop = long ? Math.max(stop, ch) : Math.min(stop, ch);

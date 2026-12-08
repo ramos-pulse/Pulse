@@ -390,3 +390,55 @@ test("moitié abandonnée après 3 refus (6/12, accord n° 4) : stop remonté au
   assert.equal(q.stop, beStop("long", stopBefore, q.entry, HL_RESEARCH_FEE), "stop = entrée + frais");
   assert.ok(q.stop! > q.entry, "le stop protège l'entrée");
 });
+
+// 8/12 (P7, décision de Ramos) : « recul depuis le meilleur » en réel. Pic ≥ 1 R puis R ≤ 0,6 × pic → fermeture reduceOnly « recul ».
+async function reculCase(t: Parameters<typeof openSol>[0], peakR: number, nowR: number, cfg: Record<string, unknown> = {}) {
+  (t.mock.timers as unknown as { reset: () => void }).reset(); // plusieurs cas dans un même test
+  const st = await openSol(t, cfg);
+  const mem = st.b.price_history as Mem, p = mem.positions.SOL! as Mem["positions"][string] & { initialRisk: number; peak?: number };
+  assert.ok(p.initialRisk > 0, "risque de départ connu");
+  p.peak = p.entry + peakR * p.initialRisk;
+  hl.mids.SOL = p.entry + nowR * p.initialRisk;
+  const closesBefore = hl.fills.filter((f) => f.dir === "Close").length;
+  return { ...st, p, closesBefore, closes: () => hl.fills.filter((f) => f.dir === "Close").length - closesBefore };
+}
+test("P7 : pic 2 R puis prix 1,1 R → une seule fermeture reduceOnly, raison « recul », pic et R de sortie notés", async (t) => {
+  const { b, s, trades, closes } = await reculCase(t, 2, 1.1);
+  const r = await runHlTick(s as never);
+  assert.equal(r, "close", String(b.last_message));
+  assert.equal(closes(), 1, "un seul ordre de fermeture");
+  assert.equal(hl.pos.SOL, undefined, "position fermée chez Hyperliquid");
+  const c = trades.filter((x) => x.action === "close");
+  assert.equal(c.length, 1); assert.equal(c[0]!.reason, "recul");
+  const rec = ((c[0]!.detail as { sorties: { recul: { pic_R: number; r_sortie: number } } }).sorties).recul;
+  assert.ok(Math.abs(rec.pic_R - 2) < 1e-6 && Math.abs(rec.r_sortie - 1.1) < 1e-6, JSON.stringify(rec));
+  await runHlTick(s as never);
+  assert.equal(closes(), 1, "aucun doublon au passage suivant");
+});
+test("P7 : pic 0,8 R → aucune fermeture ; pic 2 R et prix 1,3 R → aucune", async (t) => {
+  for (const [pk, now] of [[0.8, 0.3], [2, 1.3]] as const) {
+    const { b, s, trades, closes } = await reculCase(t, pk, now);
+    await runHlTick(s as never);
+    assert.equal(closes(), 0, `pic ${pk}, prix ${now}`); assert.ok((b.price_history as Mem).positions.SOL);
+    assert.equal(trades.filter((x) => x.action === "close").length, 0);
+  }
+});
+test("P7 : interrupteur coupé dans la config → aucune fermeture", async (t) => {
+  const { b, s, closes } = await reculCase(t, 2, 1.1, { recul: { on: false } });
+  await runHlTick(s as never);
+  assert.equal(closes(), 0); assert.ok((b.price_history as Mem).positions.SOL);
+});
+test("P7 : fermeture refusée puis acceptée → une seule fermeture ; avec une demande manuelle → une seule aussi", async (t) => {
+  const { b, s, trades, closes } = await reculCase(t, 2, 1.1);
+  hl.rejectMarket = "SOL";
+  await runHlTick(s as never);
+  assert.equal(closes(), 0); assert.ok((b.price_history as Mem).positions.SOL, "position suivie"); assert.ok(hl.orders.some((o) => o.coin === "SOL"), "stop en place");
+  hl.rejectMarket = "";
+  await runHlTick(s as never); await runHlTick(s as never);
+  assert.equal(closes(), 1); assert.equal(trades.filter((x) => x.action === "close").length, 1);
+  const m = await reculCase(t, 2, 1.1), done: string[] = [];
+  Object.assign(m.s, { closeRequests: new Set(["SOL"]), closeDone: (k: string) => done.push(k) });
+  await runHlTick(m.s as never); await runHlTick(m.s as never);
+  assert.equal(m.closes(), 1); const c = m.trades.filter((x) => x.action === "close");
+  assert.equal(c.length, 1); assert.equal(c[0]!.reason, "fermeture_manuelle", "la demande manuelle passe d'abord");
+});

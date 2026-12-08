@@ -111,3 +111,40 @@ test("P4 + T1 : une seule règle « rendu » (giveBack, seuil 0,5 R en observati
   assert.equal(giveBack(T({ peak: 101.5, exit: 100 })), null, "0,75 R : pas au labo");
   assert.equal(giveBack(T({ peak: 101.5, exit: 100 }), 0.5), 1);
 });
+
+// 8/12 (P7) : « recul depuis le meilleur ». Signal pur (réel) et règles recul40 / recul50 au labo (jamais choisies par labBias).
+import { loadPerpsConfig, reculSignal } from "../supabase/functions/pulse/engine/strategy.ts";
+test("P7 : reculSignal (long et short), seuils et interrupteur", () => {
+  const P = { on: true, minPeakR: 1, share: 0.4 };
+  assert.equal(reculSignal("long", 1, 0.01, 1.02, 1.011, P), true, "pic 2 R, prix 1,1 R");
+  assert.equal(reculSignal("long", 1, 0.01, 1.02, 1.013, P), false, "1,3 R");
+  assert.equal(reculSignal("long", 1, 0.01, 1.008, 1.003, P), false, "pic 0,8 R");
+  assert.equal(reculSignal("short", 1, 0.01, 0.98, 0.989, P), true, "short");
+  assert.equal(reculSignal("short", 1, 0.01, 0.98, 0.987, P), false);
+  assert.equal(reculSignal("long", 1, 0.01, 1.02, 1.011, { ...P, share: 0.5 }), false, "50 %");
+  assert.equal(reculSignal("long", 1, 0.01, 1.02, 1.011, { ...P, on: false }), false, "coupé");
+  for (const bad of [[0, 1.02, 1.011], [0.01, undefined, 1.011], [0.01, 1.02, Number.NaN]] as const)
+    assert.equal(reculSignal("long", 1, bad[0], bad[1], bad[2], P), false, "donnée manquante : rien");
+  assert.deepEqual(loadPerpsConfig({}).recul, { on: true, minPeakR: 1, share: 0.4 }, "activé par défaut");
+  assert.deepEqual(loadPerpsConfig({ recul: { on: false, minPeakR: 99, share: -1 } }).recul, { on: false, minPeakR: 1, share: 0.4 });
+  assert.equal(loadPerpsConfig({ recul: { minPeakR: 1.5, share: 0.5 } }).recul.share, 0.5);
+});
+test("P7 labo : recul40 et recul50 dans AB_RULES ; trade sous 1 R = la base ; sortie à l'ouverture suivante", () => {
+  const r40 = AB_RULES.find((r) => r.id === "recul40")!, r50 = AB_RULES.find((r) => r.id === "recul50")!;
+  assert.deepEqual(r40.recul, { minPeakR: 1, share: 0.4 }); assert.deepEqual(r50.recul, { minPeakR: 1, share: 0.5 });
+  assert.ok(!RULES.some((r) => r.recul), "hors de RULES");
+  const low = mk([...Array.from({ length: 21 }, () => 100), 100.5, 101, 101.5, 101, 100.2, 99.5, 99, 98.5, 98]);
+  assert.equal(replay(low, T(), r40, 200, 20), replay(low, T(), null, 200, 20), "jamais +1 R : exactement la base");
+  // clôtures +2 R (104) puis +1,1 R (102,2) : sortie à l'ouverture de la bougie suivante
+  const path = [...Array.from({ length: 21 }, () => 100), 102, 104, 102.2, 102.5, 90];
+  const c = mk(path);
+  assert.equal(replay(c, T({ trailAtr: 20 }), r40, 200, 20), (c[24]!.o - 100) / 2);
+  const c2 = mk([...path.slice(0, 25), 130, 140]); // bougies après la sortie changées : même résultat
+  assert.equal(replay(c2, T({ trailAtr: 20 }), r40, 200, 20), replay(c, T({ trailAtr: 20 }), r40, 200, 20));
+});
+test("P7 labo : labBias inchangé quand recul40 est la meilleure", () => {
+  const cells = { "perps|tendance": { n: 6, base: 0, rules: { serre2: 0.3, moitie2: 0.1 }, giveN: 0, give: 0 } };
+  const ref = labBias({ v: 1, done: [], cells });
+  assert.deepEqual(labBias({ v: 1, done: [], cells: { "perps|tendance": { ...cells["perps|tendance"], ab: { recul40: { n: 6, base: 0, r: 60 } } } } }), ref);
+  assert.deepEqual(labBias({ v: 1, done: [], cells: { "perps|tendance": { ...cells["perps|tendance"], rules: { ...cells["perps|tendance"].rules, recul40: 60 } } } }), ref);
+});

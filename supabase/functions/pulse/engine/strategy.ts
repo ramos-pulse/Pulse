@@ -484,7 +484,8 @@ export function perpsSizing(equity: number, usdc: number, entry: number, stop: n
 export type PerpsMode = "normal" | "agressif";
 export interface PerpsConfig { mode: PerpsMode; aggr: number; maxLev: number; pilotAggressive: boolean; bias: number; trend: Params | null; source?: string; autopilot: boolean;
   plans: PerpsPlan[]; plan: PerpsPlan | null; // plans : une stratégie par marché (SOL, ETH, BTC) ; plan = la première (compatibilité)
-  maxPositions: number; vaultPct: number; partialTp: boolean; extraSoft: boolean; dailyStop: boolean; carousel: boolean; half: boolean; lossPause: boolean } // bias : -100 = shorts seulement, 0 = équilibré, +100 = longs seulement
+  maxPositions: number; vaultPct: number; partialTp: boolean; extraSoft: boolean; dailyStop: boolean; carousel: boolean; half: boolean; lossPause: boolean;
+  recul: ReculParams } // 8/12 (P7) : recul depuis le meilleur, en réel // bias : -100 = shorts seulement, 0 = équilibré, +100 = longs seulement
 
 /** Mode agressif : risque doublé (plafond 3 %), levier jusqu'à x5, perte max 8 %/jour, trade même sans réglage validé. */
 export const AGGRESSIVE = { riskMult: 2, maxRisk: 0.03, maxLeverage: 5, dailyLoss: 0.08 };
@@ -523,7 +524,7 @@ export function loadPerpsConfig(raw: unknown): PerpsConfig {
   return { mode: aggr >= AGGR_AGGRESSIVE ? "agressif" : "normal", aggr, maxLev, pilotAggressive: o.pilotAggressive === true,
     bias: Number.isFinite(bias) ? Math.round(Math.min(100, Math.max(-100, bias))) : 0,
     trend: sanitizeTrend(o.trend), ...(typeof o.source === "string" ? { source: o.source.slice(0, 120) } : {}),
-    autopilot: o.autopilot === true, extraSoft: o.extraSoft === true, dailyStop: o.dailyStop === true, lossPause: o.lossPause !== false, carousel: o.carousel !== false, half: o.half !== false, ...plansOf(o), ...protections(o) };
+    autopilot: o.autopilot === true, extraSoft: o.extraSoft === true, dailyStop: o.dailyStop === true, lossPause: o.lossPause !== false, carousel: o.carousel !== false, half: o.half !== false, recul: reculOf(o.recul), ...plansOf(o), ...protections(o) };
 }
 
 /** Une stratégie par marché, PERPS_PLANS_MAX au maximum. Reprend l'ancien champ `plan` s'il n'y a pas encore de liste. */
@@ -592,6 +593,7 @@ export interface Position {
   snaps?: [number, number][]; // 6/12 (accord 9) : instantanés [heure, prix], toutes les 15 min, 48 au plus (observation)
   iaP?: number;              // 29/11 : avis de l'IA prédictive à l'entrée (probabilité, sur papier)
   peak?: number;             // 29/11 : meilleur prix atteint depuis l'entrée (apprentissage des sorties)
+  recul?: { pic_R: number; r_sortie: number }; // 8/12 (P7) : noté à la fermeture « recul » (pic et R au moment de la décision)
   trough?: number;           // 29/11 : pire prix atteint depuis l'entrée (relevé à chaque passage)
   runnerSince?: number;
   stopPx?: number;           // Hyperliquid : niveau de ce stop
@@ -972,6 +974,29 @@ export function sameSideRisk(held: { side?: Side; entry?: number; stop?: number 
   return { mult: open < SAME_SIDE.max ? 1 : open < SAME_SIDE.hardMax ? SAME_SIDE.extraRisk : 0, open };
 }
 /** 29/11 : meilleur prix atteint dans le sens de la position (gain maximal), suivi à chaque passage. */
+/**
+ * 8/12 (P7, décision de Ramos, en réel) : « recul depuis le meilleur ». Dès que le meilleur gain depuis l'entrée (pic, suivi par
+ * trackPeak) a atteint minPeakR, la position est fermée si le R actuel est ≤ (1 − share) × pic en R. Interrupteur dans la config
+ * (`recul.on`), activé par défaut. Donnée manquante (risque, pic ou prix) → jamais de fermeture.
+ */
+export interface ReculParams { on: boolean; minPeakR: number; share: number }
+export const RECUL: ReculParams = { on: true, minPeakR: 1, share: 0.4 };
+export function reculOf(raw: unknown): ReculParams {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Partial<Record<keyof ReculParams, unknown>>;
+  const m = Number(o.minPeakR), sh = Number(o.share);
+  return { on: o.on !== false, minPeakR: m >= 0.5 && m <= 5 ? m : RECUL.minPeakR, share: sh >= 0.1 && sh <= 0.9 ? sh : RECUL.share };
+}
+/** Pic et R actuels en multiples du risque de départ, ou null si une donnée manque. */
+export function reculR(side: Side, entry: number, risk: number | undefined, peak: number | undefined, price: number): { pic_R: number; r: number } | null {
+  if (!(risk! > 0) || !(entry > 0) || !Number.isFinite(peak) || !Number.isFinite(price) || !(price > 0)) return null;
+  const dir = side === "long" ? 1 : -1;
+  return { pic_R: ((peak! - entry) * dir) / risk!, r: ((price - entry) * dir) / risk! };
+}
+export function reculSignal(side: Side, entry: number, risk: number | undefined, peak: number | undefined, price: number, P: ReculParams): boolean {
+  if (!P.on) return false;
+  const x = reculR(side, entry, risk, peak, price);
+  return x != null && x.pic_R >= P.minPeakR && x.r <= x.pic_R * (1 - P.share);
+}
 export const trackPeak = (side: Side, peak: number | undefined, entry: number, price: number) => side === "long" ? Math.max(peak ?? entry, price) : Math.min(peak ?? entry, price);
 /** 29/11 : pire prix atteint depuis l'entrée (le « creux » de la position, affiché dans l'appli à côté du meilleur). */
 export const trackTrough = (side: Side, trough: number | undefined, entry: number, price: number) => side === "long" ? Math.min(trough ?? entry, price) : Math.max(trough ?? entry, price);
@@ -988,7 +1013,7 @@ export function giveBackShare(t: { side: Side; entry: number; risk: number; peak
 export const RENDU_MIN_R = 0.5;
 
 /** 29/11 : ce que l'apprentissage des sorties garde d'une position fermée (dans le détail du trade). */
-export function exitRecord(p: { side?: Side; entry?: number; initialRisk?: number; openedAt?: number; peak?: number; strategy?: string; posInterval?: Interval; posParams?: unknown; prolongs?: number; worstStopR?: number; halfPx?: number; snaps?: [number, number][] } | undefined, exitPx: number | undefined, now = Date.now()) {
+export function exitRecord(p: { side?: Side; entry?: number; initialRisk?: number; openedAt?: number; peak?: number; recul?: { pic_R: number; r_sortie: number }; strategy?: string; posInterval?: Interval; posParams?: unknown; prolongs?: number; worstStopR?: number; halfPx?: number; snaps?: [number, number][] } | undefined, exitPx: number | undefined, now = Date.now()) {
   if (!p?.entry || !p.side) return {};
   const pp = (p.posParams ?? {}) as Record<string, unknown>, keep: Record<string, unknown> = {};
   for (const k of ["trailAtr", "half", "hr", "hf", "tight", "tr", "tm"]) if (pp[k] != null) keep[k] = pp[k];
@@ -1001,7 +1026,7 @@ export function exitRecord(p: { side?: Side; entry?: number; initialRisk?: numbe
   const obs = { r_atteint: rx != null ? r3(rx) : null, rendu: (() => { const g = giveBackShare({ side: p.side!, entry: p.entry!, risk, peak: p.peak, exit: exitPx }, RENDU_MIN_R); return g != null ? r3(g) : null; })(),
     heure: new Date(now).getUTCHours(), elan: rx != null && ra != null ? r3(rx - ra) : null,
     ...(p.snaps?.length && risk > 0 ? { instantanes: p.snaps.map(([t, px]) => [Math.round((t - (p.openedAt ?? t)) / 60_000), r3(R(px)!)]) } : {}) };
-  return { ...(p.prolongs ? { prolongations: p.prolongs, stop_pire_R: p.worstStopR ?? null } : {}), sorties: { sens: p.side, entree: p.entry, risque: p.initialRisk ?? null, ouvert: p.openedAt ?? null, pic: p.peak ?? null, sortie: exitPx ?? null, famille: p.strategy ?? "tendance", iv: p.posInterval ?? "1h", reglages: keep, ...(p.halfPx ? { moitie_px: p.halfPx } : {}) /* 6/12 (P4) */, ...obs } };
+  return { ...(p.prolongs ? { prolongations: p.prolongs, stop_pire_R: p.worstStopR ?? null } : {}), sorties: { sens: p.side, entree: p.entry, risque: p.initialRisk ?? null, ouvert: p.openedAt ?? null, pic: p.peak ?? null, sortie: exitPx ?? null, famille: p.strategy ?? "tendance", iv: p.posInterval ?? "1h", reglages: keep, ...(p.halfPx ? { moitie_px: p.halfPx } : {}) /* 6/12 (P4) */, ...(p.recul ? { recul: p.recul } : {}) /* 8/12 (P7) */, ...obs } };
 }
 
 /** 6/12 (accord 9 + P2 étape 1) : instantanés de prix d'une position, un toutes les 15 min, 48 au plus (12 h), sans aucune décision. */

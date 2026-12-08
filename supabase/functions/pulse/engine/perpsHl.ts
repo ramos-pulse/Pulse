@@ -17,7 +17,7 @@ import {
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, EDGE_FAMILIES, FAMILY_NAMES, expectedMove, needsFunding, runnerStop, keepStop, RUNNER, type FundingParams } from "./setups.ts";
-import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, snapPush, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
+import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, snapPush, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, reculR, reculSignal, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
 
 type Admin = Store;
 type PerpsRow = BotState;
@@ -392,7 +392,8 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const manual = admin.closeRequests?.has(p.key) ? "fermeture_manuelle" : null; // 29/11 : bouton « Fermer ce trade »
       const exit = manual ?? (isRangePos
         ? ((p.side === "long" ? price <= (p.stop ?? 0) : price >= (p.stop ?? Infinity)) ? (p.runner ? "trailing_stop" : "stop_loss") : hitTarget ? "objectif" : rangeOut)
-        : exitCheck({ side: p.side, entry, price, stop: p.stop ?? entry, initialRisk: p.initialRisk ?? entry * 0.03, openedAt: p.openedAt ?? now, interval: iv }, now));
+        : exitCheck({ side: p.side, entry, price, stop: p.stop ?? entry, initialRisk: p.initialRisk ?? entry * 0.03, openedAt: p.openedAt ?? now, interval: iv }, now))
+        ?? (reculSignal(p.side, entry, p.initialRisk, p.peak, price, cfg.recul) ? "recul" : null); // 8/12 (P7) : en dernier, après les autres sorties
       if (exit) {
         const tpGone = p.tpOid ? await hlCancel(creds.key, asset, p.tpOid).then(() => true, () => false) : false; // 29/11 : l'objectif faiseur d'abord (sinon il resterait seul)
         try { await hlMarketOrder(creds.key, asset, p.side === "short", o.size, price, true); }
@@ -404,6 +405,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
           message = `⚠ ${p.key} : fermeture refusée (${why}), position suivie avec son stop, nouvel essai au prochain passage.`;
           continue;
         }
+        if (exit === "recul") { const x = reculR(p.side, entry, p.initialRisk, p.peak, price); if (x) p.recul = { pic_R: Math.round(x.pic_R * 1000) / 1000, r_sortie: Math.round(x.r * 1000) / 1000 }; } // 8/12 (P7) : trace
         if (p.stopOid) await hlCancel(creds.key, asset, p.stopOid).catch(() => null);
         const rc = await realizedClose(creds.account, p.key, p.openedAt ?? now - 86_400_000);
         message = recordClose(admin, mem, cfg, p.key, value, rc?.pnl ?? null, exit, exitPxAfterHalf(rc?.exitPx, rc?.closedSz, p.halfPx, p.halfSz));
@@ -597,7 +599,7 @@ function label(reason?: string) {
   return reason === "stop_hl" ? "stop posé chez Hyperliquid" : reason === "fermee_ailleurs" ? "fermée hors du bot (ou liquidée)" : reason === "objectif" ? "objectif atteint"
     : reason === "trailing_stop" ? "stop suiveur, gain protégé" : reason === "stop_loss" ? "stop loss" : reason === "time_stop" ? "position sans élan"
     : reason === "orb_temps" ? "ORB : objectif non atteint à temps" : reason === "vwap_atteint" ? "retour au prix moyen du jour (VWAP) atteint" : reason === "vwap_temps" ? "VWAP : fin de journée sans retour"
-    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "objectif_faiseur" ? "objectif atteint (ordre faiseur chez Hyperliquid)" : reason === "rebond_temps" ? "rebond : délai écoulé" : reason === "retournement_temps" ? "retournement en V : délai écoulé" : reason === "arrondi_temps" ? "fond arrondi : délai écoulé" : reason === "tasse_temps" ? "tasse avec anse : délai écoulé" : reason === "bump_temps" ? "bump-and-run : délai écoulé" : reason === "funding_suiveur_temps" ? "funding laissé courir : durée maximale" : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason ?? "sortie";
+    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "objectif_faiseur" ? "objectif atteint (ordre faiseur chez Hyperliquid)" : reason === "rebond_temps" ? "rebond : délai écoulé" : reason === "retournement_temps" ? "retournement en V : délai écoulé" : reason === "arrondi_temps" ? "fond arrondi : délai écoulé" : reason === "tasse_temps" ? "tasse avec anse : délai écoulé" : reason === "bump_temps" ? "bump-and-run : délai écoulé" : reason === "funding_suiveur_temps" ? "funding laissé courir : durée maximale" : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason === "recul" ? "recul depuis le meilleur gain (règle P7)" : reason ?? "sortie";
 }
 function errStreak(admin: Admin, mem: Memory, who: string, msg: string) {
   mem.errStreak = (mem.errStreak ?? 0) + 1;
