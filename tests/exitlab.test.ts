@@ -148,3 +148,48 @@ test("P7 labo : labBias inchangé quand recul40 est la meilleure", () => {
   assert.deepEqual(labBias({ v: 1, done: [], cells: { "perps|tendance": { ...cells["perps|tendance"], ab: { recul40: { n: 6, base: 0, r: 60 } } } } }), ref);
   assert.deepEqual(labBias({ v: 1, done: [], cells: { "perps|tendance": { ...cells["perps|tendance"], rules: { ...cells["perps|tendance"].rules, recul40: 60 } } } }), ref);
 });
+
+// 8/12 (accord T3) : test anti-avenir du rejeu. Pour chaque règle de AB_RULES (et la base), le R ne doit dépendre
+// que des bougies jusqu'à la sortie : on remplace la suite par des prix absurdes, puis on la supprime.
+const Q = 900_000;
+function walk(seed: number, n: number) {
+  let s = seed >>> 0, px = 1.02;
+  const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+  return Array.from({ length: n }, (_, i) => {
+    const o = px; px = Math.max(0.2, px * (1 + (rnd() - 0.48) * 0.02));
+    return { t: i * Q, o, h: Math.max(o, px) * (1 + rnd() * 0.004), l: Math.min(o, px) * (1 - rnd() * 0.004), c: px, v: 1 };
+  });
+}
+const absurd = (c: ReturnType<typeof walk>, from: number, up = true) => c.map((k, i) => (i <= from ? k : up ? { ...k, o: 40, h: 60, l: 30, c: 50 + (i % 3) } : { ...k, o: 0.05, h: 0.06, l: 0.01, c: 0.02 + (i % 3) / 100 }));
+/** Plus petite bougie après laquelle la suite ne change plus le R (la bougie de sortie). */
+function exitBar(c: ReturnType<typeof walk>, t: ExitTrade, rule: (typeof AB_RULES)[number] | null, maxBars: number, start: number) {
+  const full = replay(c, t, rule, maxBars, start);
+  for (let j = start + 1; j < c.length; j++) if (replay(absurd(c, j), t, rule, maxBars, start) === full && replay(absurd(c, j, false), t, rule, maxBars, start) === full) return j;
+  return c.length - 1;
+}
+test("T3 — rejeu anti-avenir : le R ne bouge pas quand on supprime les bougies après la sortie (AB_RULES et base)", () => {
+  let exits = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    const c = walk(seed, 260), start = 20, e0 = c[start]!.c;
+    for (const side of ["long", "short"] as const) {
+      const t: ExitTrade = { kind: "perps", family: "tendance", side, entry: e0, risk: e0 * 0.01, peak: null, exit: null, openedAt: start * Q, trailAtr: 3 };
+      for (const rule of [null, ...AB_RULES]) {
+        const full = replay(c, t, rule, 200, start), e = exitBar(c, t, rule, 200, start);
+        assert.equal(replay(c.slice(0, e + 1), t, rule, 200, start), full, `graine ${seed} ${side} ${rule?.id ?? "base"} : bougies supprimées après ${e}`);
+        assert.equal(replay(absurd(c, e, false), t, rule, 200, start), full, `graine ${seed} ${side} ${rule?.id ?? "base"} : suite absurde après ${e}`);
+        if (e < Math.min(c.length - 1, start + 200)) exits++;
+      }
+    }
+  }
+  assert.ok(exits > 200, `assez de sorties réelles testées (${exits})`);
+});
+test("T3 — recul : décidé sur la clôture, sorti à l'ouverture suivante, rien après", () => {
+  const closes = [...Array(20).fill(1), 1.005, 1.01, 1.02, 1.03, 1.025, 1.012, 1.011, 1.04, 1.06];
+  const c = closes.map((x, i) => ({ t: i * Q, o: i ? closes[i - 1]! : x, h: x + 0.0005, l: x - 0.0005, c: x, v: 1 }));
+  c[26] = { ...c[26]!, o: 1.0105 };
+  const t: ExitTrade = { kind: "perps", family: "tendance", side: "long", entry: 1, risk: 0.02, peak: null, exit: null, openedAt: 19 * Q, trailAtr: 50 };
+  const r40 = AB_RULES.find((r) => r.id === "recul40")!;
+  const full = replay(c, t, r40, 100, 19);
+  assert.ok(Math.abs(full - 0.525) < 1e-9, `sortie à l'ouverture de la bougie 26 (${full})`);
+  assert.equal(replay(c.slice(0, 27), t, r40, 100, 19), full);
+});
