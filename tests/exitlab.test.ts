@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AB_RULES, addToLab, giveBack, labBias, labView, loadRetro, newLab, replay, retroRow, retroView, RULES, type ExitTrade, type LabState } from "../supabase/functions/pulse/engine/exitlab.ts";
+import { AB_RULES, addToLab, RETRO, retroTodo, giveBack, labBias, labView, loadRetro, newLab, replay, retroRow, retroView, RULES, type ExitTrade, type LabState } from "../supabase/functions/pulse/engine/exitlab.ts";
 import { exitParams, exitRecord, sanitizeTrend, tightMult } from "../supabase/functions/pulse/engine/strategy.ts";
 import { sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
 import { applyExitBias, randomCandidate, seeded, setExitBias } from "../supabase/functions/pulse/engine/research.ts";
@@ -216,22 +216,22 @@ test("C1 — be07 : pic 0,8 R puis retour → 0 R ; pic 0,6 R → −1 R ; hors 
 test("exit_retro : une ligne par trade, base + chaque règle de AB_RULES, anti-avenir", () => {
   const c = walk(11, 300), start = 20, e0 = c[start]!.c;
   const t: ExitTrade = { kind: "perps", family: "squeeze", side: "short", entry: e0, risk: e0 * 0.01, peak: null, exit: null, openedAt: start * Q, trailAtr: 3 };
-  const row = retroRow("7", t, c, start)!;
+  const row = retroRow("7", t, c, start, "15m")!;
   assert.equal(row.id, "7"); assert.equal(row.family, "squeeze");
   assert.deepEqual(Object.keys(row.r).sort(), AB_RULES.map((r) => r.id).sort());
   assert.equal(row.base, Math.round(replay(c, t, null, 384, start) * 1000) / 1000);
   const e = Math.max(exitBar(c, t, null, 384, start), ...AB_RULES.map((r) => exitBar(c, t, r, 384, start)));
   assert.ok(e < c.length - 1, "toutes les règles sont sorties avant la fin");
-  assert.deepEqual(retroRow("7", t, c.slice(0, e + 1), start), row, "bougies supprimées après la dernière sortie");
-  assert.deepEqual(retroRow("7", t, absurd(c, e), start), row, "suite absurde après la dernière sortie");
-  assert.equal(retroRow("8", t, c.slice(0, start + 2), start), null, "pas assez de bougies : pas de ligne");
-  assert.equal(retroRow("9", { ...t, risk: 0 }, c, start), null, "risque inconnu : pas de ligne");
+  assert.deepEqual(retroRow("7", t, c.slice(0, e + 1), start, "15m"), row, "bougies supprimées après la dernière sortie");
+  assert.deepEqual(retroRow("7", t, absurd(c, e), start, "15m"), row, "suite absurde après la dernière sortie");
+  assert.equal(retroRow("8", t, c.slice(0, start + 2), start, "15m"), null, "pas assez de bougies : pas de ligne");
+  assert.equal(retroRow("9", { ...t, risk: 0 }, c, start, "15m"), null, "risque inconnu : pas de ligne");
 });
 test("exit_retro : comparaison en paires par famille (et toutes familles), état borné", () => {
   const rows = [
-    { id: "1", family: "tendance", side: "long" as const, base: -1, r: { be07: 0, suiv3: -1 } },
-    { id: "2", family: "tendance", side: "short" as const, base: 2, r: { be07: 2, suiv3: 1 } },
-    { id: "3", family: "squeeze", side: "long" as const, base: 1, r: { be07: 1.5, suiv3: 1 } },
+    { id: "1", iv: "15m", family: "tendance", side: "long" as const, base: -1, r: { be07: 0, suiv3: -1 } },
+    { id: "2", iv: "1h", family: "tendance", side: "short" as const, base: 2, r: { be07: 2, suiv3: 1 } },
+    { id: "3", iv: "15m", family: "squeeze", side: "long" as const, base: 1, r: { be07: 1.5, suiv3: 1 } },
   ];
   const v = retroView(rows);
   const tb = v.find((x) => x.family === "tendance" && x.rule === "be07")!;
@@ -241,4 +241,28 @@ test("exit_retro : comparaison en paires par famille (et toutes familles), état
   const st = loadRetro({ rows: [...rows, { id: "x" }], skip: ["4", 5] });
   assert.equal(st.rows.length, 3, "ligne illisible écartée"); assert.deepEqual(st.skip, ["4", "5"]);
   assert.deepEqual(loadRetro(null), { v: 1, rows: [], skip: [] });
+});
+
+// 9/12 (accord T1) : le rejeu rétroactif prend les bougies de l'intervalle du trade (15 min ou 1 h), comme le labo.
+test("exit_retro : intervalle du trade (1 h borné à 168 bougies), lignes sans intervalle écartées", () => {
+  // prix plat jusqu'à la bougie start+168, puis +5 R : en 1 h le rejeu s'arrête à 168 bougies (0 R) ; en 15 min il voit la hausse
+  const start = 20, n = start + 300;
+  const c = Array.from({ length: n }, (_, i) => { const px = i <= start + 168 ? 1 : 1.1; return { t: i * H, o: px, h: px + 0.003, l: px - 0.003, c: px, v: 1 }; });
+  const t: ExitTrade = { kind: "perps", family: "tendance", side: "long", entry: 1, risk: 0.02, peak: null, exit: null, openedAt: start * H, trailAtr: 3 };
+  const h1 = retroRow("1", t, c, start, "1h")!, q = retroRow("1", t, c, start, "15m")!;
+  assert.equal(h1.iv, "1h"); assert.equal(q.iv, "15m");
+  assert.equal(h1.base, 0, "1 h : 168 bougies au plus");
+  assert.equal(h1.base, Math.round(replay(c, t, null, 168, start) * 1000) / 1000);
+  assert.ok(q.base > 4, "15 min : 384 bougies, la hausse est vue");
+  const st = loadRetro({ rows: [h1, q, { ...q, id: "2", iv: undefined }, { ...q, id: "3", iv: "5m" }], skip: [] });
+  assert.deepEqual(st.rows.map((x) => x.id + x.iv), ["11h", "115m"], "ligne sans intervalle (ou inconnu) écartée : rejouée au cycle suivant");
+});
+// 9/12 (accord T2) : rejeu plus rapide, 12 trades au plus par cycle (lectures de bougies seulement).
+test("exit_retro : 12 trades au plus par cycle, déjà vus exclus", () => {
+  assert.equal(RETRO.perCycle, 12);
+  const all = Array.from({ length: 30 }, (_, i) => ({ id: i }));
+  const todo = retroTodo(all, new Set(["0", "1"]));
+  assert.equal(todo.length, 12);
+  assert.deepEqual(todo.map((x) => x.id), Array.from({ length: 12 }, (_, i) => i + 2));
+  assert.equal(retroTodo(all.slice(0, 5), new Set()).length, 5);
 });

@@ -152,22 +152,28 @@ export function manualView(trades: ManualTrade[], keep = 10): ManualView {
 }
 
 // ------------------------------------------------------------------ REJEU RÉTROACTIF (8/12, accord « exit_retro », P5 du 7/12)
-// Passe séparée du labo : chaque trade fermé du bot 2 (30 j) est rejoué une fois sur ses bougies 15 min, base contre chaque
+// Passe séparée du labo : chaque trade fermé du bot 2 (30 j) est rejoué une fois sur les bougies de son intervalle (15 min ou 1 h, 9/12), base contre chaque
 // règle de AB_RULES. Papier seulement : aucun ordre, aucune orientation du chercheur. Résultats en R, hors frais.
-export interface RetroRow { id: string; family: string; side: Side; base: number; r: Record<string, number> }
+export interface RetroRow { id: string; iv: string; family: string; side: Side; base: number; r: Record<string, number> }
 export interface RetroState { v: 1; rows: RetroRow[]; skip: string[]; at?: string }
-export const RETRO = { iv: "15m", keep: 400, perCycle: 4 };
+export const RETRO = { keep: 400, perCycle: 12 }; // 9/12 (T2) : 12 trades par cycle (4 avant), lectures de bougies seulement
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
-export function retroRow(id: string, t: ExitTrade, candles: Candle[] | null, start: number): RetroRow | null {
+/** 9/12 (T1) : rejoué sur les bougies de l'intervalle du trade (iv), borné comme le labo (EXIT_LAB.maxBars[iv]). */
+export function retroRow(id: string, t: ExitTrade, candles: Candle[] | null, start: number, iv: string): RetroRow | null {
   if (!candles || candles.length <= start + 2 || !(t.risk > 0) || !(t.entry > 0)) return null;
-  const maxBars = EXIT_LAB.maxBars[RETRO.iv]!;
+  const maxBars = EXIT_LAB.maxBars[iv];
+  if (!maxBars) return null;
   const r: Record<string, number> = {};
   for (const rule of AB_RULES) r[rule.id] = r3(replay(candles, t, rule, maxBars, start));
-  return { id, family: t.family, side: t.side, base: r3(replay(candles, t, null, maxBars, start)), r };
+  return { id, iv, family: t.family, side: t.side, base: r3(replay(candles, t, null, maxBars, start)), r };
+}
+/** Trades à rejouer ce cycle : ceux pas encore vus, RETRO.perCycle au plus (lectures de bougies seulement). */
+export function retroTodo<T extends { id: number | string }>(all: T[], seen: Set<string>): T[] {
+  return all.filter((t) => !seen.has(String(t.id))).slice(0, RETRO.perCycle);
 }
 export function loadRetro(raw: unknown): RetroState {
   const o = (raw && typeof raw === "object" ? raw : {}) as Partial<RetroState>;
-  const rows = (Array.isArray(o.rows) ? o.rows : []).filter((x): x is RetroRow => !!x && typeof x === "object" && typeof (x as RetroRow).base === "number" && !!(x as RetroRow).r && typeof (x as RetroRow).r === "object");
+  const rows = (Array.isArray(o.rows) ? o.rows : []).filter((x): x is RetroRow => !!x && typeof x === "object" && typeof (x as RetroRow).base === "number" && !!(x as RetroRow).r && typeof (x as RetroRow).r === "object" && !!EXIT_LAB.maxBars[(x as RetroRow).iv]); // 9/12 (T1) : sans intervalle → rejouée
   return { v: 1, rows: rows.slice(-RETRO.keep), skip: Array.isArray(o.skip) ? o.skip.slice(-RETRO.keep).map(String) : [], ...(o.at ? { at: o.at } : {}) };
 }
 export interface RetroCell { family: string; rule: string; n: number; base: number; r: number; ecart: number; mieux: number; pire: number }
