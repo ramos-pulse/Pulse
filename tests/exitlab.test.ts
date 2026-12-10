@@ -264,7 +264,7 @@ test("exit_retro : intervalle du trade (1 h borné à 168 bougies), lignes sans 
 test("exit_retro : 12 trades au plus par cycle, déjà vus exclus", () => {
   assert.equal(RETRO.perCycle, 12);
   const all = Array.from({ length: 30 }, (_, i) => ({ id: i }));
-  const todo = retroTodo(all, new Set(["0", "1"]));
+  const todo = retroTodo(all, new Set(["0", "1"]), Date.UTC(2026, 11, 12)); // 10/12 tour 2 (T4) : hors de la fenêtre de rattrapage
   assert.equal(todo.length, 12);
   assert.deepEqual(todo.map((x) => x.id), Array.from({ length: 12 }, (_, i) => i + 2));
   assert.equal(retroTodo(all.slice(0, 5), new Set()).length, 5);
@@ -428,4 +428,15 @@ test("T2 — panne de lecture : trade retenté au cycle suivant ; sans bougies :
   assert.deepEqual(st.rows.map((x) => x.id), ["7"]); assert.equal(st.essais?.["7"], undefined, "réussi : compteur effacé");
   const back = loadRetro(JSON.parse(JSON.stringify({ ...st, essais: { "8": 1, "9": "x" } })));
   assert.deepEqual(back.essais, { "8": 1 }, "compteur gardé d'un cycle à l'autre, valeurs illisibles écartées");
+});
+// 10/12 tour 2 (T4, accord) : rejeu accéléré pour la journée — 30 trades par cycle tant qu'il reste plus de 12 trades à rejouer,
+// puis retour à 12 ; fenêtre limitée (fin le 11/12 à 23:00 UTC), ensuite 12 comme avant.
+test("T4 — 30 trades par cycle pendant le rattrapage du 10/12, puis 12", () => {
+  const all = Array.from({ length: 88 }, (_, i) => ({ id: i })), today = Date.UTC(2026, 11, 10, 12), after = Date.UTC(2026, 11, 12);
+  assert.equal(retroTodo(all, new Set(), today).length, 30, "rattrapage : 30");
+  assert.equal(retroTodo(all, new Set(all.slice(0, 80).map((x) => String(x.id))), today).length, 8, "fin du rattrapage : le reste");
+  assert.equal(retroTodo(all.concat({ id: 99 }), new Set(all.map((x) => String(x.id))), today).length, 1);
+  assert.equal(retroTodo(all, new Set(all.slice(0, 70).map((x) => String(x.id))), today).length, 18, "plus de 12 restants : jusqu'à 30");
+  assert.equal(retroTodo(all, new Set(), after).length, 12, "après la fenêtre : 12 comme avant");
+  assert.equal(RETRO.perCycle, 12);
 });

@@ -177,7 +177,7 @@ export function manualView(trades: ManualTrade[], keep = 10): ManualView {
 // règle de AB_RULES. Papier seulement : aucun ordre, aucune orientation du chercheur. Résultats en R, hors frais.
 export interface RetroRow { id: string; iv: string; family: string; side: Side; base: number; r: Record<string, number> }
 export interface RetroState { v: 1; rows: RetroRow[]; skip: string[]; at?: string; essais?: Record<string, number> }
-export const RETRO = { keep: 400, perCycle: 12, maxEssais: 3 }; // 9/12 (T2) : 12 trades par cycle (4 avant), lectures de bougies seulement
+export const RETRO = { keep: 400, perCycle: 12, maxEssais: 3, rattrapage: 30, rattrapageFin: Date.UTC(2026, 11, 11, 23) }; // 10/12 tour 2 (T4) : 30 par cycle pendant le rattrapage, jusqu'au 11/12 23:00 UTC // 9/12 (T2) : 12 trades par cycle (4 avant), lectures de bougies seulement
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 /** 9/12 (T1) : rejoué sur les bougies de l'intervalle du trade (iv), borné comme le labo (EXIT_LAB.maxBars[iv]). */
 /** 10/12 (P1, accord) : entrée sur repli, en rejeu rétroactif seulement (aucun ordre réel, jamais dans RULES ni AB_RULES).
@@ -243,9 +243,11 @@ export function retroRow(id: string, t: ExitTrade, candles: Candle[] | null, sta
   if (below !== null) r.e1 = t.side === "long" && below ? 0 : base;
   return { id, iv, family: t.family, side: t.side, base, r };
 }
-/** Trades à rejouer ce cycle : ceux pas encore vus, RETRO.perCycle au plus (lectures de bougies seulement). */
-export function retroTodo<T extends { id: number | string }>(all: T[], seen: Set<string>): T[] {
-  return all.filter((t) => !seen.has(String(t.id))).slice(0, RETRO.perCycle);
+/** Trades à rejouer ce cycle : ceux pas encore vus, RETRO.perCycle au plus (lectures de bougies seulement).
+ *  10/12 tour 2 (T4) : 30 tant qu'il en reste plus de 12 et avant RETRO.rattrapageFin ; ensuite 12 comme avant. */
+export function retroTodo<T extends { id: number | string }>(all: T[], seen: Set<string>, now = Date.now()): T[] {
+  const todo = all.filter((t) => !seen.has(String(t.id)));
+  return todo.slice(0, todo.length > RETRO.perCycle && now < RETRO.rattrapageFin ? RETRO.rattrapage : RETRO.perCycle);
 }
 /** 10/12 tour 2 : valeurs exigées sur chaque ligne (E1 à part : absente si BTC inconnu). Une règle ajoutée → lignes rejouées. */
 const RETRO_KEYS = [...RETRO_RULES.map((r) => r.id), ...ENTRY_RULES.map((r) => r.id)];

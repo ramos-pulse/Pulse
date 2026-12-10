@@ -1492,7 +1492,7 @@ async function runExitRetro(): Promise<string> {
     .gt("created_at", new Date(now - 30 * 86_400_000).toISOString()).order("created_at", { ascending: false }).limit(400);
   if (error) throw new Error(error.message);
   const all = ((data ?? []) as { id: number | string; symbol?: string | null; asset?: string | null; detail?: { sorties?: SortieRec } | null }[]).filter((t) => t.detail?.sorties?.entree);
-  const todo = retroTodo(all, seen);
+  const todo = retroTodo(all, seen, now);
   // 10/12 tour 2 (P2, E1) : BTC 1 h lu une fois par cycle (31 j + marge) ; illisible → cycle reporté, aucun trade écarté
   const btc = todo.length ? await getCandles(perpsMarkets().find((m) => m.asset === "BTC")?.candles ?? "hl:BTC", "1h", 31 * 24 + 48, now).catch(() => null) : null;
   if (todo.length && !btc?.length) return `BTC illisible : rejeu reporté (${st.rows.length}/${all.length})`;
