@@ -25,12 +25,14 @@ export const HL_RULES = {
 // ---------------------------------------------------------------------------------------------------
 // Appels
 // ---------------------------------------------------------------------------------------------------
+/** 10/12 (T3) : réponse HTTP d'erreur. Sous 500, le serveur a répondu et refusé : rien n'a été posé. */
+export class HlHttpError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
 async function post<T>(path: "/info" | "/exchange", body: unknown, tries = 3): Promise<T> {
   for (let i = 0; ; i++) {
     const res = await fetch(API + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
     if (res.status === 429 && i < tries - 1) { await new Promise((r) => setTimeout(r, 700 * (i + 1))); continue; }
     const text = await res.text();
-    if (!res.ok) throw new Error(`Hyperliquid ${path} : ${res.status} ${text.slice(0, 120)}`);
+    if (!res.ok) throw new HlHttpError(res.status, `Hyperliquid ${path} : ${res.status} ${text.slice(0, 120)}`);
     try { return JSON.parse(text) as T; } catch { throw new Error(`Hyperliquid ${path} : réponse illisible (${text.slice(0, 80)})`); }
   }
 }
@@ -190,14 +192,66 @@ let lastNonce = 0;
 const nonce = () => (lastNonce = Math.max(Date.now(), lastNonce + 1));
 
 type Status = { filled?: { totalSz: string; avgPx: string; oid: number }; resting?: { oid: number }; error?: string } | string;
+/** 10/12 (T3) : refus NET de Hyperliquid (réponse lue, action non exécutée). Toute autre erreur d'envoi (coupure, délai,
+ *  réponse illisible, erreur 5xx) laisse un doute : l'ordre a peut-être été posé. */
+export class HlRefused extends Error {}
+/** 10/12 (T3) : après une coupure, l'état de l'ordre n'a pas pu être relu. Ne rien renvoyer : la reprise des positions prend le relais. */
+export class HlUnknownOrder extends Error {}
 async function exchange(key: string, action: Record<string, unknown>): Promise<{ statuses: Status[] }> {
   const n = nonce();
   const signature = await signL1Action(key, action, n, true);
-  const r = await post<{ status: string; response?: { type?: string; data?: { statuses?: Status[] } } | string }>("/exchange", { action, nonce: n, signature, vaultAddress: null, expiresAfter: null }, 1);
-  if (r.status !== "ok") throw new Error(`Hyperliquid a refusé : ${typeof r.response === "string" ? r.response : JSON.stringify(r.response).slice(0, 150)}`);
+  const r = await post<{ status: string; response?: { type?: string; data?: { statuses?: Status[] } } | string }>("/exchange", { action, nonce: n, signature, vaultAddress: null, expiresAfter: null }, 1)
+    .catch((e) => { throw e instanceof HlHttpError && e.status < 500 ? new HlRefused(e.message) : e; });
+  if (r.status !== "ok") throw new HlRefused(`Hyperliquid a refusé : ${typeof r.response === "string" ? r.response : JSON.stringify(r.response).slice(0, 150)}`);
   return { statuses: typeof r.response === "object" ? r.response?.data?.statuses ?? [] : [] };
 }
 const firstError = (s: Status[]) => s.map((x) => (typeof x === "string" ? null : x.error)).find(Boolean);
+
+/**
+ * 10/12 (T3) — ORDRES IDEMPOTENTS. Chaque ordre porte un identifiant client (`cloid`, 128 bits en hexadécimal) tiré au hasard.
+ * Si la réponse se perd (coupure, délai de 10 s, réponse illisible), on ne devine plus : on relit l'ordre par ce cloid
+ * (`orderStatus` accepte un cloid à la place de l'oid). Posé ou exécuté → on rend son vrai état, sans 2e ordre. Inconnu deux fois
+ * → l'erreur d'origine (l'ordre n'est pas arrivé). Illisible → HlUnknownOrder : l'appelant n'envoie rien de plus.
+ */
+export const RECOVER = { delaysMs: [2_000, 3_000], sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) };
+export function newCloid(): string {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  return "0x" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+async function sendOrder(key: string, order: Record<string, unknown>, name: string): Promise<Status[]> {
+  const c = newCloid();
+  try { return (await exchange(key, { type: "order", orders: [{ ...order, c }], grouping: "na" })).statuses; } // `c` en dernier, comme le SDK officiel
+  catch (e) {
+    if (e instanceof HlRefused) throw e;
+    const st = await recoverByCloid(c, name);
+    if (st === "absent") throw e;
+    return [st];
+  }
+}
+async function recoverByCloid(cloid: string, name: string): Promise<Status | "absent"> {
+  const account = env("HL_ACCOUNT_ADDRESS")?.trim().toLowerCase();
+  if (!account || !/^0x[0-9a-f]{40}$/.test(account)) throw new HlUnknownOrder(`ordre ${name} : réponse perdue, compte illisible pour le relire`);
+  type W = { status?: string; order?: { status?: string; order?: { oid?: number; origSz?: string; sz?: string; limitPx?: string } } };
+  let unreadable = false;
+  for (const ms of RECOVER.delaysMs) {
+    await RECOVER.sleep(ms);
+    const r = await info<W>({ type: "orderStatus", user: account, oid: cloid }).catch(() => null);
+    if (r?.status === "unknownOid") { unreadable = false; continue; } // peut-être encore en route : on relit une fois
+    const w = r?.order, o = w?.order;
+    if (r?.status !== "order" || !w || !o || !Number.isFinite(Number(o.oid))) { unreadable = true; continue; }
+    const oid = Number(o.oid), filled = Math.max(0, Number(o.origSz) - (w.status === "filled" ? 0 : Number(o.sz)));
+    if (w.status === "open" || w.status === "triggered") return { resting: { oid } };
+    if (filled > 0) {
+      const fs = (await hlFills(account, Date.now() - 300_000).catch(() => [] as HlFill[])).filter((f) => f.oid === oid);
+      const fsz = fs.reduce((s, f) => s + f.sz, 0), avg = fsz > 0 ? fs.reduce((s, f) => s + f.sz * f.px, 0) / fsz : Number(o.limitPx); // exécutions en retard → prix limite (le pire possible)
+      return { filled: { totalSz: String(filled), avgPx: String(avg), oid } };
+    }
+    return { error: `ordre ${w.status ?? "?"} (relu par cloid après une coupure)` };
+  }
+  if (unreadable) throw new HlUnknownOrder(`ordre ${name} : réponse perdue et état illisible, rien de plus n'est envoyé`);
+  return "absent";
+}
 
 /** Levier en marge ISOLÉE : chaque position a sa propre marge, une liquidation ne touche qu'elle. */
 export async function hlSetLeverage(key: string, asset: HlAsset, leverage: number) {
@@ -212,7 +266,7 @@ export async function hlMarketOrder(key: string, asset: HlAsset, isBuy: boolean,
   const sz = roundSize(size, asset.szDecimals);
   if (!(sz > 0)) throw new Error(`taille trop petite pour ${asset.name}`);
   const px = roundPrice(refPx * (isBuy ? 1 + HL_RULES.slippage : 1 - HL_RULES.slippage), asset.szDecimals);
-  const { statuses } = await exchange(key, { type: "order", orders: [{ a: asset.index, b: isBuy, p: floatToWire(px), s: floatToWire(sz), r: reduceOnly, t: { limit: { tif: "Ioc" } } }], grouping: "na" });
+  const statuses = await sendOrder(key, { a: asset.index, b: isBuy, p: floatToWire(px), s: floatToWire(sz), r: reduceOnly, t: { limit: { tif: "Ioc" } } }, asset.name);
   const err = firstError(statuses);
   if (err) throw new Error(`ordre ${asset.name} refusé : ${err}`);
   const f = statuses.map((x) => (typeof x === "string" ? undefined : x.filled)).find(Boolean);
@@ -254,7 +308,10 @@ export async function hlMakerEntry(key: string, account: string, asset: HlAsset,
     if (!book) break;
     const px = roundPrice(isBuy ? book.bid : book.ask, asset.szDecimals);
     if (isBuy ? px > refPx * (1 + HL_RULES.makerChase) : px < refPx * (1 - HL_RULES.makerChase)) break; // le prix s'est trop éloigné
-    const { statuses } = await exchange(key, { type: "order", orders: [{ a: asset.index, b: isBuy, p: floatToWire(px), s: floatToWire(want), r: false, t: { limit: { tif: "Alo" } } }], grouping: "na" }).catch(() => ({ statuses: [] as Status[] }));
+    // 10/12 (T3) : seul un refus NET permet un nouvel essai. Avant, une coupure passait pour un refus : un 2e ordre partait alors
+    // que le 1er pouvait être posé (taille jusqu'à doublée). Doute non levé → exception, rien de plus n'est envoyé.
+    const statuses = await sendOrder(key, { a: asset.index, b: isBuy, p: floatToWire(px), s: floatToWire(want), r: false, t: { limit: { tif: "Alo" } } }, asset.name)
+      .catch((e) => { if (e instanceof HlRefused) return [] as Status[]; throw e; });
     const st = statuses[0];
     if (typeof st === "object" && st.filled) { const f = Number(st.filled.totalSz); makerSize += f; makerCost += f * Number(st.filled.avgPx); lastOid = st.filled.oid; continue; }
     const oid = typeof st === "object" ? st.resting?.oid ?? null : null;
@@ -293,8 +350,8 @@ export async function hlPlaceStop(key: string, asset: HlAsset, side: "long" | "s
   const isBuy = side === "short"; // on ferme un short en achetant
   const trig = roundPrice(triggerPx, asset.szDecimals);
   const limit = roundPrice(trig * (isBuy ? 1 + HL_RULES.stopSlippage : 1 - HL_RULES.stopSlippage), asset.szDecimals);
-  const { statuses } = await exchange(key, { type: "order", orders: [{ a: asset.index, b: isBuy, p: floatToWire(limit), s: floatToWire(roundSize(size, asset.szDecimals)), r: true,
-    t: { trigger: { isMarket: true, triggerPx: floatToWire(trig), tpsl: "sl" } } }], grouping: "na" });
+  const statuses = await sendOrder(key, { a: asset.index, b: isBuy, p: floatToWire(limit), s: floatToWire(roundSize(size, asset.szDecimals)), r: true,
+    t: { trigger: { isMarket: true, triggerPx: floatToWire(trig), tpsl: "sl" } } }, asset.name);
   const err = firstError(statuses);
   if (err) throw new Error(`stop ${asset.name} refusé : ${err}`);
   const s = statuses[0];
@@ -311,7 +368,7 @@ export async function hlPlaceStop(key: string, asset: HlAsset, side: "long" | "s
 export async function hlPlaceTakeProfit(key: string, asset: HlAsset, side: "long" | "short", size: number, px: number): Promise<number | null> {
   const sz = roundSize(size, asset.szDecimals), lim = roundPrice(px, asset.szDecimals);
   if (!(sz > 0) || !(lim > 0)) return null;
-  const { statuses } = await exchange(key, { type: "order", orders: [{ a: asset.index, b: side === "short", p: floatToWire(lim), s: floatToWire(sz), r: true, t: { limit: { tif: "Alo" } } }], grouping: "na" });
+  const statuses = await sendOrder(key, { a: asset.index, b: side === "short", p: floatToWire(lim), s: floatToWire(sz), r: true, t: { limit: { tif: "Alo" } } }, asset.name);
   const st = statuses[0];
   return typeof st === "object" && !st.error ? st.resting?.oid ?? null : null;
 }
