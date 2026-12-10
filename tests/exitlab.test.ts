@@ -126,7 +126,12 @@ test("P7 : reculSignal (long et short), seuils et interrupteur", () => {
   assert.equal(reculSignal("long", 1, 0.01, 1.02, 1.011, { ...P, on: false }), false, "coupé");
   for (const bad of [[0, 1.02, 1.011], [0.01, undefined, 1.011], [0.01, 1.02, Number.NaN]] as const)
     assert.equal(reculSignal("long", 1, bad[0], bad[1], bad[2], P), false, "donnée manquante : rien");
-  assert.deepEqual(loadPerpsConfig({}).recul, { on: true, minPeakR: 1, share: 0.4 }, "activé par défaut");
+  assert.deepEqual(loadPerpsConfig({}).recul, { on: false, minPeakR: 1, share: 0.4 }, "10/12 (T1) : coupé par défaut");
+  assert.equal(loadPerpsConfig({ recul: { on: true, minPeakR: 1, share: 0.4 } }).recul.on, false, "10/12 (T1) : config d'avant (on sans actif) lue coupée");
+  const rallume = loadPerpsConfig({ recul: { on: true, actif: true, minPeakR: 1, share: 0.4 } }).recul;
+  assert.deepEqual(rallume, { on: true, minPeakR: 1, share: 0.4, actif: true }, "rallumé par la route : actif conservé");
+  assert.equal(loadPerpsConfig(JSON.parse(JSON.stringify(loadPerpsConfig({ recul: rallume })))).recul.on, true, "rallumé : survit à un aller-retour d'enregistrement");
+  assert.equal(loadPerpsConfig({ recul: { on: false, actif: true } }).recul.on, false, "on: false l'emporte");
   assert.deepEqual(loadPerpsConfig({ recul: { on: false, minPeakR: 99, share: -1 } }).recul, { on: false, minPeakR: 1, share: 0.4 });
   assert.equal(loadPerpsConfig({ recul: { minPeakR: 1.5, share: 0.5 } }).recul.share, 0.5);
 });

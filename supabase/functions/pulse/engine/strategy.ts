@@ -978,14 +978,17 @@ export function sameSideRisk(held: { side?: Side; entry?: number; stop?: number 
 /**
  * 8/12 (P7, décision de Ramos, en réel) : « recul depuis le meilleur ». Dès que le meilleur gain depuis l'entrée (pic, suivi par
  * trackPeak) a atteint minPeakR, la position est fermée si le R actuel est ≤ (1 − share) × pic en R. Interrupteur dans la config
- * (`recul.on`), activé par défaut. Donnée manquante (risque, pic ou prix) → jamais de fermeture.
+ * (`recul.on`). Donnée manquante (risque, pic ou prix) → jamais de fermeture.
+ * 10/12 tour 2 (T1, go de Ramos) : COUPÉ en réel (rejeu : −4,5 R sur clôtures, −13,2 R sur plus hauts / plus bas, 88 trades). Une config
+ * enregistrée avant le 10/12 (`on: true` sans `actif`) est lue coupée ; la route `/api/perps/config` (recul: true) pose `actif` et le rallume.
  */
-export interface ReculParams { on: boolean; minPeakR: number; share: number }
-export const RECUL: ReculParams = { on: true, minPeakR: 1, share: 0.4 };
+export interface ReculParams { on: boolean; minPeakR: number; share: number; actif?: true }
+export const RECUL: ReculParams = { on: false, minPeakR: 1, share: 0.4 };
 export function reculOf(raw: unknown): ReculParams {
   const o = (raw && typeof raw === "object" ? raw : {}) as Partial<Record<keyof ReculParams, unknown>>;
   const m = Number(o.minPeakR), sh = Number(o.share);
-  return { on: o.on !== false, minPeakR: m >= 0.5 && m <= 5 ? m : RECUL.minPeakR, share: sh >= 0.1 && sh <= 0.9 ? sh : RECUL.share };
+  const on = o.on !== false && (o as { actif?: unknown }).actif === true; // 10/12 (T1) : rallumé seulement par la route (actif)
+  return { on, minPeakR: m >= 0.5 && m <= 5 ? m : RECUL.minPeakR, share: sh >= 0.1 && sh <= 0.9 ? sh : RECUL.share, ...(on ? { actif: true as const } : {}) };
 }
 /** Pic et R actuels en multiples du risque de départ, ou null si une donnée manque. */
 export function reculR(side: Side, entry: number, risk: number | undefined, peak: number | undefined, price: number): { pic_R: number; r: number } | null {

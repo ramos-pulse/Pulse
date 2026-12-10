@@ -2035,7 +2035,7 @@ async function handle(req: Request): Promise<Response> {
       const body = (await req.json().catch(() => ({}))) as { aggr?: number; maxLev?: number; bias?: number; trend?: null; recul?: boolean };
       const current = loadPerpsConfig((await readBots()).perps.config);
       const config = loadPerpsConfig({ ...current, aggr: body.aggr ?? current.aggr, maxLev: body.maxLev ?? current.maxLev, bias: body.bias ?? current.bias,
-        recul: typeof body.recul === "boolean" ? { ...current.recul, on: body.recul } : current.recul }); // 8/12 (P7) : interrupteur sans redéploiement
+        recul: typeof body.recul === "boolean" ? { ...current.recul, on: body.recul, actif: body.recul } : current.recul }); // 8/12 (P7) : interrupteur sans redéploiement ; 10/12 (T1) : actif = rallumage voulu
       if (body.trend === null) { config.trend = null; config.plan = null; config.plans = []; config.autopilot = false; delete config.source; }
       await setBot("perps", { config });
       await notify(perpsConfigNote(config)); // 6/12 (accord 12) : texte du levier
