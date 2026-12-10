@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AB_RULES, RETRO_RULES, btcBelowMean, addToLab, ENTRY_RULES, entryReplay, watchLog, WATCH, RETRO, retroTodo, giveBack, labBias, labView, loadRetro, newLab, replay, retroRow, retroView, RULES, type ExitTrade, type LabState } from "../supabase/functions/pulse/engine/exitlab.ts";
+import { AB_RULES, RETRO_RULES, btcBelowMean, retroRecord, addToLab, ENTRY_RULES, entryReplay, watchLog, WATCH, RETRO, retroTodo, giveBack, labBias, labView, loadRetro, newLab, replay, retroRow, retroView, RULES, type ExitTrade, type LabState } from "../supabase/functions/pulse/engine/exitlab.ts";
 import { exitParams, exitRecord, sanitizeTrend, tightMult } from "../supabase/functions/pulse/engine/strategy.ts";
 import { sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
 import { applyExitBias, randomCandidate, seeded, setExitBias } from "../supabase/functions/pulse/engine/research.ts";
@@ -411,4 +411,21 @@ test("P3 — recul40_px : le pic est pris sur le plus haut de la bougie, pas sur
   const sb2 = pathR([[0, 0, 0, 0], [0, 2, 1.1, 1.3], [1.3, 1.3, 1.3, 1.3]]);
   assert.equal(replay(sb2, L0, RR("recul40_px"), 100, 20), replay(sb2, L0, null, 100, 20), "la bougie qui fait le pic ne déclenche pas la sortie (ordre inconnu)");
   assert.ok(RETRO_RULES.some((r) => r.id === "recul40") && !AB_RULES.some((r) => r.id === "recul40_px"), "recul40 gardé, recul40_px au rejeu seulement");
+});
+// 10/12 tour 2 (T2, accord) : une panne de lecture passagère n'écarte plus un trade du rejeu ; il est retenté (3 essais au plus).
+test("T2 — panne de lecture : trade retenté au cycle suivant ; sans bougies : écarté", () => {
+  const st = loadRetro(null);
+  retroRecord(st, "5", null, true);
+  assert.deepEqual(st.skip, [], "1re panne : pas écarté");
+  assert.equal(retroTodo([{ id: 5 }], new Set([...st.rows.map((x) => x.id), ...st.skip])).length, 1, "retenté au cycle suivant");
+  retroRecord(st, "5", null, true); retroRecord(st, "5", null, true);
+  assert.deepEqual(st.skip, ["5"], "3 pannes de suite : écarté (pas de blocage sans fin)");
+  retroRecord(st, "6", null, false);
+  assert.deepEqual(st.skip, ["5", "6"], "aucune bougie : écarté tout de suite");
+  retroRecord(st, "7", null, true);
+  const row = { id: "7", iv: "1h", family: "tendance", side: "long" as const, base: 1, r: ALL0() };
+  retroRecord(st, "7", row, false);
+  assert.deepEqual(st.rows.map((x) => x.id), ["7"]); assert.equal(st.essais?.["7"], undefined, "réussi : compteur effacé");
+  const back = loadRetro(JSON.parse(JSON.stringify({ ...st, essais: { "8": 1, "9": "x" } })));
+  assert.deepEqual(back.essais, { "8": 1 }, "compteur gardé d'un cycle à l'autre, valeurs illisibles écartées");
 });

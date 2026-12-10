@@ -176,8 +176,8 @@ export function manualView(trades: ManualTrade[], keep = 10): ManualView {
 // Passe séparée du labo : chaque trade fermé du bot 2 (30 j) est rejoué une fois sur les bougies de son intervalle (15 min ou 1 h, 9/12), base contre chaque
 // règle de AB_RULES. Papier seulement : aucun ordre, aucune orientation du chercheur. Résultats en R, hors frais.
 export interface RetroRow { id: string; iv: string; family: string; side: Side; base: number; r: Record<string, number> }
-export interface RetroState { v: 1; rows: RetroRow[]; skip: string[]; at?: string }
-export const RETRO = { keep: 400, perCycle: 12 }; // 9/12 (T2) : 12 trades par cycle (4 avant), lectures de bougies seulement
+export interface RetroState { v: 1; rows: RetroRow[]; skip: string[]; at?: string; essais?: Record<string, number> }
+export const RETRO = { keep: 400, perCycle: 12, maxEssais: 3 }; // 9/12 (T2) : 12 trades par cycle (4 avant), lectures de bougies seulement
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 /** 9/12 (T1) : rejoué sur les bougies de l'intervalle du trade (iv), borné comme le labo (EXIT_LAB.maxBars[iv]). */
 /** 10/12 (P1, accord) : entrée sur repli, en rejeu rétroactif seulement (aucun ordre réel, jamais dans RULES ni AB_RULES).
@@ -252,7 +252,17 @@ const RETRO_KEYS = [...RETRO_RULES.map((r) => r.id), ...ENTRY_RULES.map((r) => r
 export function loadRetro(raw: unknown): RetroState {
   const o = (raw && typeof raw === "object" ? raw : {}) as Partial<RetroState>;
   const rows = (Array.isArray(o.rows) ? o.rows : []).filter((x): x is RetroRow => !!x && typeof x === "object" && typeof (x as RetroRow).base === "number" && !!(x as RetroRow).r && typeof (x as RetroRow).r === "object" && !!EXIT_LAB.maxBars[(x as RetroRow).iv] && RETRO_KEYS.every((k) => typeof (x as RetroRow).r[k] === "number")); // 10/12 tour 2 : il manque une règle du rejeu (T1, P2, P3) → rejouée ; (T1) e_conf_k ; 9/12 (T1) : sans intervalle → rejouée ; 10/12 (P1) : sans entrée sur repli → rejouée
-  return { v: 1, rows: rows.slice(-RETRO.keep), skip: Array.isArray(o.skip) ? o.skip.slice(-RETRO.keep).map(String) : [], ...(o.at ? { at: o.at } : {}) };
+  const essais = Object.fromEntries(Object.entries(o.essais && typeof o.essais === "object" ? o.essais : {}).filter(([, n]) => Number.isInteger(n) && n > 0).slice(-RETRO.keep));
+  return { v: 1, rows: rows.slice(-RETRO.keep), skip: Array.isArray(o.skip) ? o.skip.slice(-RETRO.keep).map(String) : [], ...(o.at ? { at: o.at } : {}), ...(Object.keys(essais).length ? { essais } : {}) };
+}
+/** 10/12 tour 2 (T2) : issue d'un trade du rejeu. Ligne → gardée. Panne de lecture (erreur réseau, 429…) → retenté au cycle suivant,
+ *  écarté après RETRO.maxEssais pannes. Bougies vraiment absentes ou trop courtes → écarté tout de suite. */
+export function retroRecord(st: RetroState, id: string, row: RetroRow | null, readFailed: boolean): void {
+  const essais = st.essais ?? {};
+  if (row) { st.rows.push(row); delete essais[id]; }
+  else if (readFailed && (essais[id] ?? 0) + 1 < RETRO.maxEssais) essais[id] = (essais[id] ?? 0) + 1;
+  else { st.skip.push(id); delete essais[id]; }
+  if (Object.keys(essais).length) st.essais = essais; else delete st.essais;
 }
 export interface RetroCell { family: string; rule: string; n: number; base: number; r: number; ecart: number; mieux: number; pire: number }
 /** Comparaison en paires (même trade, base contre règle), par famille puis toutes familles. */

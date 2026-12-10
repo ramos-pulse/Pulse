@@ -26,7 +26,7 @@ import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engi
 import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams, needsFunding } from "./engine/setups.ts";
 import { fundingHistory } from "./engine/funding.ts";
 import { backtestGrid, type GridParams } from "./engine/grid.ts";
-import { addToLab, labBias, labView, loadLab, loadRetro, manualView, retroRow, retroTodo, retroView, watchLog, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState, type ManualTrade } from "./engine/exitlab.ts";
+import { addToLab, labBias, labView, loadLab, loadRetro, manualView, retroRecord, retroRow, retroTodo, retroView, watchLog, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState, type ManualTrade } from "./engine/exitlab.ts";
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
 import { NEWS, newsBlock, newsText, nextEvents, parseCalendar, type EcoEvent } from "./engine/calendar.ts";
 import { researchFee, summarizeTca, type TcaFill, type TcaSummary } from "./engine/tca.ts";
@@ -1503,15 +1503,16 @@ async function runExitRetro(): Promise<string> {
       openedAt: Number(r.ouvert) || 0, trailAtr: num(g.trailAtr) ?? 3, half: num(g.half), hr: num(g.hr), hf: num(g.hf), tight: num(g.tight), tr: num(g.tr), tm: num(g.tm) };
     // 9/12 (T1) : intervalle du trade, comme le labo (runExitLab)
     const iv = r.iv === "15m" ? "15m" : "1h", bar = iv === "15m" ? 900_000 : 3_600_000, maxBars = EXIT_LAB.maxBars[iv]!;
-    let row = null;
+    let row = null, readFailed = false;
     if (T.risk > 0 && T.openedAt > 0) {
       const name = t.asset ?? t.symbol ?? "", product = perpsMarkets().find((m) => m.asset === name)?.candles ?? `hl:${name}`;
       const end = Math.min(now, T.openedAt + (maxBars + 2) * bar), need = Math.ceil((end - T.openedAt) / bar) + 40;
-      const c = await getCandles(product, iv, need, end).catch(() => null);
+      const c = await getCandles(product, iv, need, end).catch(() => { readFailed = true; return null; }); // 10/12 tour 2 (T2) : panne ≠ bougies absentes
       const start = c ? c.findIndex((k) => k.t + bar > T.openedAt) : -1;
       if (c && start >= 15) row = retroRow(String(t.id), T, c, start, iv, btc);
     }
-    if (row) { st.rows.push(row); added++; } else st.skip.push(String(t.id));
+    retroRecord(st, String(t.id), row, readFailed); // 10/12 tour 2 (T2) : panne de lecture → retenté (3 essais), sinon écarté
+    if (row) added++;
   }
   const at = new Date(now).toISOString();
   const value = { ...loadRetro({ ...st, at }), vue: retroView(st.rows), total: all.length };
