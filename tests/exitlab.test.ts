@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AB_RULES, addToLab, RETRO, retroTodo, giveBack, labBias, labView, loadRetro, newLab, replay, retroRow, retroView, RULES, type ExitTrade, type LabState } from "../supabase/functions/pulse/engine/exitlab.ts";
+import { AB_RULES, addToLab, ENTRY_RULES, entryReplay, RETRO, retroTodo, giveBack, labBias, labView, loadRetro, newLab, replay, retroRow, retroView, RULES, type ExitTrade, type LabState } from "../supabase/functions/pulse/engine/exitlab.ts";
 import { exitParams, exitRecord, sanitizeTrend, tightMult } from "../supabase/functions/pulse/engine/strategy.ts";
 import { sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
 import { applyExitBias, randomCandidate, seeded, setExitBias } from "../supabase/functions/pulse/engine/research.ts";
@@ -218,9 +218,11 @@ test("exit_retro : une ligne par trade, base + chaque règle de AB_RULES, anti-a
   const t: ExitTrade = { kind: "perps", family: "squeeze", side: "short", entry: e0, risk: e0 * 0.01, peak: null, exit: null, openedAt: start * Q, trailAtr: 3 };
   const row = retroRow("7", t, c, start, "15m")!;
   assert.equal(row.id, "7"); assert.equal(row.family, "squeeze");
-  assert.deepEqual(Object.keys(row.r).sort(), AB_RULES.map((r) => r.id).sort());
+  assert.deepEqual(Object.keys(row.r).sort(), [...AB_RULES.map((r) => r.id), ...ENTRY_RULES.map((r) => r.id)].sort());
   assert.equal(row.base, Math.round(replay(c, t, null, 384, start) * 1000) / 1000);
-  const e = Math.max(exitBar(c, t, null, 384, start), ...AB_RULES.map((r) => exitBar(c, t, r, 384, start)));
+  let eRow = start + 1; // 10/12 (P1) : avec les entrées sur repli, sortie la plus tardive cherchée sur la ligne entière
+  while (eRow < c.length - 1 && !(JSON.stringify(retroRow("7", t, absurd(c, eRow), start, "15m")) === JSON.stringify(row) && JSON.stringify(retroRow("7", t, absurd(c, eRow, false), start, "15m")) === JSON.stringify(row))) eRow++;
+  const e = Math.max(eRow, exitBar(c, t, null, 384, start), ...AB_RULES.map((r) => exitBar(c, t, r, 384, start)));
   assert.ok(e < c.length - 1, "toutes les règles sont sorties avant la fin");
   assert.deepEqual(retroRow("7", t, c.slice(0, e + 1), start, "15m"), row, "bougies supprimées après la dernière sortie");
   assert.deepEqual(retroRow("7", t, absurd(c, e), start, "15m"), row, "suite absurde après la dernière sortie");
@@ -238,7 +240,7 @@ test("exit_retro : comparaison en paires par famille (et toutes familles), état
   assert.deepEqual({ n: tb.n, base: tb.base, r: tb.r, ecart: tb.ecart, mieux: tb.mieux, pire: tb.pire }, { n: 2, base: 0.5, r: 1, ecart: 0.5, mieux: 1, pire: 0 });
   const all = v.find((x) => x.family === "toutes" && x.rule === "suiv3")!;
   assert.deepEqual({ n: all.n, ecart: all.ecart, mieux: all.mieux, pire: all.pire }, { n: 3, ecart: -0.333, mieux: 0, pire: 1 });
-  const st = loadRetro({ rows: [...rows, { id: "x" }], skip: ["4", 5] });
+  const st = loadRetro({ rows: [...rows.map((x) => ({ ...x, r: { ...x.r, e_conf: 0, e_repli: 0 } })), { id: "x" }], skip: ["4", 5] }); // 10/12 (P1) : lignes complètes
   assert.equal(st.rows.length, 3, "ligne illisible écartée"); assert.deepEqual(st.skip, ["4", "5"]);
   assert.deepEqual(loadRetro(null), { v: 1, rows: [], skip: [] });
 });
@@ -265,4 +267,41 @@ test("exit_retro : 12 trades au plus par cycle, déjà vus exclus", () => {
   assert.equal(todo.length, 12);
   assert.deepEqual(todo.map((x) => x.id), Array.from({ length: 12 }, (_, i) => i + 2));
   assert.equal(retroTodo(all.slice(0, 5), new Set()).length, 5);
+});
+
+// 10/12 (P1, accord) : entrée sur repli, en rejeu rétroactif seulement. Deux variantes comparées en paires avec l'entrée immédiate :
+// « conf » = la bougie qui suit le signal (celle de l'entrée réelle) clôture dans le bon sens, entrée à cette clôture ; « repli » = limite à −0,3 ATR, valable 4 bougies.
+// Même prix de stop ; résultat ramené au risque de départ ; pas d'entrée = 0 R.
+test("P1 — entrée sur repli : sans repli → 0 ; repli exécuté → R recalculé (même stop, risque de départ)", () => {
+  const flat = (n: number) => Array.from({ length: n }, (_, i) => ({ t: i * H, o: 1, h: 1.01, l: 0.99, c: 1, v: 1 })); // ATR ≈ 0,02
+  const start = 20, risk = 0.03;
+  const t: ExitTrade = { kind: "perps", family: "tendance", side: "long", entry: 1, risk, peak: null, exit: null, openedAt: start * H, trailAtr: 100 };
+  // sans repli ni confirmation : la suite monte sans jamais revenir à −0,3 ATR, mais la 1re bougie clôture plus bas
+  const up = flat(start).concat(Array.from({ length: 30 }, (_, k) => { const c = k === 0 ? 0.999 : 1 + 0.004 * k; return { t: (start + k) * H, o: k === 0 ? 1 : c - 0.004, h: c + 0.001, l: k === 0 ? 0.998 : c - 0.005, c, v: 1 }; }));
+  assert.equal(entryReplay(up, t, start, 384, "repli"), 0, "pas de repli : 0 R");
+  assert.equal(entryReplay(up, t, start, 384, "conf"), 0, "1re clôture dans le mauvais sens : 0 R");
+  // repli à la 3e bougie après le signal jusqu'à 0,99 (limite ≈ 1 − 0,3 × 0,02 = 0,994), puis montée et sortie sur la dernière clôture
+  const a = 0.02, lim = 1 - 0.3 * a, stopPx = 1 - risk;
+  const dip = flat(start).concat([[1, 1.002, 0.997, 1.001], [1.001, 1.002, 0.997, 0.998], [0.998, 0.999, 0.99, 0.995], [0.995, 1.02, 0.995, 1.02], [1.02, 1.05, 1.02, 1.05]].map(([o, h, l, c], k) => ({ t: (start + k) * H, o: o!, h: h!, l: l!, c: c!, v: 1 })));
+  const rRepli = entryReplay(dip, t, start, 384, "repli");
+  const want = (1.05 - lim) / risk; // même stop : R(nouvelle entrée) × (nouveau risque / risque de départ) = gain en prix / risque de départ
+  assert.ok(Math.abs(rRepli - want) < 0.02, `repli exécuté : ${rRepli} ≈ ${want}`);
+  assert.ok(rRepli > replay(dip, t, null, 384, start), "meilleur que l'entrée immédiate sur ce chemin");
+  // confirmation : la bougie de l'entrée clôture à 1,001 > 1 → entrée à 1,001
+  assert.ok(Math.abs(entryReplay(dip, t, start, 384, "conf") - (1.05 - 1.001) / risk) < 1e-9, "confirmation : entrée à la clôture suivante");
+  // repli qui touche aussi le stop dans la même bougie : perte comptée (prudent), en risque de départ
+  const crash = flat(start).concat([{ t: start * H, o: 1, h: 1, l: 0.96, c: 0.965, v: 1 }, { t: (start + 1) * H, o: 0.965, h: 0.97, l: 0.96, c: 0.965, v: 1 }]);
+  assert.ok(Math.abs(entryReplay(crash, t, start, 384, "repli") - (stopPx - lim) / risk) < 0.02, "stop touché dans la bougie du repli");
+  // short : symétrique
+  const mir = dip.map((k) => ({ ...k, o: 2 - k.o, h: 2 - k.l, l: 2 - k.h, c: 2 - k.c }));
+  assert.ok(Math.abs(entryReplay(mir, { ...t, side: "short" }, start, 384, "repli") - rRepli) < 1e-9, "short symétrique");
+  // limite au-delà du stop (risque < 0,3 ATR) : pas d'entrée valable
+  assert.equal(entryReplay(dip, { ...t, risk: 0.005 }, start, 384, "repli"), 0);
+  assert.deepEqual(ENTRY_RULES.map((r) => r.id), ["e_conf", "e_repli"]);
+  assert.ok(!RULES.some((r) => r.id.startsWith("e_")) && !AB_RULES.some((r) => r.id.startsWith("e_")), "papier seulement : jamais dans RULES ni AB_RULES");
+});
+test("P1 — anciennes lignes du rejeu sans entrée sur repli : rejouées au cycle suivant", () => {
+  const old = { id: "1", iv: "15m", family: "tendance", side: "long" as const, base: 1, r: { be07: 1 } };
+  const neu = { ...old, id: "2", r: { be07: 1, e_conf: 0, e_repli: 0.5 } };
+  assert.deepEqual(loadRetro({ rows: [old, neu], skip: [] }).rows.map((x) => x.id), ["2"]);
 });

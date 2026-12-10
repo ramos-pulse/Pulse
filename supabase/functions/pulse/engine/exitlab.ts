@@ -159,12 +159,51 @@ export interface RetroState { v: 1; rows: RetroRow[]; skip: string[]; at?: strin
 export const RETRO = { keep: 400, perCycle: 12 }; // 9/12 (T2) : 12 trades par cycle (4 avant), lectures de bougies seulement
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 /** 9/12 (T1) : rejoué sur les bougies de l'intervalle du trade (iv), borné comme le labo (EXIT_LAB.maxBars[iv]). */
+/** 10/12 (P1, accord) : entrée sur repli, en rejeu rétroactif seulement (aucun ordre réel, jamais dans RULES ni AB_RULES).
+ *  Comparée en paires avec l'entrée immédiate (base) dans exit_retro. */
+export const ENTRY_RULES = [
+  { id: "e_conf", label: "entrée si la bougie suivante clôture dans le bon sens" },
+  { id: "e_repli", label: "entrée limite sur un repli de 0,3 ATR (4 bougies)" },
+] as const;
+export const ENTRY_LAB = { pullAtr: 0.3, validBars: 4 };
+/**
+ * Rejoue le trade avec une entrée retardée, sortie de base (même règle que `base`), MÊME prix de stop.
+ * `start` = bougie de l'entrée réelle, la première après la bougie du signal.
+ * conf : cette bougie clôture au-delà de l'entrée → entrée à sa clôture ; sinon 0 R.
+ * repli : limite à entrée ∓ 0,3 ATR (ATR à la bougie du signal), valable 4 bougies (start à start+3) ; exécutée au meilleur de l'ouverture et de la limite ;
+ *   si la même bougie touche aussi le stop, la perte est comptée (prudent). Pas de repli, ou limite au-delà du stop → 0 R.
+ * Résultat en R du risque de DÉPART (gain en prix / t.risk). Même horizon que la base (fin à start + maxBars).
+ */
+export function entryReplay(c: Candle[], t: ExitTrade, start: number, maxBars: number, mode: "conf" | "repli"): number {
+  const long = t.side === "long", dir = long ? 1 : -1, stopPx = t.entry - dir * t.risk;
+  let j = -1, px = 0;
+  if (mode === "conf") {
+    const k = c[start];
+    if (k && (k.c - t.entry) * dir > 0) { j = start; px = k.c; }
+  } else {
+    const a = start > 0 ? atr(c.slice(0, start), 14).at(-1) ?? 0 : 0, lim = t.entry - dir * ENTRY_LAB.pullAtr * a;
+    if (!(a > 0) || (lim - stopPx) * dir <= 0) return 0; // limite au-delà du stop : pas d'entrée valable
+    for (let i = start; i < c.length && i < start + ENTRY_LAB.validBars; i++) {
+      const k = c[i]!;
+      if (long ? k.l <= lim : k.h >= lim) {
+        px = long ? Math.min(k.o, lim) : Math.max(k.o, lim);
+        if ((px - stopPx) * dir <= 0 || (long ? k.l <= stopPx : k.h >= stopPx)) return Math.min(0, (stopPx - px) * dir) / t.risk; // stop touché dans la bougie du repli (ouverture déjà au-delà du stop : 0)
+        j = i; break;
+      }
+    }
+  }
+  if (j < 0) return 0;
+  const risk = Math.abs(px - stopPx);
+  if (!(risk > 0) || j - start >= maxBars) return 0;
+  return replay(c, { ...t, entry: px, risk }, null, maxBars - (j - start), j) * risk / t.risk;
+}
 export function retroRow(id: string, t: ExitTrade, candles: Candle[] | null, start: number, iv: string): RetroRow | null {
   if (!candles || candles.length <= start + 2 || !(t.risk > 0) || !(t.entry > 0)) return null;
   const maxBars = EXIT_LAB.maxBars[iv];
   if (!maxBars) return null;
   const r: Record<string, number> = {};
   for (const rule of AB_RULES) r[rule.id] = r3(replay(candles, t, rule, maxBars, start));
+  r.e_conf = r3(entryReplay(candles, t, start, maxBars, "conf")); r.e_repli = r3(entryReplay(candles, t, start, maxBars, "repli")); // 10/12 (P1)
   return { id, iv, family: t.family, side: t.side, base: r3(replay(candles, t, null, maxBars, start)), r };
 }
 /** Trades à rejouer ce cycle : ceux pas encore vus, RETRO.perCycle au plus (lectures de bougies seulement). */
@@ -173,7 +212,7 @@ export function retroTodo<T extends { id: number | string }>(all: T[], seen: Set
 }
 export function loadRetro(raw: unknown): RetroState {
   const o = (raw && typeof raw === "object" ? raw : {}) as Partial<RetroState>;
-  const rows = (Array.isArray(o.rows) ? o.rows : []).filter((x): x is RetroRow => !!x && typeof x === "object" && typeof (x as RetroRow).base === "number" && !!(x as RetroRow).r && typeof (x as RetroRow).r === "object" && !!EXIT_LAB.maxBars[(x as RetroRow).iv]); // 9/12 (T1) : sans intervalle → rejouée
+  const rows = (Array.isArray(o.rows) ? o.rows : []).filter((x): x is RetroRow => !!x && typeof x === "object" && typeof (x as RetroRow).base === "number" && !!(x as RetroRow).r && typeof (x as RetroRow).r === "object" && !!EXIT_LAB.maxBars[(x as RetroRow).iv] && typeof (x as RetroRow).r.e_repli === "number"); // 9/12 (T1) : sans intervalle → rejouée ; 10/12 (P1) : sans entrée sur repli → rejouée
   return { v: 1, rows: rows.slice(-RETRO.keep), skip: Array.isArray(o.skip) ? o.skip.slice(-RETRO.keep).map(String) : [], ...(o.at ? { at: o.at } : {}) };
 }
 export interface RetroCell { family: string; rule: string; n: number; base: number; r: number; ecart: number; mieux: number; pire: number }
