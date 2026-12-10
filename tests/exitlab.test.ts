@@ -6,6 +6,7 @@ import { sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
 import { applyExitBias, randomCandidate, seeded, setExitBias } from "../supabase/functions/pulse/engine/research.ts";
 
 const H = 3600_000;
+const ALL0 = (): Record<string, number> => Object.fromEntries([...RETRO_RULES, ...ENTRY_RULES].map((r) => [r.id, 0]));
 const mk = (closes: number[]) => closes.map((c, i) => ({ t: i * H, o: i ? closes[i - 1]! : c, h: c + 0.3, l: c - 0.3, c, v: 1 }));
 
 test("sorties apprises : réglages bornés, gardés seulement avec leur interrupteur", () => {
@@ -240,7 +241,7 @@ test("exit_retro : comparaison en paires par famille (et toutes familles), état
   assert.deepEqual({ n: tb.n, base: tb.base, r: tb.r, ecart: tb.ecart, mieux: tb.mieux, pire: tb.pire }, { n: 2, base: 0.5, r: 1, ecart: 0.5, mieux: 1, pire: 0 });
   const all = v.find((x) => x.family === "toutes" && x.rule === "suiv3")!;
   assert.deepEqual({ n: all.n, ecart: all.ecart, mieux: all.mieux, pire: all.pire }, { n: 3, ecart: -0.333, mieux: 0, pire: 1 });
-  const st = loadRetro({ rows: [...rows.map((x) => ({ ...x, r: { ...x.r, e_conf: 0, e_repli: 0, e_conf_k: 0, echec4: 0 } })), { id: "x" }], skip: ["4", 5] }); // 10/12 (P1) : lignes complètes
+  const st = loadRetro({ rows: [...rows.map((x) => ({ ...x, r: { ...ALL0(), ...x.r } })), { id: "x" }], skip: ["4", 5] }); // 10/12 (P1) : lignes complètes
   assert.equal(st.rows.length, 3, "ligne illisible écartée"); assert.deepEqual(st.skip, ["4", "5"]);
   assert.deepEqual(loadRetro(null), { v: 1, rows: [], skip: [] });
 });
@@ -302,7 +303,7 @@ test("P1 — entrée sur repli : sans repli → 0 ; repli exécuté → R recalc
 });
 test("P1 — anciennes lignes du rejeu sans entrée sur repli : rejouées au cycle suivant", () => {
   const old = { id: "1", iv: "15m", family: "tendance", side: "long" as const, base: 1, r: { be07: 1 } };
-  const neu = { ...old, id: "2", r: { be07: 1, e_conf: 0, e_repli: 0.5, e_conf_k: 0, echec4: 0 } }; // 10/12 tour 2 (T1) : e_conf_k requis
+  const neu = { ...old, id: "2", r: { ...ALL0(), be07: 1 } }; // 10/12 tour 2 : toutes les règles du rejeu requises // 10/12 tour 2 (T1) : e_conf_k requis
   assert.deepEqual(loadRetro({ rows: [old, neu], skip: [] }).rows.map((x) => x.id), ["2"]);
 });
 
@@ -397,4 +398,17 @@ test("P2 — E1 : pas de long si BTC sous sa moyenne 24 h, à la bougie du signa
   assert.ok(!RULES.some((r) => ["tp1", "echec3", "echec4"].includes(r.id)) && !AB_RULES.some((r) => ["moitie15", "tp1", "echec3"].includes(r.id)), "papier : hors du labo et de labBias");
   const old = { ...rl, r: { ...rl.r } }; delete old.r.echec4;
   assert.equal(loadRetro({ rows: [old, rl], skip: [] }).rows.length, 1, "ligne sans les nouvelles règles : rejouée");
+});
+// 10/12 tour 2 (P3, accord) : recul40_px — pic suivi sur les plus hauts (plus bas en short), comme le réel ; recul40 reste sur clôtures.
+test("P3 — recul40_px : le pic est pris sur le plus haut de la bougie, pas sur la clôture", () => {
+  const c = pathR([[0, 0, 0, 0], [0, 2, 0.9, 1.1], [1.1, 1.15, 1.0, 1.0], [1.0, 1.0, -1.5, -1.5]]);
+  assert.ok(Math.abs(replay(c, L0, RR("recul40_px"), 100, 20) - 1.1) < 1e-9, "pic 2 R (plus haut) : sortie à 1,2 R, ouverture à 1,1 R");
+  assert.ok(Math.abs(replay(c, L0, RR("recul40"), 100, 20)) < 1e-9, "recul40 (clôtures, pic 1,1 R) : pas de sortie, stop à l'entrée");
+  const mir = c.map((k) => ({ ...k, o: 2 - k.o, h: 2 - k.l, l: 2 - k.h, c: 2 - k.c }));
+  assert.ok(Math.abs(replay(mir, { ...L0, side: "short" }, RR("recul40_px"), 100, 20) - 1.1) < 1e-9, "short symétrique");
+  const sb = [[0, 0, 0, 0], [0, 2, 1.1, 1.3], [1.3, 1.4, 1.25, 1.3], [1.3, 1.3, 1.0, 1.0]];
+  assert.ok(Math.abs(replay(pathR(sb), L0, RR("recul40_px"), 100, 20) - 1.2) < 1e-9, "niveau 1,2 R actif dès la bougie suivante, sortie au niveau");
+  const sb2 = pathR([[0, 0, 0, 0], [0, 2, 1.1, 1.3], [1.3, 1.3, 1.3, 1.3]]);
+  assert.equal(replay(sb2, L0, RR("recul40_px"), 100, 20), replay(sb2, L0, null, 100, 20), "la bougie qui fait le pic ne déclenche pas la sortie (ordre inconnu)");
+  assert.ok(RETRO_RULES.some((r) => r.id === "recul40") && !AB_RULES.some((r) => r.id === "recul40_px"), "recul40 gardé, recul40_px au rejeu seulement");
 });

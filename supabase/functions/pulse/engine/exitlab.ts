@@ -11,7 +11,8 @@ export interface ExitTrade { kind: "spot" | "perps"; family: string; side: Side;
 export interface Rule { id: string; label: string; half?: { atR: number; frac: number }; tight?: { atR: number; mult: number }; target?: number; trail?: number;
   recul?: { minPeakR: number; share: number }; // 8/12 (P7) : recul depuis le meilleur (sur clôture, sortie à l'ouverture suivante)
   be?: number; // 8/12 (C1) : stop remonté à l'entrée dès que le plus haut atteint `be` R (papier seulement)
-  echec?: { bars: number; minR: number } } // 10/12 tour 2 (P2) : sortie si le plus haut n'a pas atteint minR après `bars` bougies (décidé sur la clôture, sorti à l'ouverture suivante)
+  echec?: { bars: number; minR: number };
+  reculPx?: { minPeakR: number; share: number } } // 10/12 tour 2 (P3) : recul sur le pic des plus hauts / plus bas (comme le réel), niveau actif dès la bougie suivante // 10/12 tour 2 (P2) : sortie si le plus haut n'a pas atteint minR après `bars` bougies (décidé sur la clôture, sorti à l'ouverture suivante)
 export const RULES: Rule[] = [
   { id: "serre2", label: "stop resserré dès 2 R", tight: { atR: 2, mult: 2 / 3 } },
   { id: "serre15", label: "stop resserré dès 1,5 R", tight: { atR: 1.5, mult: 2 / 3 } },
@@ -43,6 +44,7 @@ export const RETRO_RULES: Rule[] = [
   { id: "tp1", label: "tout vendu à 1 R", target: 1 },
   { id: "echec3", label: "sortie si +0,3 R pas atteint en 3 bougies", echec: { bars: 3, minR: 0.3 } },
   { id: "echec4", label: "sortie si +0,3 R pas atteint en 4 bougies", echec: { bars: 4, minR: 0.3 } },
+  { id: "recul40_px", label: "recul de 40 % depuis le plus haut (après 1 R)", reculPx: { minPeakR: 1, share: 0.4 } }, // P3 : encadre le réel (recul40 reste)
 ];
 export const EXIT_LAB = { minTrades: 5, minEdgeR: 0.2, maxBars: { "1h": 168, "15m": 384 } as Record<string, number>, giveBackHigh: 0.5, minPeakR: 1, keep: 300 };
 
@@ -59,17 +61,22 @@ export function giveBack(t: Pick<ExitTrade, "side" | "entry" | "risk" | "peak" |
  */
 export function replay(c: Candle[], t: ExitTrade, rule: Rule | null, maxBars: number, start = 0): number {
   const long = t.side === "long", dir = long ? 1 : -1, a = atr(c, 14);
-  let stop = t.entry - dir * t.risk, best = t.entry, size = 1, done = 0, partialBase = false, half = false, reculOut = false, maxHiR = -Infinity;
+  let stop = t.entry - dir * t.risk, best = t.entry, size = 1, done = 0, partialBase = false, half = false, reculOut = false, maxHiR = -Infinity, bestPx = t.entry;
   const R = (px: number) => ((px - t.entry) * dir) / t.risk;
   const own: Rule = { id: "actuel", label: "", ...(t.half ? { half: { atR: t.hr ?? 2, frac: t.hf ?? 0.5 } } : {}), ...(t.tight ? { tight: { atR: t.tr ?? 2, mult: t.tm ?? 2 / 3 } } : {}) };
   const r = rule ? { ...own, ...rule } : own;
   for (let i = start + 1; i < c.length && i <= start + maxBars; i++) {
     const k = c[i]!;
     if (reculOut) return done + size * R(k.o); // 8/12 (P7) : décidé sur la clôture précédente, sorti à l'ouverture (aucune donnée future)
+    if (r.reculPx && R(bestPx) >= r.reculPx.minPeakR) { // P3 : niveau tiré du pic des bougies précédentes, comme un stop (jamais élargi)
+      const lvl = t.entry + dir * t.risk * R(bestPx) * (1 - r.reculPx.share);
+      stop = long ? Math.max(stop, lvl) : Math.min(stop, lvl);
+    }
     const hit = long ? k.l <= stop : k.h >= stop;
     if (hit) return done + size * R(long ? Math.min(k.o, stop) : Math.max(k.o, stop));
     const hiR = R(long ? k.h : k.l);
     maxHiR = Math.max(maxHiR, hiR);
+    bestPx = long ? Math.max(bestPx, k.h) : Math.min(bestPx, k.l);
     if (r.target != null && hiR >= r.target) return done + size * r.target;
     if (!partialBase && hiR >= 1.5) { // protections habituelles des bots
       partialBase = true;
@@ -240,9 +247,11 @@ export function retroRow(id: string, t: ExitTrade, candles: Candle[] | null, sta
 export function retroTodo<T extends { id: number | string }>(all: T[], seen: Set<string>): T[] {
   return all.filter((t) => !seen.has(String(t.id))).slice(0, RETRO.perCycle);
 }
+/** 10/12 tour 2 : valeurs exigées sur chaque ligne (E1 à part : absente si BTC inconnu). Une règle ajoutée → lignes rejouées. */
+const RETRO_KEYS = [...RETRO_RULES.map((r) => r.id), ...ENTRY_RULES.map((r) => r.id)];
 export function loadRetro(raw: unknown): RetroState {
   const o = (raw && typeof raw === "object" ? raw : {}) as Partial<RetroState>;
-  const rows = (Array.isArray(o.rows) ? o.rows : []).filter((x): x is RetroRow => !!x && typeof x === "object" && typeof (x as RetroRow).base === "number" && !!(x as RetroRow).r && typeof (x as RetroRow).r === "object" && !!EXIT_LAB.maxBars[(x as RetroRow).iv] && typeof (x as RetroRow).r.echec4 === "number"); // 10/12 tour 2 (P2) : sans les règles de P2 → rejouée ; (T1) e_conf_k ; 9/12 (T1) : sans intervalle → rejouée ; 10/12 (P1) : sans entrée sur repli → rejouée
+  const rows = (Array.isArray(o.rows) ? o.rows : []).filter((x): x is RetroRow => !!x && typeof x === "object" && typeof (x as RetroRow).base === "number" && !!(x as RetroRow).r && typeof (x as RetroRow).r === "object" && !!EXIT_LAB.maxBars[(x as RetroRow).iv] && RETRO_KEYS.every((k) => typeof (x as RetroRow).r[k] === "number")); // 10/12 tour 2 : il manque une règle du rejeu (T1, P2, P3) → rejouée ; (T1) e_conf_k ; 9/12 (T1) : sans intervalle → rejouée ; 10/12 (P1) : sans entrée sur repli → rejouée
   return { v: 1, rows: rows.slice(-RETRO.keep), skip: Array.isArray(o.skip) ? o.skip.slice(-RETRO.keep).map(String) : [], ...(o.at ? { at: o.at } : {}) };
 }
 export interface RetroCell { family: string; rule: string; n: number; base: number; r: number; ecart: number; mieux: number; pire: number }
