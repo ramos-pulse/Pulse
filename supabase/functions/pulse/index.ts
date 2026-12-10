@@ -8,7 +8,7 @@ import { riskPerTrade } from "./engine/brain.ts";
 import { candles as getCandles, hourlyCandles } from "./engine/candles.ts";
 import { env, listTokenAccounts, rpc, SOL_RESERVE as SOL_KEEP, token2022Danger } from "./engine/solana.ts";
 import { currentPerpsValue, getPerpsWalletAddress, liquidatePerps, runPerpsTick } from "./engine/perps.ts";
-import { currentHlValue, getHlAddress, HL_RESEARCH_FEE, liquidateHl, runHlTick } from "./engine/perpsHl.ts";
+import { currentHlValue, getHlAddress, HL_RESEARCH_FEE, liquidateHl, runHlTick, softFallbackOk } from "./engine/perpsHl.ts";
 import { hlAccount, hlAgents, hlCredentials, hlMarkets, hlMids, hlOpenOrders, hlSpotBalances } from "./engine/hyperliquid.ts";
 import { currentValue, getWalletAddress, liquidate, runTick } from "./engine/spot.ts";
 import { SOL_MINT, USDC_MINT, tradable, formOf, FORM, PLAN_RISK, AGGR_LEVELS, perpsConfigNote, AGGRESSIVE, BREAKER_STEPS, dayKey, effectiveAggr, LEVERAGES, marketFilter, type Candle, migratePositions, NERVE_LEVELS, PARTIAL, VAULT_STEPS, backtest, backtestRsi, loadConfig, loadMemory, loadPerpsConfig, PERPS_ASSETS, PERPS_RULES, PRESETS, RISK, RULES, sanitizeRsi, sanitizeTrend, STRATEGY, TOKENS, researchSide, EXTRA_SOFT, allTokens, setExtraTokens, perpsMarkets, setPerpsMarkets, PERPS_PLANS_MAX, type PerpsMarket, type TokenInfo, type Memory, type Interval, type Params, type PerpsPlan, type RsiParams, type SpotPlan } from "./engine/strategy.ts";
@@ -740,7 +740,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   if (A.soft) { // extra souple : si un bot n'a rien, il prend quand même la meilleure stratégie positive sur la période jamais vue
     for (const kind of ["spot", "perps"] as const) {
       if (!AK[kind].soft || good.some((r) => r.kind === kind)) continue;
-      const fallback = rows.filter((r) => r.kind === kind && (kind !== "spot" || !SPOT_SCALPING || r.interval === "15m") && r.family !== "grille" && r.verdict !== "déçue en réel" && r.verdict !== "périmée" && !r.live?.failed && noTwin(r) /* 6/12 (P1) */ && paperPassed(r) /* 30/11 : le rodage vaut aussi en extra souple */ && (r.test.returnPct ?? 0) > 0 && (r.test.trades ?? 0) >= 2 && (kind === "spot" || (r.train.profitFactor ?? 0) >= EXTRA_SOFT.minTrainPF)).slice(0, 3);
+      const fallback = rows.filter((r) => r.kind === kind && (kind !== "spot" || !SPOT_SCALPING || r.interval === "15m") && softFallbackOk(kind, r.family) /* 10/12 (C2) : ni grille ni squeeze perps */ && r.verdict !== "déçue en réel" && r.verdict !== "périmée" && !r.live?.failed && noTwin(r) /* 6/12 (P1) */ && paperPassed(r) /* 30/11 : le rodage vaut aussi en extra souple */ && (r.test.returnPct ?? 0) > 0 && (r.test.trades ?? 0) >= 2 && (kind === "spot" || (r.train.profitFactor ?? 0) >= EXTRA_SOFT.minTrainPF)).slice(0, 3);
       good = [...good, ...fallback];
     }
   }

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { addressOf, l1Digest, recoverAddress } from "../supabase/functions/pulse/engine/evm.ts";
 import { floatToWire, roundPrice, roundSize } from "../supabase/functions/pulse/engine/hyperliquid.ts";
-import { hlSafeLeverage, hlSizing, openRisk, resumeStopDist, runHlTick, stopAtr, HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
+import { hlSafeLeverage, hlSizing, openRisk, paperOnlyPerps, pushPaper, PAPER_SIGNALS, softFallbackOk, resumeStopDist, runHlTick, stopAtr, HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
 const MERCREDI = Date.UTC(2026, 11, 2, 12); // mercredi 2/12/2026, 12 h UTC
 import { beStop, conviction, setPerpsMarkets, type Candle } from "../supabase/functions/pulse/engine/strategy.ts";
 
@@ -96,7 +96,7 @@ interface FakePos { szi: number; entryPx: number; lev: number }
 const hl = {
   cash: 50, mids: { BTC: 60000, ETH: 3000, SOL: 70 } as Record<string, number>, pos: {} as Record<string, FakePos>, orders: [] as { oid: number; coin: string; trig: number; isBuy: boolean; sz: number }[],
   fills: [] as { coin: string; px: string; sz: string; side: string; time: number; closedPnl: string; fee: string; oid: number; dir: string }[],
-  ledger: [] as { time: number; delta: { type: string; usdc: string } }[], oid: 100, signers: new Set<string>(), solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "" as string,
+  ledger: [] as { time: number; delta: { type: string; usdc: string } }[], oid: 100, signers: new Set<string>(), solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "" as string, calm: false,
 };
 /** Bougies 1 h de SOL : tendance haussière régulière, la dernière casse franchement le plus haut. */
 function solCandles(start: number, end: number): Candle[] {
@@ -104,7 +104,7 @@ function solCandles(start: number, end: number): Candle[] {
   for (let t = Math.floor(start / 3_600_000) * 3_600_000; t < end; t += 3_600_000) {
     const k = (t - nowH) / 3_600_000; // -1 = dernière bougie clôturée
     const base = 70 * Math.exp(0.0015 * hl.dir * k) * (1 + hl.dir * hl.solTrend * (k >= -1 ? 1 : 0));
-    const wig = Math.sin(k * 1.7) * 0.004, jump = k === -1 ? 0.02 * hl.dir : 0; // la dernière casse franchement le plus haut
+    const wig = hl.calm && k >= -40 ? 0 : Math.sin(k * 1.7) * 0.004, jump = k === -1 ? 0.02 * hl.dir : 0; // la dernière casse franchement le plus haut
     const o = base * (1 + wig), c = base * (1 + wig + 0.002 + jump);
     out.push({ t, o, h: Math.max(o, c) * 1.003, l: Math.min(o, c) * 0.997, c, v: 1000 });
   }
@@ -229,7 +229,7 @@ test("simulation : ouverture, stop chez Hyperliquid, stop suiveur, stop déclenc
 });
 
 function reset() {
-  Object.assign(hl, { cash: 50, pos: {}, orders: [], fills: [], ledger: [], solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "" });
+  Object.assign(hl, { cash: 50, pos: {}, orders: [], fills: [], ledger: [], solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "", calm: false });
   hl.signers.clear();
 }
 const PLAN = { asset: "SOL", params: { breakout: 8, minTrend: 0.3, trailAtr: 2.5 }, interval: "1h", source: "chercheur #1 · Perps SOL", score: 2, confidence: "nouvelle" };
@@ -441,4 +441,44 @@ test("P7 : fermeture refusée puis acceptée → une seule fermeture ; avec une 
   await runHlTick(m.s as never); await runHlTick(m.s as never);
   assert.equal(m.closes(), 1); const c = m.trades.filter((x) => x.action === "close");
   assert.equal(c.length, 1); assert.equal(c[0]!.reason, "fermeture_manuelle", "la demande manuelle passe d'abord");
+});
+
+// 10/12 (C2, décision de Ramos) : squeeze sur papier pour le bot 2. Le signal est noté, aucun ordre réel.
+const SQ_PLAN = { asset: "SOL", family: "squeeze", params: { bbPeriod: 20, bbK: 2, lookback: 100, pct: 0.2, trailAtr: 2.5 }, interval: "1h", source: "chercheur #2 · Perps SOL", score: 2, confidence: "nouvelle" };
+test("C2 (10/12) : un signal squeeze ne passe aucun ordre réel et laisse une trace papier", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
+  process.env.HL_ACCOUNT_ADDRESS = ACCOUNT; process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
+  setPerpsMarkets([{ asset: "BTC", candles: "hl:BTC" }, { asset: "ETH", candles: "hl:ETH" }, { asset: "SOL", candles: "hl:SOL" }]);
+  reset(); hl.calm = true; hl.mids.SOL = lastSol(); // 40 bougies calmes puis cassure : vraie compression
+  const { b, s, trades } = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans: [SQ_PLAN], maxPositions: 3 });
+  await runHlTick(s as never); // 1er passage : bascule sur Hyperliquid
+  const r = await runHlTick(s as never);
+  assert.notEqual(r, "open", String(b.last_message));
+  assert.equal(Object.keys(hl.pos).length, 0, "aucune position chez Hyperliquid");
+  assert.equal(hl.orders.length, 0, "aucun ordre posé");
+  assert.equal(hl.signers.size, 0, "aucune action signée envoyée");
+  assert.equal(trades.length, 0, "aucun trade inscrit");
+  const paper = (b.price_history as { paperSignals?: { asset: string; family: string; side: string; price: number; stop: number }[] }).paperSignals ?? [];
+  assert.equal(paper.length, 1, String(b.last_message));
+  assert.equal(paper[0]!.asset, "SOL"); assert.equal(paper[0]!.family, "squeeze"); assert.equal(paper[0]!.side, "long");
+  assert.ok(paper[0]!.stop < paper[0]!.price, "stop sous le prix d'un long");
+  assert.match(String(b.last_message), /papier/);
+  await runHlTick(s as never); // même bougie : pas de 2e trace
+  assert.equal(((b.price_history as { paperSignals?: unknown[] }).paperSignals ?? []).length, 1);
+});
+
+test("C2 (10/12) : squeeze est papier seulement en perps ; les autres familles restent en réel ; anneau borné", () => {
+  assert.equal(paperOnlyPerps("squeeze"), true);
+  for (const f of ["tendance", "volume", "orb", undefined, null]) assert.equal(paperOnlyPerps(f as never), false);
+  let l: { t: number }[] | undefined;
+  for (let i = 0; i < PAPER_SIGNALS.max + 5; i++) l = pushPaper(l, { t: i });
+  assert.equal(l!.length, PAPER_SIGNALS.max); assert.equal(l![0]!.t, 5); assert.equal(l!.at(-1)!.t, PAPER_SIGNALS.max + 4);
+});
+
+test("C2 (10/12) : le repli « extra souple » ne choisit jamais squeeze en perps (ni une grille)", () => {
+  assert.equal(softFallbackOk("perps", "squeeze"), false);
+  assert.equal(softFallbackOk("perps", "grille"), false);
+  assert.equal(softFallbackOk("spot", "grille"), false);
+  assert.equal(softFallbackOk("perps", "tendance"), true);
+  assert.equal(softFallbackOk("spot", "squeeze"), true, "le bot 1 n'est pas concerné");
 });

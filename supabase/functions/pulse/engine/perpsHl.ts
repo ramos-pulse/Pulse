@@ -108,6 +108,15 @@ export async function currentHlValue() {
 /** Résultat réel d'une fermeture : gains réalisés moins frais, d'après les exécutions Hyperliquid depuis l'ouverture. */
 /** Coût par côté compté par le chercheur pour Hyperliquid (frais + glissement) : sert au filtre « ça vaut les frais ». */
 export const HL_RESEARCH_FEE = 0.0007;
+/** 10/12 (C2, décision de Ramos) : familles du bot 2 suivies sur PAPIER seulement. Leurs signaux sont notés
+ *  (mémoire `paperSignals`, anneau de PAPER_SIGNALS.max) et ne passent aucun ordre réel. Positions déjà ouvertes : inchangées. */
+export const PERPS_PAPER_ONLY: readonly string[] = ["squeeze"];
+export const paperOnlyPerps = (family: string | null | undefined): boolean => !!family && PERPS_PAPER_ONLY.includes(family);
+/** Repli « extra souple » : jamais une grille, ni une famille perps sur papier (sinon elle reviendrait par ce chemin). */
+export const softFallbackOk = (kind: "spot" | "perps", family: string): boolean => family !== "grille" && !(kind === "perps" && paperOnlyPerps(family));
+export const PAPER_SIGNALS = { max: 100 };
+export function pushPaper<T>(list: T[] | undefined, rec: T, max = PAPER_SIGNALS.max): T[] { return [...(list ?? []), rec].slice(-max); }
+
 
 export async function realizedPnl(account: string, coin: string, since: number, opts: { tries?: number; waitMs?: number } = {}): Promise<number | null> {
   return (await realizedClose(account, coin, since, opts))?.pnl ?? null;
@@ -472,6 +481,10 @@ export async function runHlTick(admin: Admin): Promise<string> {
       if (admin.news) { notes.push(`${plan.asset} : ${admin.news}`); continue; } // 30/11 : desk calendrier économique
       const price = mids[plan.asset] ?? 0;
       if (!(price > 0)) { notes.push(`${plan.asset} : prix indisponible`); continue; }
+      if (paperOnlyPerps(setup)) { // 10/12 (C2) : signal noté sur papier, aucun ordre réel
+        mem.paperSignals = pushPaper(mem.paperSignals, { t: now, candle: closed, asset: plan.asset, family: setup!, side: sig.side, price, stop: sig.side === "long" ? price - Math.abs(sig.price - sig.stop) : price + Math.abs(sig.price - sig.stop), source: plan.source || "" });
+        notes.push(`${plan.asset} : signal ${sig.side} ${FAMILY_NAMES[setup!] ?? setup} noté sur papier (pas d'ordre réel)`); continue;
+      }
       // 28/11 : rebond — l'objectif doit valoir 4 fois l'aller-retour Hyperliquid (même règle que le chercheur)
       const fee = M.feePct ?? HL_RESEARCH_FEE; // même coût que le chercheur pour ce marché
       if (EDGE_FAMILIES.includes(setup ?? "") && expectedMove(sig) < EDGE.mult * 2 * fee) { notes.push(`${plan.asset} : ${FAMILY_NAMES[setup!] ?? setup} ignoré, objectif à ${(expectedMove(sig) * 100).toFixed(2)} % < ${(EDGE.mult * 2 * fee * 100).toFixed(2)} % (4 × les frais)`); continue; }
