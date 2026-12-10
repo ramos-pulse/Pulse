@@ -240,7 +240,7 @@ test("exit_retro : comparaison en paires par famille (et toutes familles), état
   assert.deepEqual({ n: tb.n, base: tb.base, r: tb.r, ecart: tb.ecart, mieux: tb.mieux, pire: tb.pire }, { n: 2, base: 0.5, r: 1, ecart: 0.5, mieux: 1, pire: 0 });
   const all = v.find((x) => x.family === "toutes" && x.rule === "suiv3")!;
   assert.deepEqual({ n: all.n, ecart: all.ecart, mieux: all.mieux, pire: all.pire }, { n: 3, ecart: -0.333, mieux: 0, pire: 1 });
-  const st = loadRetro({ rows: [...rows.map((x) => ({ ...x, r: { ...x.r, e_conf: 0, e_repli: 0 } })), { id: "x" }], skip: ["4", 5] }); // 10/12 (P1) : lignes complètes
+  const st = loadRetro({ rows: [...rows.map((x) => ({ ...x, r: { ...x.r, e_conf: 0, e_repli: 0, e_conf_k: 0 } })), { id: "x" }], skip: ["4", 5] }); // 10/12 (P1) : lignes complètes
   assert.equal(st.rows.length, 3, "ligne illisible écartée"); assert.deepEqual(st.skip, ["4", "5"]);
   assert.deepEqual(loadRetro(null), { v: 1, rows: [], skip: [] });
 });
@@ -297,12 +297,12 @@ test("P1 — entrée sur repli : sans repli → 0 ; repli exécuté → R recalc
   assert.ok(Math.abs(entryReplay(mir, { ...t, side: "short" }, start, 384, "repli") - rRepli) < 1e-9, "short symétrique");
   // limite au-delà du stop (risque < 0,3 ATR) : pas d'entrée valable
   assert.equal(entryReplay(dip, { ...t, risk: 0.005 }, start, 384, "repli"), 0);
-  assert.deepEqual(ENTRY_RULES.map((r) => r.id), ["e_conf", "e_repli"]);
+  assert.deepEqual(ENTRY_RULES.map((r) => r.id), ["e_conf", "e_repli", "e_conf_k"]); // 10/12 tour 2 (T1)
   assert.ok(!RULES.some((r) => r.id.startsWith("e_")) && !AB_RULES.some((r) => r.id.startsWith("e_")), "papier seulement : jamais dans RULES ni AB_RULES");
 });
 test("P1 — anciennes lignes du rejeu sans entrée sur repli : rejouées au cycle suivant", () => {
   const old = { id: "1", iv: "15m", family: "tendance", side: "long" as const, base: 1, r: { be07: 1 } };
-  const neu = { ...old, id: "2", r: { be07: 1, e_conf: 0, e_repli: 0.5 } };
+  const neu = { ...old, id: "2", r: { be07: 1, e_conf: 0, e_repli: 0.5, e_conf_k: 0 } }; // 10/12 tour 2 (T1) : e_conf_k requis
   assert.deepEqual(loadRetro({ rows: [old, neu], skip: [] }).rows.map((x) => x.id), ["2"]);
 });
 
@@ -330,4 +330,24 @@ test("P4 b — regardé sans fermer : une trace à l'ouverture, pas deux dans le
   for (let i = 0; i < WATCH.keep + 7; i++) l = watchLog(l, "perps", [{ ...pos[0]!, key: `K${i}` }], [`K${i}`], now + i).log;
   assert.equal(l.length, WATCH.keep); assert.equal(l[0]!.key, "K7");
   assert.equal(watchLog("n'importe quoi", "perps", pos, ["SOL"], now).log.length, 1, "journal illisible : repart à zéro");
+});
+
+// 10/12 tour 2 (T1, accord) : e_conf_k = entrée confirmée avec la taille réelle (hlSizing fixe la perte au stop) : même prix de stop,
+// résultat en R du NOUVEAU risque. Un long confirmé puis stoppé vaut −1 R (pas −1,x R).
+test("T1 — e_conf_k : long confirmé puis stoppé = −1 R ; gain en R du nouveau risque", () => {
+  const flat = (n: number) => Array.from({ length: n }, (_, i) => ({ t: i * H, o: 1, h: 1.01, l: 0.99, c: 1, v: 1 }));
+  const start = 20, risk = 0.03, stopPx = 1 - risk;
+  const t: ExitTrade = { kind: "perps", family: "tendance", side: "long", entry: 1, risk, peak: null, exit: null, openedAt: start * H, trailAtr: 100 };
+  const bars = (rows: number[][]) => flat(start).concat(rows.map(([o, h, l, c], k) => ({ t: (start + k) * H, o: o!, h: h!, l: l!, c: c!, v: 1 })));
+  const stopped = bars([[1, 1.012, 0.999, 1.01], [1.01, 1.011, 0.95, 0.96], [0.96, 0.97, 0.95, 0.96]]);
+  assert.ok(Math.abs(entryReplay(stopped, t, start, 384, "conf_k") + 1) < 1e-9, "stoppé : −1 R");
+  assert.ok(entryReplay(stopped, t, start, 384, "conf") < -1, "l'ancien e_conf comptait plus de −1 R");
+  const won = bars([[1, 1.002, 0.997, 1.001], [1.001, 1.05, 1.0, 1.05], [1.05, 1.05, 1.05, 1.05]]);
+  assert.ok(Math.abs(entryReplay(won, t, start, 384, "conf_k") - (1.05 - 1.001) / (1.001 - stopPx)) < 1e-9, "gain en R du nouveau risque");
+  assert.equal(entryReplay(bars([[1, 1.002, 0.99, 0.999], [0.999, 1.05, 0.99, 1.05]]), t, start, 384, "conf_k"), 0, "non confirmé : 0 R");
+  const row = retroRow("1", t, won, start, "1h")!;
+  assert.equal(row.r.e_conf_k, Math.round(entryReplay(won, t, start, 168, "conf_k") * 1000) / 1000, "ligne e_conf_k dans exit_retro");
+  assert.ok(ENTRY_RULES.some((r) => r.id === "e_conf_k"));
+  const old = { id: "1", iv: "1h", family: "tendance", side: "long" as const, base: 1, r: { e_conf: 0, e_repli: 0 } };
+  assert.equal(loadRetro({ rows: [old, row], skip: [] }).rows.length, 1, "ligne sans e_conf_k : rejouée");
 });
