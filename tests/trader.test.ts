@@ -34,7 +34,7 @@ test("agent trader : diversification — au plus 40 % d'une famille, un par marc
   assert.deepEqual(out2.map((p) => p.asset), ["K", "L", "M", "N", "O", "P", "Q"], "plans gardés conservés, doublon ignoré, autre famille d'abord");
 });
 
-import { equityFilter, mergeEq, randomFilter, sqnLabel, sqnOf, sqnOfList, sqnRank, sqnRisk, strategySqn, weakIsolated } from "../supabase/functions/pulse/engine/trader.ts";
+import { equityFilter, mergeEq, sqnLabel, sqnOf, sqnOfList, sqnRank, sqnRisk, strategySqn, weakIsolated } from "../supabase/functions/pulse/engine/trader.ts";
 
 test("qualité (SQN de Van Tharp) : calcul, source réel/test, échelle, classement et taille", () => {
   assert.equal(sqnOf(1, 2, 4), null, "moins de 5 trades : inconnue");
@@ -88,9 +88,4 @@ test("30/11 soir : stratégie faible ET isolée écartée, faible avec voisines 
   assert.equal(weakIsolated(good, [weak, good]), false);
   const twin = mk(3, "Perps AAA", 4);
   assert.equal(weakIsolated(weak, [weak, twin]), false, "une variante voisine tient : gardée (à demi-mise)");
-});
-test("30/11 soir : filtre « marché hasard » sur papier", () => {
-  const r = randomFilter([{ regime: "hasard", family: "tendance", pnl: -0.5 }, { regime: "hasard", family: "funding", pnl: 0.2 }, { regime: "tendance", family: "tendance", pnl: 1 }, { regime: null, family: "volume", pnl: -0.3 }, { regime: "hasard", family: "squeeze", pnl: 0.4 }]);
-  assert.equal(r.concerned, 2); assert.equal(r.concernedWins, 1); assert.equal(r.concernedLosses, 1);
-  assert.equal(r.pnlConcerned, -0.1); assert.equal(r.pnlAll, 0.8); assert.equal(r.pnlFiltered, 0.9); assert.equal(r.noRegime, 1);
 });

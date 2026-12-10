@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { regimeFitLabel } from "../supabase/functions/pulse/engine/math.ts";
+import * as trader from "../supabase/functions/pulse/engine/trader.ts";
 
 const M = new URL("../supabase/functions/pulse/", import.meta.url);
 const src = (p: string) => readFileSync(new URL(p, M), "utf8");
@@ -33,6 +34,13 @@ test("10/12 point 5 : plus de tableau « IA prédictive » dans l'appli", () => 
 
 test("10/12 point 5 : les trades déjà notés gardent leur ia_p à la fermeture (aucune donnée effacée)", () => {
   assert.match(code("engine/perpsHl.ts"), /ia_p: p\.iaP/);
+});
+
+test("10/12 point 6 : le cycle ne calcule plus le filtre « marché hasard » sur papier", () => {
+  const s = code("index.ts");
+  assert.doesNotMatch(s, /randomFilter|regime_filter/);
+  assert.equal("randomFilter" in trader, false);
+  assert.equal("RANDOM_FILTER" in trader, false);
 });
 
 test("10/12 point 6 : le régime « hasard » reste, accord famille/régime identique avant et après", () => {

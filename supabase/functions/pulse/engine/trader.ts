@@ -120,24 +120,6 @@ export function weakIsolated(r: TraderRow, all: TraderRow[]): boolean {
   const q = strategySqn(r).sqn;
   return q != null && q < WEAK.isolatedSqn && neighbors(r, all) === 0;
 }
-/**
- * 30/11 (soir) — FILTRE « MARCHÉ HASARD », SUR PAPIER : qu'aurait donné le fait de ne pas prendre les entrées des familles
- * tendance / volume / compression quand le marché était classé « hasard » à l'ouverture ? Rien ne change en réel.
- */
-export const RANDOM_FILTER = { families: ["tendance", "volume", "squeeze"] };
-export interface RandomFilter { trades: number; noRegime: number; concerned: number; concernedWins: number; concernedLosses: number; pnlAll: number; pnlConcerned: number; pnlFiltered: number }
-export function randomFilter(list: { regime?: string | null; family?: string | null; pnl: number }[]): RandomFilter {
-  const out: RandomFilter = { trades: list.length, noRegime: 0, concerned: 0, concernedWins: 0, concernedLosses: 0, pnlAll: 0, pnlConcerned: 0, pnlFiltered: 0 };
-  for (const t of list) {
-    out.pnlAll += t.pnl;
-    if (!t.regime) out.noRegime++;
-    const hit = t.regime === "hasard" && RANDOM_FILTER.families.includes(t.family ?? "tendance");
-    if (hit) { out.concerned++; out.pnlConcerned += t.pnl; if (t.pnl > 0) out.concernedWins++; else out.concernedLosses++; } else out.pnlFiltered += t.pnl;
-  }
-  const r2 = (x: number) => Math.round(x * 100) / 100;
-  out.pnlAll = r2(out.pnlAll); out.pnlConcerned = r2(out.pnlConcerned); out.pnlFiltered = r2(out.pnlFiltered);
-  return out;
-}
 /** Taille du risque selon la qualité (Tharp : meilleur système = plus de place pour la taille) : ×0,75 à ×1,25. */
 export function sqnRisk(s: number | null): number {
   if (s == null) return 1;
