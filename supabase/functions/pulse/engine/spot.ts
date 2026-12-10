@@ -12,7 +12,6 @@ import { liveRegimeOf, regimeFitLabel } from "./math.ts";
 import { FRESH, freshAffordable, freshStake, pumpWait } from "./agents.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type SetupParams, extendOnTime, EDGE, expectedMove, FAMILY_NAMES, keepStop } from "./setups.ts";
 import { COSTS, spotFee } from "./costs.ts";
-import { adviseSignal } from "./ai.ts";
 import { extraSoftMult, brainMult, addToVault, applyTransfer, beStop, dayLock, exitRecord, trackPeak, trackTrough, conviction, pruneSignal, atr, detectTransfer, DEFAULT_PARAMS, dayKey, exitCheck, loadConfig, loadMemory, marketFilter, migratePositions, missionEnd, PARTIAL, PRESETS, RISK, riskFactor, riskGate, EXTRA_SOFT, cooldownMs, exitSlippageBps, floorOf, solReserveAlert, volScale, groupOf, LIQUIDITY, type SpotFamily, rsiExitSignal, rsiSignal, RULES, sampleCurve, SOL_MINT, TOKENS, allTokens, type TokenInfo, TOTAL_RISK, tradable, trailStop, trendSignal, USDC_MINT, type Interval, type Memory, type Params, type Position, type RsiParams, type Signal, type SpotConfig, type SpotStrategy, lossPause, stopProtects, spotOrderSize } from "./strategy.ts";
 
 type Admin = Store;
@@ -366,7 +365,7 @@ export async function runTick(admin: Admin): Promise<string> {
     }
     if (usePlans && cfg.plans.length === 0) { mem.signal = "Pilote automatique : aucune stratégie n'a encore passé la validation du chercheur."; return await hold("Pilote automatique : j'attends que le chercheur valide une stratégie."); }
 
-    type Choice = { token: Token; sig: Signal & { target?: number }; strategy: SpotStrategy | SpotFamily; params: Params | RsiParams | SetupParams; interval: Interval; rank: number; risk: number; source: string; seenKey: string; closed: number; regime?: string; iaP?: number | null };
+    type Choice = { token: Token; sig: Signal & { target?: number }; strategy: SpotStrategy | SpotFamily; params: Params | RsiParams | SetupParams; interval: Interval; rank: number; risk: number; source: string; seenKey: string; closed: number; regime?: string };
     const choices: Choice[] = [];
     const notes: string[] = [];
     let analysed = 0;
@@ -400,7 +399,7 @@ export async function runTick(admin: Admin): Promise<string> {
         // 28/11 « ça vaut les frais » : même règle que le chercheur — le mouvement visé doit valoir 4 fois l'aller-retour du token
         const edgeMin = EDGE.mult * 2 * spotFee(token!.symbol, token!.extra === "selection" ? COSTS.defaultSelected : 0.003); // même coût que le chercheur
         if (sig.side === "long" && setup && expectedMove(sig) < edgeMin) { notes.push(`${token!.symbol} : signal ${FAMILY_NAMES[setup] ?? setup} ignoré, objectif à ${(expectedMove(sig) * 100).toFixed(2)} % < ${(edgeMin * 100).toFixed(2)} % (4 × les frais aller-retour)`); done(); continue; }
-        if (sig.side === "long") choices.push({ token: token!, sig, strategy: plan.family, params: plan.params, interval: plan.interval, rank: plan.score, risk, source: plan.source, seenKey: key, closed: closedP, regime: liveRegimeOf(c), iaP: adviseSignal(admin.iaModel, c, "long") }); // 29/11 : avis de l'IA, sur papier
+        if (sig.side === "long") choices.push({ token: token!, sig, strategy: plan.family, params: plan.params, interval: plan.interval, rank: plan.score, risk, source: plan.source, seenKey: key, closed: closedP, regime: liveRegimeOf(c) }); // 29/11 : avis de l'IA, sur papier
         else { notes.push(`${token!.symbol} ${plan.interval === "15m" ? "15 min" : "1 h"} : ${sig.reason}`); done(); }
       } catch { notes.push(`${token!.symbol} : historique indisponible`); }
     }
@@ -478,7 +477,7 @@ export async function runTick(admin: Admin): Promise<string> {
     mem.pending = { kind: "buy", sig, at: now, mint: pick.token.mint, usdcBefore: b.usdc, expectedPrice: fillPrice, draft: {
       key: pick.token.mint, symbol: pick.token.symbol, side: "long", stop: pick.sig.stop, best: fillPrice, initialRisk: fillPrice - pick.sig.stop, openedAt: now,
       strategy: pick.strategy, posParams: pick.params, posInterval: pick.interval, source: pick.source, stopCandle: closed,
-      ...(pick.regime ? { regime: pick.regime, regimeFit: regimeFitLabel(pick.strategy, pick.regime) } : {}), ...(pick.iaP != null ? { iaP: pick.iaP } : {}),
+      ...(pick.regime ? { regime: pick.regime, regimeFit: regimeFitLabel(pick.strategy, pick.regime) } : {}),
       ...(pick.sig.target != null ? { target: pick.sig.target * (fillPrice / pick.sig.price) } : {}), ...(liqAtEntry ? { liqAtEntry, liqCheckedAt: now } : {}),
       why: `${pick.sig.reason} · stratégie : ${pick.source} · risque ${(realRisk * 100).toFixed(1)} % du capital tradable${sameGroup ? " (demi-risque : un token du même groupe est déjà en portefeuille)" : ""}${mem.vault ? ` (coffre de ${mem.vault.toFixed(2)} $ exclu)` : ""}`,
     } };

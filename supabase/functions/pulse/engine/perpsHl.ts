@@ -11,7 +11,6 @@ import type { BotState, Store } from "../store.ts";
 import { isBenched, learn, mindset, newBrain, riskPerTrade } from "./brain.ts";
 import { candles as getCandles, lastClosedCandle } from "./candles.ts";
 import { fundingHistory } from "./funding.ts";
-import { adviseSignal } from "./ai.ts";
 import {
   hlAccount, hlAsset, hlCancel, hlCredentials, hlFills, hlMarketOrder, hlMids, hlOpenOrders, hlPlaceStop, hlSetLeverage, hlTransfers, HL_RULES,
   type HlAccount, type HlAsset, type HlPosition,
@@ -488,7 +487,6 @@ export async function runHlTick(admin: Admin): Promise<string> {
       // 28/11 : rebond — l'objectif doit valoir 4 fois l'aller-retour Hyperliquid (même règle que le chercheur)
       const fee = M.feePct ?? HL_RESEARCH_FEE; // même coût que le chercheur pour ce marché
       if (EDGE_FAMILIES.includes(setup ?? "") && expectedMove(sig) < EDGE.mult * 2 * fee) { notes.push(`${plan.asset} : ${FAMILY_NAMES[setup!] ?? setup} ignoré, objectif à ${(expectedMove(sig) * 100).toFixed(2)} % < ${(EDGE.mult * 2 * fee * 100).toFixed(2)} % (4 × les frais)`); continue; }
-      const iaP = adviseSignal(admin.iaModel, c, sig.side, (extra as { funding?: { t: number; r: number }[] }).funding); // 29/11 : avis de l'IA, sur papier
       const asset = await hlAsset(plan.asset);
       const dist = Math.abs(sig.price - sig.stop);
       const stop = sig.side === "long" ? price - dist : price + dist;
@@ -512,7 +510,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const source = plan.source || "réglages de l'app";
       const pos: Position = {
         key: plan.asset, symbol: plan.asset, side: sig.side, entry: fill.avgPx, stop: fillStop, best: fill.avgPx, initialRisk: dist, openedAt: now, stopCandle: closed,
-        posParams: plan.params, posInterval: iv, source, ...(setup ? { strategy: setup } : {}), ...(iaP != null ? { iaP } : {}),
+        posParams: plan.params, posInterval: iv, source, ...(setup ? { strategy: setup } : {}),
         ...((): Partial<Position> => { const regime = liveRegimeOf(c); return regime ? { regime, regimeFit: regimeFitLabel(setup ?? plan.family ?? "tendance", regime) } : {}; })(), ...("target" in sig && sig.target != null ? { target: (sig.target as number) + (fill.avgPx - sig.price) } : {}),
         collateralUsd: (fill.size * fill.avgPx) / lev, sizeUsd: fill.size * fill.avgPx, coinSize: fill.size,
         why: `${sig.reason} · stratégie : ${source}${ss.mult < 1 ? ` · 3e position ${sig.side === "long" ? "longue" : "courte"} non protégée : mise ÷2` : ""} · ${L.name.toLowerCase()}, risque ${(size.risk * 100).toFixed(1)} %, levier x${lev} (marge isolée)${conv !== 1 ? `, confiance ×${conv}` : ""}${vol < 1 ? `, taille réduite (marché agité ×${vol})` : ""}${mem.vault ? ` (coffre de ${mem.vault.toFixed(2)} $ exclu)` : ""}`,
@@ -538,7 +536,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       mine[plan.asset] = pos;
       admin.addTrade("perps", { action: "open", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: fill.avgPx, reason: sig.reason, source,
         detail: { pourquoi: pos.why, stop: fillStop, ...((): { stop_atr?: number } => { const k = stopAtr(fill.avgPx, fillStop, sig.atr); return k != null ? { stop_atr: k } : {}; })() /* 6/12 (accord n° 5) */, strategie: source, levier: lev, plateforme: "Hyperliquid", entree_faiseur_pct: Math.round((fill.makerSize / fill.size) * 100),
-          arrivee: price, signal_px: sig.price, /* 30/11 analyste des coûts : prix du marché à la décision, et clôture de la bougie du signal */ ...(iaP != null ? { ia_p: iaP } : {}) } });
+          arrivee: price, signal_px: sig.price, /* 30/11 analyste des coûts : prix du marché à la décision, et clôture de la bougie du signal */ } });
       mem.signal = `${plan.asset} : ${sig.reason}`;
       await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value,
         last_message: `${sig.side === "long" ? "Long" : "Short"} ${plan.asset} ouvert à ${fmt(fill.avgPx)} $ (${L.name.toLowerCase()}) : ${pos.sizeUsd!.toFixed(2)} $ x${lev}, risque ${(size.risk * 100).toFixed(1)} %, stop ${fmt(fillStop)} $ posé chez Hyperliquid.` });

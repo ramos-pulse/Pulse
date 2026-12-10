@@ -26,7 +26,6 @@ import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engi
 import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams, needsFunding } from "./engine/setups.ts";
 import { fundingHistory } from "./engine/funding.ts";
 import { backtestGrid, type GridParams } from "./engine/grid.ts";
-import { AI, FEATURES as AI_FEATURES, loadModel, paperScore, samples as aiSamples, train as aiTrain, type AiModel, type Sample } from "./engine/ai.ts";
 import { addToLab, labBias, labView, loadLab, loadRetro, manualView, retroRow, retroTodo, retroView, watchLog, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState, type ManualTrade } from "./engine/exitlab.ts";
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
 import { NEWS, newsBlock, newsText, nextEvents, parseCalendar, type EcoEvent } from "./engine/calendar.ts";
@@ -148,7 +147,6 @@ async function tickBot(kind: BotKind): Promise<string> {
   store.closeRequests = new Set(Object.entries(reqs ?? {}).filter(([, at]) => Date.parse(at) >= fresh).map(([k]) => k));
   store.closeDone = (key) => { done.push(key); };
   if (kind === "perps" && onHl()) store.extraPlans = await carouselPlans(store).catch(() => []);
-  store.iaModel = await iaModel().catch(() => null); // 29/11 : avis de l'IA sur papier
   { const ev = newsBlock(await calendar().catch(() => []), Date.now()); store.news = ev ? newsText(ev, Date.now()) : null; } // 30/11 : desk calendrier économique
   try {
     if (store.closeRequests.size) await updateCloseRequests(kind, () => {}).catch(() => null); // purge des demandes périmées
@@ -1596,31 +1594,6 @@ async function runGridPaper(now: number): Promise<string> {
   await db.from("app_kv").upsert({ key: "grid_paper", value: gp, updated_at: new Date(now).toISOString() }, { onConflict: "key" });
   return `${r.market} : ${gp.trades} aller-retour(s) à blanc, ${gp.pnlPct >= 0 ? "+" : ""}${gp.pnlPct.toFixed(2)} %`;
 }
-// ------------------------------------------------------------------ IA PRÉDICTIVE (29/11, sur papier)
-let IA_CACHE: { at: number; m: AiModel | null } | null = null;
-async function iaModel(): Promise<AiModel | null> {
-  if (IA_CACHE && Date.now() - IA_CACHE.at < 10 * 60_000) return IA_CACHE.m;
-  const { data } = await db.from("app_kv").select("value").eq("key", "ia_model").limit(1);
-  IA_CACHE = { at: Date.now(), m: loadModel((data?.[0] as { value?: unknown } | undefined)?.value) };
-  return IA_CACHE.m;
-}
-/** Une fois par jour : 45 jours de bougies 1 h des marchés perps suivis (+ leur funding), entraînement, jugement sur le dernier tiers. */
-async function trainIa(now: number, fcache: FundingCache): Promise<string> {
-  const { data } = await db.from("app_kv").select("value").eq("key", "ia_model").limit(1);
-  const prev = loadModel((data?.[0] as { value?: unknown } | undefined)?.value);
-  if (prev && now - Date.parse(prev.at) < 23 * 3_600_000) return "déjà entraînée aujourd'hui";
-  const pool = [...perpsMarkets()], all: Sample[] = [];
-  for (let i = 0; i < pool.length; i += 5) {
-    if (i) await sleep(12_000);
-    const got = await Promise.all(pool.slice(i, i + 5).map(async (m) => ({ m, c: await getCandles(m.candles, "1h", 1080, now).catch(() => [] as Candle[]) })));
-    for (const { m, c } of got) if (c.length > 300) all.push(...aiSamples(c, fcache[m.asset]));
-  }
-  const M = aiTrain(all, now);
-  if (!M) return `trop peu d'exemples (${all.length})`;
-  await db.from("app_kv").upsert({ key: "ia_model", value: M, updated_at: new Date(now).toISOString() }, { onConflict: "key" });
-  IA_CACHE = null;
-  return `entraînée sur ${M.n} exemples, jugée sur ${M.nTest} jamais vus : AUC ${M.auc}${M.ok ? "" : " (pas assez fiable)"}`;
-}
 const CAROUSEL_BUDGET_MS = 1300;
 async function inBatches<T, R>(xs: T[], size: number, f: (x: T) => Promise<R>): Promise<R[]> {
   const out: R[] = [];
@@ -1684,20 +1657,10 @@ async function runCarousel(force = false): Promise<Record<string, string>> {
     } else out.funding = `données insuffisantes (${markets.length} marché(s))`;
   }
   out.grille = await runGridPaper(now).catch((e) => `erreur : ${(e as Error).message}`);
-  if (onHl() && fcache && !out.funding) out.ia = await trainIa(now, fcache).catch((e) => `erreur : ${(e as Error).message}`); // pas l'heure où le funding a déjà chargé 20 marchés
   await db.from("app_kv").upsert({ key: "carousel", value: st, updated_at: new Date().toISOString() }, { onConflict: "key" });
   return out;
 }
 
-/** 29/11 : IA prédictive — fiabilité du modèle et bilan sur papier (vrais trades fermés depuis son arrivée). */
-async function iaBoard() {
-  const M = await iaModel();
-  const { data } = await db.from("trades").select("pnl_usd, detail, created_at, symbol, asset, bot").not("pnl_usd", "is", null).gt("created_at", new Date(Date.now() - 30 * 86_400_000).toISOString()).limit(2000);
-  const rows = ((data ?? []) as { pnl_usd: number; detail?: { ia_p?: number } | null; created_at: string; symbol?: string | null; asset?: string | null; bot: string }[]).filter((t) => typeof t.detail?.ia_p === "number");
-  return { model: M ? { auc: M.auc, base: M.base, lift: M.lift, n: M.n, nTest: M.nTest, at: M.at, ok: M.ok } : null, threshold: AI.threshold, minAuc: AI.minAuc, features: AI_FEATURES,
-    paper: paperScore(rows.map((t) => ({ pnl: t.pnl_usd, p: t.detail!.ia_p! }))),
-    recent: rows.slice(-8).reverse().map((t) => ({ name: t.symbol ?? t.asset ?? "?", bot: t.bot, pnl: t.pnl_usd, p: t.detail!.ia_p!, at: t.created_at })) };
-}
 /** Tableau des nouveaux agents (onglet Agents). */
 async function lot2Board() {
   const [{ data: uni }, { data: logs }, { data: arb }, { count: subs }, bots, { data: bkv }] = await Promise.all([
@@ -1723,7 +1686,6 @@ async function lot2Board() {
     arb: { measures: A.length, positives: pos.length, best: [...A].sort((a, b) => b.net_pct - a.net_pct).slice(0, 5), since: A.at(-1)?.created_at ?? null },
     watchdog: { last: L.filter((x) => x.agent === "garde").slice(0, 5) },
     push: { subscribers: subs ?? 0 },
-    ia: await iaBoard().catch(() => null),
     gridPaper: await db.from("app_kv").select("value").eq("key", "grid_paper").limit(1).then((q: { data: unknown[] | null }) => (q.data?.[0] as { value?: unknown } | undefined)?.value ?? null),
     realVsTest, live: LIVE, exitLab: await readLab().then((L) => ({ view: labView(L), bias: labBias(L), rules: EXIT_RULES.map((r) => ({ id: r.id, label: r.label })), min: EXIT_LAB.minTrades, at: L.at ?? null })).catch(() => null),
     carousel: car ? { funding: car.funding, tokens: car.tokens, paper: { ...car.paper, trades: car.paper.trades.slice(-10).reverse() }, on: pcfg.carousel, autopilot: pcfg.autopilot } : null,

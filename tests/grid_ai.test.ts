@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { backtestGrid, describeGrid, isRanging, sanitizeGrid, GRID } from "../supabase/functions/pulse/engine/grid.ts";
-import { adviseSignal, auc, features, label, loadModel, paperScore, precompute, predict, samples, train, FEATURES, AI } from "../supabase/functions/pulse/engine/ai.ts";
 import { randomCandidate, seeded, simulate, describe } from "../supabase/functions/pulse/engine/research.ts";
 
 const H = 3600_000;
@@ -41,36 +40,6 @@ test("chercheur : la grille est une famille perps testée comme les autres", () 
   assert.match(describe(found!), /grille/);
   const sp = { ...m, kind: "spot" as const, name: "Spot SOL" };
   for (let i = 0; i < 300; i++) assert.notEqual(randomCandidate(rnd, sp).family, "grille", "jamais en spot");
-});
-
-test("IA : 16 indicateurs en miroir pour un short, étiquette triple barrière", () => {
-  const c = wave(300, 2, 40), pre = precompute(c);
-  const xl = features(c, 150, "long", pre)!, xs = features(c, 150, "short", pre)!;
-  assert.equal(xl.length, FEATURES.length);
-  assert.equal(xl[0], -xs[0]!, "élan inversé");
-  assert.equal(xl[12], xs[12], "l'heure ne change pas");
-  const up = Array.from({ length: 200 }, (_, i) => ({ t: i * H, o: 100 + i, h: 101 + i, l: 99.5 + i, c: 100.5 + i, v: 1 }));
-  assert.equal(label(up, 100, "long", precompute(up)), 1);
-  assert.equal(label(up, 100, "short", precompute(up)), 0);
-});
-test("IA : apprend une structure réelle, et juge sur des données jamais vues", () => {
-  let seed = 5; const r = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  const mk = () => { let p = 100; return Array.from({ length: 1080 }, (_, i) => { const o = p; p *= 1 + (r() - 0.5) * 0.02 + Math.sin(i / 30) * 0.002; return { t: i * H, o, h: Math.max(o, p) * 1.003, l: Math.min(o, p) * 0.997, c: p, v: 1000 + r() * 500 }; }); };
-  const all = Array.from({ length: 12 }, mk).flatMap((c) => samples(c));
-  const M = train(all)!;
-  assert.ok(M.auc > 0.55, `auc ${M.auc}`);
-  assert.equal(M.ok, true);
-  assert.ok(loadModel(JSON.parse(JSON.stringify(M))));
-  const p = adviseSignal(M, mk(), "long")!; assert.ok(p > 0 && p < 1);
-  assert.equal(train(all.slice(0, 100)), null, "trop peu d'exemples : pas de modèle");
-  assert.equal(predict(M, [1, 2]), 0.5, "mauvais format : neutre");
-});
-test("IA : AUC et bilan sur papier", () => {
-  assert.equal(auc([0.1, 0.2, 0.8, 0.9], [0, 0, 1, 1]), 1);
-  assert.equal(auc([0.9, 0.8, 0.2, 0.1], [0, 0, 1, 1]), 0);
-  const s = paperScore([{ pnl: -1, p: 0.3 }, { pnl: 2, p: 0.4 }, { pnl: 1, p: 0.7 }]);
-  assert.deepEqual(s, { n: 3, passed: 2, lossesAvoided: 1, winsMissed: 1, net: -1 });
-  assert.equal(AI.threshold, 0.5);
 });
 
 import { isProtected, sameSideRisk } from "../supabase/functions/pulse/engine/strategy.ts";
