@@ -1493,9 +1493,7 @@ async function runExitRetro(): Promise<string> {
   if (error) throw new Error(error.message);
   const all = ((data ?? []) as { id: number | string; symbol?: string | null; asset?: string | null; detail?: { sorties?: SortieRec } | null }[]).filter((t) => t.detail?.sorties?.entree);
   const todo = retroTodo(all, seen, now);
-  // 10/12 tour 2 (P2, E1) : BTC 1 h lu une fois par cycle (31 j + marge) ; illisible → cycle reporté, aucun trade écarté
-  const btc = todo.length ? await getCandles(perpsMarkets().find((m) => m.asset === "BTC")?.candles ?? "hl:BTC", "1h", 31 * 24 + 48, now).catch(() => null) : null;
-  if (todo.length && !btc?.length) return `BTC illisible : rejeu reporté (${st.rows.length}/${all.length})`;
+  // 10/12 (T2 « alléger ») : E1 retiré, BTC n'est plus lu ici
   let added = 0;
   for (const t of todo) {
     const r = t.detail!.sorties!, g = r.reglages ?? {}, num = (x: unknown) => (Number.isFinite(Number(x)) ? Number(x) : undefined);
@@ -1509,7 +1507,7 @@ async function runExitRetro(): Promise<string> {
       const end = Math.min(now, T.openedAt + (maxBars + 2) * bar), need = Math.ceil((end - T.openedAt) / bar) + 40;
       const c = await getCandles(product, iv, need, end).catch(() => { readFailed = true; return null; }); // 10/12 tour 2 (T2) : panne ≠ bougies absentes
       const start = c ? c.findIndex((k) => k.t + bar > T.openedAt) : -1;
-      if (c && start >= 15) row = retroRow(String(t.id), T, c, start, iv, btc);
+      if (c && start >= 15) row = retroRow(String(t.id), T, c, start, iv);
     }
     retroRecord(st, String(t.id), row, readFailed); // 10/12 tour 2 (T2) : panne de lecture → retenté (3 essais), sinon écarté
     if (row) added++;

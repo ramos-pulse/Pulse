@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AB_RULES, RETRO_RULES, btcBelowMean, retroRecord, addToLab, ENTRY_RULES, entryReplay, watchLog, WATCH, RETRO, retroTodo, giveBack, labBias, labView, loadRetro, newLab, replay, retroRow, retroView, RULES, type ExitTrade, type LabState } from "../supabase/functions/pulse/engine/exitlab.ts";
+import { AB_RULES, RETRO_RULES, retroRecord, addToLab, ENTRY_RULES, entryReplay, watchLog, WATCH, RETRO, retroTodo, giveBack, labBias, labView, loadRetro, newLab, replay, retroRow, retroView, RULES, type ExitTrade, type LabState, type Rule } from "../supabase/functions/pulse/engine/exitlab.ts";
 import { exitParams, exitRecord, sanitizeTrend, tightMult } from "../supabase/functions/pulse/engine/strategy.ts";
 import { sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
 import { applyExitBias, randomCandidate, seeded, setExitBias } from "../supabase/functions/pulse/engine/research.ts";
@@ -359,7 +359,9 @@ test("T1 — e_conf_k : long confirmé puis stoppé = −1 R ; gain en R du nouv
 });
 
 // 10/12 tour 2 (P2, accord) : règles de prise de bénéfice et « échec » ajoutées au rejeu exit_retro seulement (papier), + E1 (BTC).
-const RR = (id: string) => RETRO_RULES.find((r) => r.id === id)!;
+// 10/12 (T2 « alléger ») : tp1, moitie15, moitie2 et recul40_px retirés du rejeu ; leur mécanique de replay reste testée ici.
+const OLD: Record<string, Rule> = { tp1: { id: "tp1", label: "", target: 1 }, recul40_px: { id: "recul40_px", label: "", reculPx: { minPeakR: 1, share: 0.4 } } };
+const RR = (id: string) => RETRO_RULES.find((r) => r.id === id) ?? RULES.find((r) => r.id === id) ?? OLD[id]!;
 const pathR = (rs: number[][], start = 20) => { // [o, h, l, c] en R d'un long entrée 1, risque 0,02 ; bougies plates avant
   const px = (r: number) => 1 + r * 0.02;
   return Array.from({ length: start }, (_, i) => ({ t: i * H, o: 1, h: 1.0001, l: 0.9999, c: 1, v: 1 }))
@@ -387,20 +389,10 @@ test("P2 — echec3 / echec4 : sortie si +0,3 R pas atteint après N bougies, sa
   const later = weak.map((k, i) => (i >= 25 ? { ...k, h: 9, c: 9, o: 9, l: 9 } : k)); // suite absurde après la décision
   assert.equal(replay(later, L, RR("echec3"), 100, 20), replay(weak, L, RR("echec3"), 100, 20), "décision prise sans les bougies suivantes");
 });
-test("P2 — E1 : pas de long si BTC sous sa moyenne 24 h, à la bougie du signal, sans lire l'avenir", () => {
-  const btc = (closes: number[]) => closes.map((c, i) => ({ t: i * H, o: c, h: c, l: c, c, v: 1 }));
-  const down = btc(Array.from({ length: 40 }, (_, i) => 100 - i)), up = btc(Array.from({ length: 40 }, (_, i) => 100 + i));
-  assert.equal(btcBelowMean(down, 30 * H), true); assert.equal(btcBelowMean(up, 30 * H), false);
-  assert.equal(btcBelowMean(down, 10 * H), null, "moins de 24 bougies : inconnu");
-  const fut = btc(Array.from({ length: 40 }, (_, i) => (i < 30 ? 100 - i : 1000)));
-  assert.equal(btcBelowMean(fut, 30 * H), true, "bougies après le signal ignorées");
-  assert.equal(btcBelowMean(down.slice(0, 30), 30 * H), btcBelowMean(down, 30 * H));
-  const c = pathR([[0, 0, 0, 0], [0, 1.2, 0, 1], [1, 1, -1.5, -1.5]]), L = { ...L0, openedAt: 30 * H };
-  const rl = retroRow("1", L, c, 20, "1h", down)!, rs = retroRow("2", { ...L, side: "short" }, c, 20, "1h", down)!, ru = retroRow("3", L, c, 20, "1h", up)!;
-  assert.equal(rl.r.e1, 0, "long refusé : 0 R"); assert.equal(rs.r.e1, rs.base, "short : inchangé"); assert.equal(ru.r.e1, ru.base, "BTC au-dessus : inchangé");
-  assert.equal(retroRow("4", L, c, 20, "1h")!.r.e1, undefined, "sans BTC : pas de valeur E1");
-  for (const id of ["moitie15", "moitie2", "tp1", "echec3", "echec4"]) assert.equal(typeof rl.r[id], "number", id);
-  assert.ok(!RULES.some((r) => ["tp1", "echec3", "echec4"].includes(r.id)) && !AB_RULES.some((r) => ["moitie15", "tp1", "echec3"].includes(r.id)), "papier : hors du labo et de labBias");
+test("P2 — echec3 / echec4 dans la ligne exit_retro, hors du labo et de labBias (E1 retiré le 10/12)", () => {
+  const c = pathR([[0, 0, 0, 0], [0, 1.2, 0, 1], [1, 1, -1.5, -1.5]]), rl = retroRow("1", { ...L0, openedAt: 30 * H }, c, 20, "1h")!;
+  for (const id of ["echec3", "echec4"]) assert.equal(typeof rl.r[id], "number", id);
+  assert.ok(!RULES.some((r) => ["echec3", "echec4"].includes(r.id)) && !AB_RULES.some((r) => ["echec3", "echec4"].includes(r.id)), "papier : hors du labo et de labBias");
   const old = { ...rl, r: { ...rl.r } }; delete old.r.echec4;
   assert.equal(loadRetro({ rows: [old, rl], skip: [] }).rows.length, 1, "ligne sans les nouvelles règles : rejouée");
 });
@@ -415,7 +407,7 @@ test("P3 — recul40_px : le pic est pris sur le plus haut de la bougie, pas sur
   assert.ok(Math.abs(replay(pathR(sb), L0, RR("recul40_px"), 100, 20) - 1.2) < 1e-9, "niveau 1,2 R actif dès la bougie suivante, sortie au niveau");
   const sb2 = pathR([[0, 0, 0, 0], [0, 2, 1.1, 1.3], [1.3, 1.3, 1.3, 1.3]]);
   assert.equal(replay(sb2, L0, RR("recul40_px"), 100, 20), replay(sb2, L0, null, 100, 20), "la bougie qui fait le pic ne déclenche pas la sortie (ordre inconnu)");
-  assert.ok(RETRO_RULES.some((r) => r.id === "recul40") && !AB_RULES.some((r) => r.id === "recul40_px"), "recul40 gardé, recul40_px au rejeu seulement");
+  assert.ok(RETRO_RULES.some((r) => r.id === "recul40") && !RETRO_RULES.some((r) => r.id === "recul40_px"), "recul40 gardé, recul40_px retiré (T2 alléger)");
 });
 // 10/12 tour 2 (T2, accord) : une panne de lecture passagère n'écarte plus un trade du rejeu ; il est retenté (3 essais au plus).
 test("T2 — panne de lecture : trade retenté au cycle suivant ; sans bougies : écarté", () => {
@@ -444,4 +436,21 @@ test("T4 — 30 trades par cycle pendant le rattrapage du 10/12, puis 12", () =>
   assert.equal(retroTodo(all, new Set(all.slice(0, 70).map((x) => String(x.id))), today).length, 18, "plus de 12 restants : jusqu'à 30");
   assert.equal(retroTodo(all, new Set(), after).length, 12, "après la fenêtre : 12 comme avant");
   assert.equal(RETRO.perCycle, 12);
+});
+// 10/12 tour 2 (T2 « alléger le rejeu », go de Ramos 12:38) : tp1, moitie15, moitie2, E1 et recul40_px retirés d'exit_retro.
+const RETIRES = ["tp1", "moitie15", "moitie2", "e1", "recul40_px"];
+test("T2 alléger — les règles retirées ne sont plus calculées ; base, recul40, echec3, echec4, e_conf_k gardés", () => {
+  assert.deepEqual(RETRO_RULES.map((r) => r.id), ["suiv25", "suiv3", "recul40", "recul50", "be07", "echec3", "echec4"]);
+  const c = pathR([[0, 0, 0, 0], [0, 1.2, 0, 1], [1, 1, -1.5, -1.5]]), row = retroRow("1", { ...L0, openedAt: 30 * H }, c, 20, "1h")!;
+  for (const id of RETIRES) assert.equal(row.r[id], undefined, id);
+  for (const id of ["recul40", "echec3", "echec4", "e_conf_k"]) assert.equal(typeof row.r[id], "number", id);
+  assert.equal(typeof row.base, "number");
+  assert.ok(RULES.some((r) => r.id === "moitie15") && RULES.some((r) => r.id === "moitie2"), "le labo (RULES) n'est pas touché");
+});
+test("T2 alléger — une ligne qui porte encore les anciennes clés est gardée sans être rejouée", () => {
+  const c = pathR([[0, 0, 0, 0], [0, 1.2, 0, 1], [1, 1, -1.5, -1.5]]), neu = retroRow("2", L0, c, 20, "1h")!;
+  const old = { ...neu, id: "1", r: { ...neu.r, tp1: 1, moitie15: 0.5, moitie2: 0, e1: 0, recul40_px: 0.3 } };
+  const st = loadRetro({ rows: [old, neu], skip: [] });
+  assert.deepEqual(st.rows.map((x) => x.id), ["1", "2"], "ancienne et nouvelle ligne gardées");
+  assert.equal(retroTodo([{ id: 1 }, { id: 2 }], new Set(st.rows.map((x) => x.id))).length, 0, "rien à rejouer");
 });

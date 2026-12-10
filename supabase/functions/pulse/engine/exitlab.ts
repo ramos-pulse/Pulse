@@ -35,16 +35,14 @@ export const AB_RULES: Rule[] = [
   { id: "be07", label: "stop à l'entrée dès 0,7 R", be: 0.7 },
 ];
 /**
- * 10/12 tour 2 (P2, accord) : règles rejouées dans exit_retro seulement (papier, aucun ordre) : AB_RULES + prise de bénéfice
- * (moitie15, moitie2 de RULES ; tp1 = tout à +1 R) + « échec » (+0,3 R pas atteint après 3 ou 4 bougies). Hors du labo et de labBias.
+ * 10/12 tour 2 (P2, accord) : règles rejouées dans exit_retro seulement (papier, aucun ordre) : AB_RULES + « échec » (+0,3 R pas atteint
+ * après 3 ou 4 bougies). Hors du labo et de labBias. 10/12 (T2 « alléger », go de Ramos) : tp1, moitie15, moitie2 et recul40_px retirés
+ * (perdants au rejeu) ; les anciennes lignes qui les portent restent valables (loadRetro n'exige que les clés ci-dessous).
  */
 export const RETRO_RULES: Rule[] = [
   ...AB_RULES,
-  ...RULES.filter((r) => r.id === "moitie15" || r.id === "moitie2"),
-  { id: "tp1", label: "tout vendu à 1 R", target: 1 },
   { id: "echec3", label: "sortie si +0,3 R pas atteint en 3 bougies", echec: { bars: 3, minR: 0.3 } },
   { id: "echec4", label: "sortie si +0,3 R pas atteint en 4 bougies", echec: { bars: 4, minR: 0.3 } },
-  { id: "recul40_px", label: "recul de 40 % depuis le plus haut (après 1 R)", reculPx: { minPeakR: 1, share: 0.4 } }, // P3 : encadre le réel (recul40 reste)
 ];
 export const EXIT_LAB = { minTrades: 5, minEdgeR: 0.2, maxBars: { "1h": 168, "15m": 384 } as Record<string, number>, giveBackHigh: 0.5, minPeakR: 1, keep: 300 };
 
@@ -222,25 +220,15 @@ export function entryReplay(c: Candle[], t: ExitTrade, start: number, maxBars: n
   const r = replay(c, { ...t, entry: px, risk }, null, maxBars - (j - start), j);
   return mode === "conf_k" ? r : r * risk / t.risk;
 }
-/** 10/12 tour 2 (P2, E1) : BTC sous sa moyenne des 24 dernières clôtures 1 h, à la dernière bougie close au moment `at` (aucune bougie
- *  plus récente n'est lue). null si moins de 24 bougies closes. */
-export const E1 = { bars: 24, barMs: 3_600_000 };
-export function btcBelowMean(btc: Candle[], at: number): boolean | null {
-  const done = btc.filter((k) => k.t + E1.barMs <= at).slice(-E1.bars);
-  if (done.length < E1.bars) return null;
-  return done.at(-1)!.c < done.reduce((s, k) => s + k.c, 0) / done.length;
-}
-export function retroRow(id: string, t: ExitTrade, candles: Candle[] | null, start: number, iv: string, btc: Candle[] | null = null): RetroRow | null {
+export function retroRow(id: string, t: ExitTrade, candles: Candle[] | null, start: number, iv: string): RetroRow | null {
   if (!candles || candles.length <= start + 2 || !(t.risk > 0) || !(t.entry > 0)) return null;
   const maxBars = EXIT_LAB.maxBars[iv];
   if (!maxBars) return null;
   const r: Record<string, number> = {};
-  for (const rule of RETRO_RULES) r[rule.id] = r3(replay(candles, t, rule, maxBars, start)); // 10/12 tour 2 (P2) : AB_RULES + prise de bénéfice + échec
+  for (const rule of RETRO_RULES) r[rule.id] = r3(replay(candles, t, rule, maxBars, start)); // 10/12 tour 2 (P2) : AB_RULES + échec
   r.e_conf = r3(entryReplay(candles, t, start, maxBars, "conf")); r.e_repli = r3(entryReplay(candles, t, start, maxBars, "repli")); // 10/12 (P1)
   r.e_conf_k = r3(entryReplay(candles, t, start, maxBars, "conf_k")); // 10/12 tour 2 (T1)
   const base = r3(replay(candles, t, null, maxBars, start));
-  const below = btc ? btcBelowMean(btc, t.openedAt) : null; // P2 (E1) : long refusé si BTC sous sa moyenne 24 h → 0 R ; short inchangé
-  if (below !== null) r.e1 = t.side === "long" && below ? 0 : base;
   return { id, iv, family: t.family, side: t.side, base, r };
 }
 /** Trades à rejouer ce cycle : ceux pas encore vus, RETRO.perCycle au plus (lectures de bougies seulement).
@@ -249,7 +237,7 @@ export function retroTodo<T extends { id: number | string }>(all: T[], seen: Set
   const todo = all.filter((t) => !seen.has(String(t.id)));
   return todo.slice(0, todo.length > RETRO.perCycle && now < RETRO.rattrapageFin ? RETRO.rattrapage : RETRO.perCycle);
 }
-/** 10/12 tour 2 : valeurs exigées sur chaque ligne (E1 à part : absente si BTC inconnu). Une règle ajoutée → lignes rejouées. */
+/** 10/12 tour 2 : valeurs exigées sur chaque ligne. Une règle ajoutée → lignes rejouées ; une règle retirée → rien n'est rejoué (T2 « alléger »). */
 const RETRO_KEYS = [...RETRO_RULES.map((r) => r.id), ...ENTRY_RULES.map((r) => r.id)];
 export function loadRetro(raw: unknown): RetroState {
   const o = (raw && typeof raw === "object" ? raw : {}) as Partial<RetroState>;
