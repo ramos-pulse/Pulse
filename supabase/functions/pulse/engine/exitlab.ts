@@ -230,3 +230,25 @@ export function retroView(rows: RetroRow[]): RetroCell[] {
   }
   return out;
 }
+
+// ------------------------------------------------------------------ REGARDÉ SANS FERMER (10/12, accord P4 b)
+// Quand Ramos ouvre l'écran d'une position, une trace est notée (R du moment, pic en R) : une par position et par 15 min au plus,
+// anneau de 300 dans app_kv (clé `watch_log`). Sert à comparer ses fermetures à la main avec les fois où il a regardé sans fermer.
+// Sans effet sur le bot.
+export const WATCH = { keep: 300, everyMs: 15 * 60_000 };
+export interface WatchRec { t: number; kind: "spot" | "perps"; key: string; side: Side; r: number | null; pic_r: number | null }
+interface WatchPos { key: string; side: Side; entry?: number; initialRisk?: number; peak?: number; best?: number; live?: { price: number } | null }
+export function watchLog(raw: unknown, kind: "spot" | "perps", positions: WatchPos[], keys: string[], now: number): { log: WatchRec[]; added: number } {
+  const log = (Array.isArray(raw) ? raw : []).filter((x): x is WatchRec => !!x && typeof x === "object" && typeof (x as WatchRec).t === "number" && typeof (x as WatchRec).key === "string");
+  let added = 0;
+  for (const key of new Set(keys)) {
+    const p = positions.find((x) => x.key === key);
+    if (!p) continue; // déjà fermée
+    if (log.some((x) => x.kind === kind && x.key === key && now - x.t < WATCH.everyMs)) continue;
+    const dir = p.side === "long" ? 1 : -1, risk = p.initialRisk ?? 0, e = p.entry ?? 0;
+    const R = (px: number | undefined) => (risk > 0 && e > 0 && px != null && Number.isFinite(px) ? r3(((px - e) * dir) / risk) : null);
+    log.push({ t: now, kind, key, side: p.side, r: R(p.live?.price), pic_r: R(p.peak ?? p.best) });
+    added++;
+  }
+  return { log: log.slice(-WATCH.keep), added };
+}

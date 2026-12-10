@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AB_RULES, addToLab, ENTRY_RULES, entryReplay, RETRO, retroTodo, giveBack, labBias, labView, loadRetro, newLab, replay, retroRow, retroView, RULES, type ExitTrade, type LabState } from "../supabase/functions/pulse/engine/exitlab.ts";
+import { AB_RULES, addToLab, ENTRY_RULES, entryReplay, watchLog, WATCH, RETRO, retroTodo, giveBack, labBias, labView, loadRetro, newLab, replay, retroRow, retroView, RULES, type ExitTrade, type LabState } from "../supabase/functions/pulse/engine/exitlab.ts";
 import { exitParams, exitRecord, sanitizeTrend, tightMult } from "../supabase/functions/pulse/engine/strategy.ts";
 import { sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
 import { applyExitBias, randomCandidate, seeded, setExitBias } from "../supabase/functions/pulse/engine/research.ts";
@@ -304,4 +304,30 @@ test("P1 — anciennes lignes du rejeu sans entrée sur repli : rejouées au cyc
   const old = { id: "1", iv: "15m", family: "tendance", side: "long" as const, base: 1, r: { be07: 1 } };
   const neu = { ...old, id: "2", r: { be07: 1, e_conf: 0, e_repli: 0.5 } };
   assert.deepEqual(loadRetro({ rows: [old, neu], skip: [] }).rows.map((x) => x.id), ["2"]);
+});
+
+// 10/12 (P4 b, accord) : journal « regardé sans fermer ». Ouvrir l'écran d'une position écrit une trace (R du moment, pic en R),
+// une par position et par 15 min au plus, anneau de 300 dans app_kv. Sans effet sur le bot.
+test("P4 b — regardé sans fermer : une trace à l'ouverture, pas deux dans les 15 min, anneau de 300", () => {
+  const now = Date.UTC(2026, 11, 10, 12);
+  const pos = [{ key: "SOL", symbol: "SOL", side: "long" as const, entry: 1.02, initialRisk: 0.02, peak: 1.06, live: { price: 1.04, pnlPct: 2, at: now } },
+    { key: "ADA", symbol: "ADA", side: "short" as const, entry: 0.99, initialRisk: 0.01, live: { price: 1.0, pnlPct: -1, at: now } }];
+  const a = watchLog(null, "perps", pos, ["SOL"], now);
+  assert.equal(a.added, 1); assert.equal(a.log.length, 1);
+  const w = a.log[0]!;
+  assert.deepEqual({ kind: w.kind, key: w.key, side: w.side, t: w.t }, { kind: "perps", key: "SOL", side: "long", t: now });
+  assert.ok(Math.abs(w.r! - 1) < 1e-9, "R du moment = (1,04 − 1,02) / 0,02"); assert.ok(Math.abs(w.pic_r! - 2) < 1e-9, "pic en R");
+  const b = watchLog(a.log, "perps", pos, ["SOL"], now + 14 * 60_000);
+  assert.equal(b.added, 0, "pas deux traces dans les 15 min"); assert.equal(b.log.length, 1);
+  const c = watchLog(b.log, "perps", pos, ["SOL", "ADA"], now + 15 * 60_000);
+  assert.equal(c.added, 2, "après 15 min : nouvelle trace ; ADA : première trace");
+  assert.ok(Math.abs(c.log.find((x) => x.key === "ADA")!.r! + 1) < 1e-9, "short : R = (0,99 − 1,00) / 0,01");
+  assert.equal(watchLog(c.log, "perps", pos, ["BTC"], now + 99 * 60_000).added, 0, "position inconnue (déjà fermée) : rien");
+  assert.equal(watchLog(c.log, "spot", pos, ["SOL"], now + 1).added, 1, "autre bot : compté à part");
+  const noRisk = watchLog(null, "perps", [{ ...pos[0]!, initialRisk: 0, live: undefined }], ["SOL"], now).log[0]!;
+  assert.equal(noRisk.r, null, "risque ou prix inconnu : R nul, trace quand même");
+  let l: ReturnType<typeof watchLog>["log"] = [];
+  for (let i = 0; i < WATCH.keep + 7; i++) l = watchLog(l, "perps", [{ ...pos[0]!, key: `K${i}` }], [`K${i}`], now + i).log;
+  assert.equal(l.length, WATCH.keep); assert.equal(l[0]!.key, "K7");
+  assert.equal(watchLog("n'importe quoi", "perps", pos, ["SOL"], now).log.length, 1, "journal illisible : repart à zéro");
 });

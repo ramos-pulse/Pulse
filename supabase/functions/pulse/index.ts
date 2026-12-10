@@ -27,7 +27,7 @@ import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type Setu
 import { fundingHistory } from "./engine/funding.ts";
 import { backtestGrid, type GridParams } from "./engine/grid.ts";
 import { AI, FEATURES as AI_FEATURES, loadModel, paperScore, samples as aiSamples, train as aiTrain, type AiModel, type Sample } from "./engine/ai.ts";
-import { addToLab, labBias, labView, loadLab, loadRetro, manualView, retroRow, retroTodo, retroView, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState, type ManualTrade } from "./engine/exitlab.ts";
+import { addToLab, labBias, labView, loadLab, loadRetro, manualView, retroRow, retroTodo, retroView, watchLog, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState, type ManualTrade } from "./engine/exitlab.ts";
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
 import { NEWS, newsBlock, newsText, nextEvents, parseCalendar, type EcoEvent } from "./engine/calendar.ts";
 import { researchFee, summarizeTca, type TcaFill, type TcaSummary } from "./engine/tca.ts";
@@ -1969,6 +1969,17 @@ async function handle(req: Request): Promise<Response> {
       await updateCloseRequests(kind, (r) => { r[key] = new Date().toISOString(); });
       await notify(`Fermeture demandée : ${pos.symbol ?? key} (${kind === "spot" ? "bot 1" : "bot 2"}), au prochain passage du bot`);
       return json({ ok: true });
+    }
+    if (req.method === "POST" && route === "/api/watch") { // 10/12 (P4 b) : journal « regardé sans fermer », sans effet sur le bot
+      const b = (await req.json().catch(() => ({}))) as { kind?: string; keys?: unknown };
+      const kind = b.kind === "spot" ? "spot" : b.kind === "perps" ? "perps" : null;
+      const keys = (Array.isArray(b.keys) ? b.keys : []).slice(0, 20).map((k) => String(k).slice(0, 80));
+      if (!kind || !keys.length) return json({ error: "position inconnue" }, 400);
+      const bots = await readBots(), pos = Object.values(migratePositions(loadMemory(bots[kind].price_history), bots[kind]));
+      const { data } = await db.from("app_kv").select("value").eq("key", "watch_log").limit(1);
+      const w = watchLog((data?.[0] as { value?: unknown } | undefined)?.value, kind, pos, keys, Date.now());
+      if (w.added) await db.from("app_kv").upsert({ key: "watch_log", value: w.log, updated_at: new Date().toISOString() }, { onConflict: "key" });
+      return json({ ok: true, added: w.added });
     }
     if (req.method === "POST" && route === "/api/perps/half") {
       const b = (await req.json().catch(() => ({}))) as { on?: boolean };
