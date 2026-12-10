@@ -11,8 +11,8 @@ export interface ExitTrade { kind: "spot" | "perps"; family: string; side: Side;
 export interface Rule { id: string; label: string; half?: { atR: number; frac: number }; tight?: { atR: number; mult: number }; target?: number; trail?: number;
   recul?: { minPeakR: number; share: number }; // 8/12 (P7) : recul depuis le meilleur (sur clôture, sortie à l'ouverture suivante)
   be?: number; // 8/12 (C1) : stop remonté à l'entrée dès que le plus haut atteint `be` R (papier seulement)
-  echec?: { bars: number; minR: number };
-  reculPx?: { minPeakR: number; share: number } } // 10/12 tour 2 (P3) : recul sur le pic des plus hauts / plus bas (comme le réel), niveau actif dès la bougie suivante // 10/12 tour 2 (P2) : sortie si le plus haut n'a pas atteint minR après `bars` bougies (décidé sur la clôture, sorti à l'ouverture suivante)
+  echec?: { bars: number; minR: number }; // 10/12 tour 2 (P2) : sortie si le plus haut n'a pas atteint minR après `bars` bougies (décidé sur la clôture, sorti à l'ouverture suivante)
+  reculPx?: { minPeakR: number; share: number } } // 10/12 tour 2 (P3) : recul sur le pic des plus hauts / plus bas (comme le réel), niveau actif dès la bougie suivante
 export const RULES: Rule[] = [
   { id: "serre2", label: "stop resserré dès 2 R", tight: { atR: 2, mult: 2 / 3 } },
   { id: "serre15", label: "stop resserré dès 1,5 R", tight: { atR: 1.5, mult: 2 / 3 } },
@@ -177,7 +177,7 @@ export function manualView(trades: ManualTrade[], keep = 10): ManualView {
 // règle de AB_RULES. Papier seulement : aucun ordre, aucune orientation du chercheur. Résultats en R, hors frais.
 export interface RetroRow { id: string; iv: string; family: string; side: Side; base: number; r: Record<string, number> }
 export interface RetroState { v: 1; rows: RetroRow[]; skip: string[]; at?: string; essais?: Record<string, number> }
-export const RETRO = { keep: 400, perCycle: 12, maxEssais: 3, rattrapage: 30, rattrapageFin: Date.UTC(2026, 11, 11, 23) }; // 10/12 tour 2 (T4) : 30 par cycle pendant le rattrapage, jusqu'au 11/12 23:00 UTC // 9/12 (T2) : 12 trades par cycle (4 avant), lectures de bougies seulement
+export const RETRO = { keep: 400, perCycle: 12, maxEssais: 3, rattrapage: 30, rattrapageFin: Date.UTC(2026, 11, 11, 23) }; // 10/12 tour 2 (T4) : 30 par cycle pendant le rattrapage, jusqu'au 11/12 23:00 UTC ; 9/12 (T2) : 12 trades par cycle (4 avant), lectures de bougies seulement
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 /** 9/12 (T1) : rejoué sur les bougies de l'intervalle du trade (iv), borné comme le labo (EXIT_LAB.maxBars[iv]). */
 /** 10/12 (P1, accord) : entrée sur repli, en rejeu rétroactif seulement (aucun ordre réel, jamais dans RULES ni AB_RULES).
