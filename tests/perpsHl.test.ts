@@ -7,6 +7,8 @@ import { floatToWire, roundPrice, roundSize } from "../supabase/functions/pulse/
 import { hlSafeLeverage, hlSizing, openRisk, paperOnlyPerps, pushPaper, PAPER_SIGNALS, softFallbackOk, resumeStopDist, runHlTick, stopAtr, HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
 const MERCREDI = Date.UTC(2026, 11, 2, 12); // mercredi 2/12/2026, 12 h UTC
 import { beStop, conviction, setPerpsMarkets, type Candle } from "../supabase/functions/pulse/engine/strategy.ts";
+import { EL } from "../supabase/functions/pulse/engine/entreeLong.ts";
+EL.on = false; // 10/12 (P1) : simulations d'origine écrites pour l'entrée immédiate ; E-L simulé dans son propre test (fin de fichier)
 
 test("Hyperliquid : arrondis des prix et des tailles", () => {
   assert.equal(floatToWire(100), "100");
@@ -392,7 +394,7 @@ test("moitié abandonnée après 3 refus (6/12, accord n° 4) : stop remonté au
 });
 
 // 8/12 (P7, décision de Ramos) : « recul depuis le meilleur » en réel. Pic ≥ 1 R puis R ≤ 0,6 × pic → fermeture reduceOnly « recul ».
-async function reculCase(t: Parameters<typeof openSol>[0], peakR: number, nowR: number, cfg: Record<string, unknown> = {}) {
+async function reculCase(t: Parameters<typeof openSol>[0], peakR: number, nowR: number, cfg: Record<string, unknown> = { recul: { on: true, actif: true, minPeakR: 1, share: 0.4 } }) { // 10/12 (T1) : coupé par défaut, rallumé ici
   (t.mock.timers as unknown as { reset: () => void }).reset(); // plusieurs cas dans un même test
   const st = await openSol(t, cfg);
   const mem = st.b.price_history as Mem, p = mem.positions.SOL! as Mem["positions"][string] & { initialRisk: number; peak?: number };
@@ -481,4 +483,50 @@ test("C2 (10/12) : le repli « extra souple » ne choisit jamais squeeze en perp
   assert.equal(softFallbackOk("spot", "grille"), false);
   assert.equal(softFallbackOk("perps", "tendance"), true);
   assert.equal(softFallbackOk("spot", "squeeze"), true, "le bot 1 n'est pas concerné");
+});
+
+// 10/12 tour 2 (P1, E-L, go de Ramos) : un signal long n'ouvre rien tout de suite ; il entre au passage qui suit la clôture de la
+// bougie en cours, seulement si elle clôture au-dessus du prix du signal, avec le stop au prix de stop du signal.
+async function elSim(t: Parameters<typeof openSol>[0], trendAtConfirm: number) {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
+  process.env.HL_ACCOUNT_ADDRESS = ACCOUNT; process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
+  setPerpsMarkets([{ asset: "BTC", candles: "hl:BTC" }, { asset: "ETH", candles: "hl:ETH" }, { asset: "SOL", candles: "hl:SOL" }]);
+  reset(); hl.mids.SOL = lastSol();
+  const st = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans: [PLAN], maxPositions: 3 });
+  type ElMem = { elPending?: Record<string, { px: number; stop: number; candle: number }>; elLog?: { d: string }[] };
+  let r = await runHlTick(st.s as never);
+  if (!(st.b.price_history as ElMem).elPending?.SOL) r = await runHlTick(st.s as never); // 1er passage : mise en route du compte
+  assert.notEqual(r, "open", "pas d'entrée au signal");
+  assert.ok(!hl.pos.SOL, "aucune position chez Hyperliquid");
+  assert.equal(st.trades.filter((x) => x.action === "open").length, 0);
+  const pend = (st.b.price_history as ElMem).elPending?.SOL;
+  assert.ok(pend && pend.stop < pend.px, "signal long en attente, stop sous le prix");
+  assert.equal((st.b.price_history as ElMem).elLog?.at(-1)?.d, "signal", "signal noté au journal du garde-fou");
+  t.mock.timers.setTime(MERCREDI + 10 * 60_000); hl.mids.SOL = lastSol(); // même bougie : rien ne bouge
+  assert.notEqual(await runHlTick(st.s as never), "open"); assert.ok(!hl.pos.SOL);
+  hl.solTrend = trendAtConfirm; // la bougie de confirmation clôture plus haut (ou pas)
+  t.mock.timers.setTime(MERCREDI + 3_600_000 + 60_000); hl.mids.SOL = lastSol();
+  const r2 = await runHlTick(st.s as never), mem = st.b.price_history as ElMem;
+  return { st, r2, pend: pend!, mem, verdict: mem.elLog?.find((x, i) => i > 0 && x.d !== "signal")?.d };
+}
+test("E-L simulé : signal long en attente (aucun ordre), puis entrée confirmée avec le stop du signal", async (t) => {
+  EL.on = true;
+  try {
+    const { st, r2, pend, mem, verdict } = await elSim(t, 0.02);
+    assert.equal(verdict, "confirme");
+    assert.equal(r2, "open", String(st.b.last_message));
+    assert.ok(hl.pos.SOL && hl.pos.SOL.szi > 0, "long ouvert après confirmation");
+    assert.ok(Math.abs(hl.orders[0]!.trig - pend.stop) / pend.stop < 0.002, "stop au prix de stop du signal");
+    const d = st.trades.find((x) => x.action === "open")!.detail as { el?: { px_signal: number } };
+    assert.equal(d.el?.px_signal, pend.px, "détail E-L noté pour le garde-fou");
+    assert.equal(mem.elPending?.SOL, undefined, "signal consommé");
+  } finally { EL.on = false; hl.solTrend = 0; }
+});
+test("E-L simulé : bougie de confirmation sous le prix du signal → aucune entrée", async (t) => {
+  EL.on = true;
+  try {
+    const { r2, pend, mem, verdict } = await elSim(t, -0.02);
+    assert.equal(verdict, "refuse"); assert.notEqual(r2, "open"); assert.ok(!hl.pos.SOL, "pas d'entrée");
+    assert.ok(!mem.elPending?.SOL || mem.elPending.SOL.candle > pend.candle, "ancien signal consommé");
+  } finally { EL.on = false; hl.solTrend = 0; }
 });

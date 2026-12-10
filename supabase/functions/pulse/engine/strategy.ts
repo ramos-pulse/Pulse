@@ -652,6 +652,8 @@ export interface Memory {
   fresh?: Record<string, string>; // agent nouveaux tokens : tokens déjà achetés (mint → jour), jamais rachetés       // dernier envoi privé (Jito) non exécuté : voie normale pendant 15 min
   errStreak?: number;        // erreurs consécutives (chien de garde)
   paperSignals?: { t: number; candle: number; asset: string; family: string; side: Side; price: number; stop: number; source: string }[]; // 10/12 (C2) : signaux perps notés sur papier
+  elPending?: Record<string, import("./entreeLong.ts").ElPending>; // 10/12 (P1, E-L) : longs en attente de confirmation
+  elLog?: import("./entreeLong.ts").ElLog[]; // 10/12 (P1) : journal du garde-fou E-L (signal, confirmé, refusé, expiré)
 }
 
 /**

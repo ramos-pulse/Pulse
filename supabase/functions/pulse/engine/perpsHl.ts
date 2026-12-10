@@ -11,6 +11,7 @@ import type { BotState, Store } from "../store.ts";
 import { isBenched, learn, mindset, newBrain, riskPerTrade } from "./brain.ts";
 import { candles as getCandles, lastClosedCandle } from "./candles.ts";
 import { fundingHistory } from "./funding.ts";
+import { EL, elDist, elVerdict, pushElLog, type ElPending } from "./entreeLong.ts";
 import {
   hlAccount, hlAsset, hlCancel, hlCredentials, hlFills, hlMarketOrder, hlMids, hlOpenOrders, hlPlaceStop, hlSetLeverage, hlTransfers, HL_RULES,
   type HlAccount, type HlAsset, type HlPosition,
@@ -447,6 +448,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
     // 6. Entrées : une par marché, sur les stratégies validées par le chercheur.
     const plans = [...cfg.plans, ...(admin.extraPlans ?? []).filter((x) => !cfg.plans.some((q) => q.asset === x.asset))]; // 29/11 : + carrousel du funding
     mem.signal = pruneSignal(mem.signal, plans.map((x) => x.asset));
+    if (mem.elPending) for (const k of Object.keys(mem.elPending)) if (!plans.some((x) => x.asset === k)) delete mem.elPending[k]; // 10/12 (P1) : marché retiré
     if (!plans.length) return await hold(cfg.autopilot ? "Pilote automatique : j'attends que le chercheur valide une stratégie perps." : "Aucune stratégie perps choisie.");
     if (held.length >= cfg.maxPositions) return await hold(`${held.length} position(s) ouverte(s), maximum atteint`);
     const blocked = riskGate(mem, value, now, cfg.dailyStop ? L.dailyLoss : Infinity, cfg.lossPause);
@@ -467,7 +469,21 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const c = await getCandles(M.candles, iv, 400, now);
       mem.lastCandleBy[plan.asset] = closed;
       const extra: Extra = needsFunding(setup, plan.params) ? { funding: await fundingHistory(plan.asset, now - 2 * 86_400_000, now).catch(() => []) } : {};
-      const sig = setup ? setupSignal(setup, c, sideMult(cfg.bias, "short") > 0, plan.params as SetupParams, extra, "perps") : trendSignal(c, sideMult(cfg.bias, "short") > 0, params, "perps");
+      // 10/12 tour 2 (P1, E-L) : un long en attente est jugé sur sa bougie de confirmation, désormais close (entreeLong.ts)
+      let el: ElPending | null = null;
+      const pend = mem.elPending?.[plan.asset];
+      if (pend) {
+        const v = pend.iv === iv ? elVerdict(pend, c, closed) : { d: "expire" as const, close: undefined };
+        if (v.d !== "attente") {
+          delete mem.elPending![plan.asset];
+          mem.elLog = pushElLog(mem.elLog, { t: now, asset: plan.asset, iv: pend.iv, px: pend.px, stop: pend.stop, d: v.d, ...(v.close != null ? { close: v.close } : {}) });
+          if (v.d === "confirme") el = pend;
+          else notes.push(`${plan.asset} : long ${v.d === "refuse" ? "non confirmé (la bougie a clôturé sous le prix du signal)" : "abandonné (confirmation manquée)"}`);
+        }
+      }
+      const fresh = setup ? setupSignal(setup, c, sideMult(cfg.bias, "short") > 0, plan.params as SetupParams, extra, "perps") : trendSignal(c, sideMult(cfg.bias, "short") > 0, params, "perps");
+      if (el && fresh.side === "short") { notes.push(`${plan.asset} : long confirmé abandonné, le marché donne maintenant un signal short`); el = null; } // prudence : jamais contre un signal opposé
+      const sig = el ? (el.sig as unknown as typeof fresh) : fresh;
       const mult = sig.side ? sideMult(cfg.bias, sig.side) : 0;
       if (!sig.side || mult === 0) { notes.push(sig.side ? `${plan.asset} : ${sig.side} désactivé par ta barre longs/shorts` : `${plan.asset} : ${sig.reason}`); continue; }
       // 29/11 : positions dans le même sens — les protégées (stop à l'entrée ou mieux) ne comptent pas ; la 3e prend la moitié du risque
@@ -487,8 +503,16 @@ export async function runHlTick(admin: Admin): Promise<string> {
       // 28/11 : rebond — l'objectif doit valoir 4 fois l'aller-retour Hyperliquid (même règle que le chercheur)
       const fee = M.feePct ?? HL_RESEARCH_FEE; // même coût que le chercheur pour ce marché
       if (EDGE_FAMILIES.includes(setup ?? "") && expectedMove(sig) < EDGE.mult * 2 * fee) { notes.push(`${plan.asset} : ${FAMILY_NAMES[setup!] ?? setup} ignoré, objectif à ${(expectedMove(sig) * 100).toFixed(2)} % < ${(EDGE.mult * 2 * fee * 100).toFixed(2)} % (4 × les frais)`); continue; }
+      if (EL.on && sig.side === "long" && !el) { // 10/12 (P1, E-L) : pas d'entrée tout de suite, on attend la clôture de la bougie en cours
+        const stopPx = price - Math.abs(sig.price - sig.stop);
+        mem.elPending = { ...(mem.elPending ?? {}), [plan.asset]: { t: now, candle: closed, iv, px: price, stop: stopPx, sig: JSON.parse(JSON.stringify(sig)) } };
+        mem.elLog = pushElLog(mem.elLog, { t: now, asset: plan.asset, iv, px: price, stop: stopPx, d: "signal" });
+        notes.push(`${plan.asset} : signal long en attente de confirmation (clôture au-dessus de ${fmt(price)} $)`); continue;
+      }
+      const elD = el ? elDist(el, price) : null;
+      if (el && elD == null) { notes.push(`${plan.asset} : long confirmé, mais le prix est déjà au stop du signal : pas d'entrée`); continue; }
       const asset = await hlAsset(plan.asset);
-      const dist = Math.abs(sig.price - sig.stop);
+      const dist = elD ?? Math.abs(sig.price - sig.stop); // E-L : stop au prix de stop du signal
       const stop = sig.side === "long" ? price - dist : price + dist;
       const conv = conviction(plan.score);
       const confidence = riskFactor(plan.confidence) * (plan.form ?? 1) * extraSoftMult(cfg.extraSoft, plan); // 29/11 : × la forme en réel ; 30/11 : extra souple ÷2 seulement pour les stratégies qui ne passent que grâce à lui
@@ -513,7 +537,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
         posParams: plan.params, posInterval: iv, source, ...(setup ? { strategy: setup } : {}),
         ...((): Partial<Position> => { const regime = liveRegimeOf(c); return regime ? { regime, regimeFit: regimeFitLabel(setup ?? plan.family ?? "tendance", regime) } : {}; })(), ...("target" in sig && sig.target != null ? { target: (sig.target as number) + (fill.avgPx - sig.price) } : {}),
         collateralUsd: (fill.size * fill.avgPx) / lev, sizeUsd: fill.size * fill.avgPx, coinSize: fill.size,
-        why: `${sig.reason} · stratégie : ${source}${ss.mult < 1 ? ` · 3e position ${sig.side === "long" ? "longue" : "courte"} non protégée : mise ÷2` : ""} · ${L.name.toLowerCase()}, risque ${(size.risk * 100).toFixed(1)} %, levier x${lev} (marge isolée)${conv !== 1 ? `, confiance ×${conv}` : ""}${vol < 1 ? `, taille réduite (marché agité ×${vol})` : ""}${mem.vault ? ` (coffre de ${mem.vault.toFixed(2)} $ exclu)` : ""}`,
+        why: `${sig.reason}${el ? " · long confirmé par la clôture suivante (E-L)" : ""} · stratégie : ${source}${ss.mult < 1 ? ` · 3e position ${sig.side === "long" ? "longue" : "courte"} non protégée : mise ÷2` : ""} · ${L.name.toLowerCase()}, risque ${(size.risk * 100).toFixed(1)} %, levier x${lev} (marge isolée)${conv !== 1 ? `, confiance ×${conv}` : ""}${vol < 1 ? `, taille réduite (marché agité ×${vol})` : ""}${mem.vault ? ` (coffre de ${mem.vault.toFixed(2)} $ exclu)` : ""}`,
       };
       try {
         pos.stopOid = await hlPlaceStop(creds.key, asset, sig.side, fill.size, fillStop);
@@ -536,7 +560,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       mine[plan.asset] = pos;
       admin.addTrade("perps", { action: "open", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: fill.avgPx, reason: sig.reason, source,
         detail: { pourquoi: pos.why, stop: fillStop, ...((): { stop_atr?: number } => { const k = stopAtr(fill.avgPx, fillStop, sig.atr); return k != null ? { stop_atr: k } : {}; })() /* 6/12 (accord n° 5) */, strategie: source, levier: lev, plateforme: "Hyperliquid", entree_faiseur_pct: Math.round((fill.makerSize / fill.size) * 100),
-          arrivee: price, signal_px: sig.price, /* 30/11 analyste des coûts : prix du marché à la décision, et clôture de la bougie du signal */ } });
+          arrivee: price, signal_px: sig.price, ...(el ? { el: { px_signal: el.px, stop_signal: el.stop, attente_min: Math.round((now - el.t) / 60_000) } } : {}) /* 10/12 (P1) : garde-fou E-L */, /* 30/11 analyste des coûts : prix du marché à la décision, et clôture de la bougie du signal */ } });
       mem.signal = `${plan.asset} : ${sig.reason}`;
       await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value,
         last_message: `${sig.side === "long" ? "Long" : "Short"} ${plan.asset} ouvert à ${fmt(fill.avgPx)} $ (${L.name.toLowerCase()}) : ${pos.sizeUsd!.toFixed(2)} $ x${lev}, risque ${(size.risk * 100).toFixed(1)} %, stop ${fmt(fillStop)} $ posé chez Hyperliquid.` });

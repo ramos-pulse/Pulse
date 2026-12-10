@@ -1,0 +1,51 @@
+// 10/12 tour 2 (P1, E-L) : entrée confirmée des longs du bot 2. Prix inventés (dépôt public).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { EL, elConfCandle, elDist, elVerdict, pushElLog, type ElPending } from "../supabase/functions/pulse/engine/entreeLong.ts";
+
+const H = 3_600_000, T0 = 1_000 * H;
+const k = (t: number, c: number) => ({ t, o: 1, h: Math.max(1, c), l: Math.min(1, c), c });
+const P: ElPending = { t: T0 + 2 * H - 60_000, candle: T0, iv: "1h", px: 1.0, stop: 0.99, sig: { side: "long", price: 1, stop: 0.99, reason: "test" } };
+
+test("E-L : la bougie de confirmation est celle en cours au moment du signal", () => {
+  assert.equal(elConfCandle(P), T0 + H);
+  assert.equal(elConfCandle({ candle: T0, iv: "15m" }), T0 + 900_000);
+});
+test("E-L : attente tant que la bougie de confirmation n'est pas close", () => {
+  assert.equal(elVerdict(P, [k(T0, 1)], T0).d, "attente");
+});
+test("E-L : clôture au-dessus du prix du signal → confirmé ; dessous ou égale → refusé", () => {
+  assert.deepEqual(elVerdict(P, [k(T0, 1), k(T0 + H, 1.02)], T0 + H), { d: "confirme", close: 1.02 });
+  assert.equal(elVerdict(P, [k(T0, 1), k(T0 + H, 0.995)], T0 + H).d, "refuse");
+  assert.equal(elVerdict(P, [k(T0, 1), k(T0 + H, 1.0)], T0 + H).d, "refuse");
+});
+test("E-L : le signal ne vaut qu'une bougie — passage en retard → expiré, même si la clôture était bonne", () => {
+  assert.equal(elVerdict(P, [k(T0 + H, 1.02), k(T0 + 2 * H, 1.05)], T0 + 2 * H).d, "expire");
+});
+test("E-L : bougie manquante ou stop incohérent → expiré (jamais d'entrée sur une donnée manquante)", () => {
+  assert.equal(elVerdict(P, [k(T0, 1)], T0 + H).d, "expire");
+  assert.equal(elVerdict({ ...P, stop: 1.01 }, [k(T0 + H, 1.02)], T0 + H).d, "expire");
+  assert.equal(elVerdict({ ...P, px: 0 }, [k(T0 + H, 1.02)], T0 + H).d, "expire");
+});
+test("E-L anti-avenir : une bougie plus récente (encore ouverte) ne change pas le verdict", () => {
+  assert.equal(elVerdict(P, [k(T0 + H, 0.995), k(T0 + 2 * H, 1.5)], T0 + H).d, "refuse");
+});
+test("E-L : stop au prix du signal — distance recalculée, refus si le prix est déjà au stop", () => {
+  assert.ok(Math.abs(elDist(P, 1.02)! - 0.03) < 1e-12);
+  assert.equal(elDist(P, 0.99), null);
+  assert.equal(elDist(P, 0.98), null);
+  assert.equal(elDist(P, 0), null);
+});
+test("E-L : journal plafonné", () => {
+  let l: ReturnType<typeof pushElLog> | undefined;
+  for (let i = 0; i < EL.logMax + 5; i++) l = pushElLog(l, { t: i, asset: "X", iv: "1h", px: 1, stop: 0.99, d: "signal" });
+  assert.equal(l!.length, EL.logMax); assert.equal(l![0]!.t, 5);
+});
+test("E-L branché dans perpsHl : mise en attente des longs AVANT tout ordre, shorts inchangés", () => {
+  const src = readFileSync(new URL("../supabase/functions/pulse/engine/perpsHl.ts", import.meta.url), "utf8");
+  const wait = src.indexOf('EL.on && sig.side === "long" && !el'), order = src.indexOf("hlMakerEntry(creds.key");
+  assert.ok(wait > 0 && order > wait, "la mise en attente précède l'ordre d'entrée");
+  assert.ok(src.includes("elD ?? Math.abs(sig.price - sig.stop)"), "stop au prix du signal pour l'entrée confirmée");
+  assert.ok(EL.on, "E-L en réel (go de Ramos du 10/12)");
+});
