@@ -1493,6 +1493,9 @@ async function runExitRetro(): Promise<string> {
   if (error) throw new Error(error.message);
   const all = ((data ?? []) as { id: number | string; symbol?: string | null; asset?: string | null; detail?: { sorties?: SortieRec } | null }[]).filter((t) => t.detail?.sorties?.entree);
   const todo = retroTodo(all, seen);
+  // 10/12 tour 2 (P2, E1) : BTC 1 h lu une fois par cycle (31 j + marge) ; illisible → cycle reporté, aucun trade écarté
+  const btc = todo.length ? await getCandles(perpsMarkets().find((m) => m.asset === "BTC")?.candles ?? "hl:BTC", "1h", 31 * 24 + 48, now).catch(() => null) : null;
+  if (todo.length && !btc?.length) return `BTC illisible : rejeu reporté (${st.rows.length}/${all.length})`;
   let added = 0;
   for (const t of todo) {
     const r = t.detail!.sorties!, g = r.reglages ?? {}, num = (x: unknown) => (Number.isFinite(Number(x)) ? Number(x) : undefined);
@@ -1506,7 +1509,7 @@ async function runExitRetro(): Promise<string> {
       const end = Math.min(now, T.openedAt + (maxBars + 2) * bar), need = Math.ceil((end - T.openedAt) / bar) + 40;
       const c = await getCandles(product, iv, need, end).catch(() => null);
       const start = c ? c.findIndex((k) => k.t + bar > T.openedAt) : -1;
-      if (c && start >= 15) row = retroRow(String(t.id), T, c, start, iv);
+      if (c && start >= 15) row = retroRow(String(t.id), T, c, start, iv, btc);
     }
     if (row) { st.rows.push(row); added++; } else st.skip.push(String(t.id));
   }

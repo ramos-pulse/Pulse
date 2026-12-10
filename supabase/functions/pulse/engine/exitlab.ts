@@ -10,7 +10,8 @@ export interface ExitTrade { kind: "spot" | "perps"; family: string; side: Side;
   half?: number; hr?: number; hf?: number; tight?: number; tr?: number; tm?: number }
 export interface Rule { id: string; label: string; half?: { atR: number; frac: number }; tight?: { atR: number; mult: number }; target?: number; trail?: number;
   recul?: { minPeakR: number; share: number }; // 8/12 (P7) : recul depuis le meilleur (sur clôture, sortie à l'ouverture suivante)
-  be?: number } // 8/12 (C1) : stop remonté à l'entrée dès que le plus haut atteint `be` R (papier seulement)
+  be?: number; // 8/12 (C1) : stop remonté à l'entrée dès que le plus haut atteint `be` R (papier seulement)
+  echec?: { bars: number; minR: number } } // 10/12 tour 2 (P2) : sortie si le plus haut n'a pas atteint minR après `bars` bougies (décidé sur la clôture, sorti à l'ouverture suivante)
 export const RULES: Rule[] = [
   { id: "serre2", label: "stop resserré dès 2 R", tight: { atR: 2, mult: 2 / 3 } },
   { id: "serre15", label: "stop resserré dès 1,5 R", tight: { atR: 1.5, mult: 2 / 3 } },
@@ -32,6 +33,17 @@ export const AB_RULES: Rule[] = [
   // 8/12 (C1) : stop à l'entrée dès +0,7 R, sur papier ; hors de RULES, aucun ordre réel
   { id: "be07", label: "stop à l'entrée dès 0,7 R", be: 0.7 },
 ];
+/**
+ * 10/12 tour 2 (P2, accord) : règles rejouées dans exit_retro seulement (papier, aucun ordre) : AB_RULES + prise de bénéfice
+ * (moitie15, moitie2 de RULES ; tp1 = tout à +1 R) + « échec » (+0,3 R pas atteint après 3 ou 4 bougies). Hors du labo et de labBias.
+ */
+export const RETRO_RULES: Rule[] = [
+  ...AB_RULES,
+  ...RULES.filter((r) => r.id === "moitie15" || r.id === "moitie2"),
+  { id: "tp1", label: "tout vendu à 1 R", target: 1 },
+  { id: "echec3", label: "sortie si +0,3 R pas atteint en 3 bougies", echec: { bars: 3, minR: 0.3 } },
+  { id: "echec4", label: "sortie si +0,3 R pas atteint en 4 bougies", echec: { bars: 4, minR: 0.3 } },
+];
 export const EXIT_LAB = { minTrades: 5, minEdgeR: 0.2, maxBars: { "1h": 168, "15m": 384 } as Record<string, number>, giveBackHigh: 0.5, minPeakR: 1, keep: 300 };
 
 /** Part du gain maximal rendue au marché (0 = sorti au plus haut, 1 = tout rendu). null si le trade n'a jamais atteint minPeakR.
@@ -47,7 +59,7 @@ export function giveBack(t: Pick<ExitTrade, "side" | "entry" | "risk" | "peak" |
  */
 export function replay(c: Candle[], t: ExitTrade, rule: Rule | null, maxBars: number, start = 0): number {
   const long = t.side === "long", dir = long ? 1 : -1, a = atr(c, 14);
-  let stop = t.entry - dir * t.risk, best = t.entry, size = 1, done = 0, partialBase = false, half = false, reculOut = false;
+  let stop = t.entry - dir * t.risk, best = t.entry, size = 1, done = 0, partialBase = false, half = false, reculOut = false, maxHiR = -Infinity;
   const R = (px: number) => ((px - t.entry) * dir) / t.risk;
   const own: Rule = { id: "actuel", label: "", ...(t.half ? { half: { atR: t.hr ?? 2, frac: t.hf ?? 0.5 } } : {}), ...(t.tight ? { tight: { atR: t.tr ?? 2, mult: t.tm ?? 2 / 3 } } : {}) };
   const r = rule ? { ...own, ...rule } : own;
@@ -57,6 +69,7 @@ export function replay(c: Candle[], t: ExitTrade, rule: Rule | null, maxBars: nu
     const hit = long ? k.l <= stop : k.h >= stop;
     if (hit) return done + size * R(long ? Math.min(k.o, stop) : Math.max(k.o, stop));
     const hiR = R(long ? k.h : k.l);
+    maxHiR = Math.max(maxHiR, hiR);
     if (r.target != null && hiR >= r.target) return done + size * r.target;
     if (!partialBase && hiR >= 1.5) { // protections habituelles des bots
       partialBase = true;
@@ -67,6 +80,7 @@ export function replay(c: Candle[], t: ExitTrade, rule: Rule | null, maxBars: nu
     if (r.half && !half && hiR >= r.half.atR && t.kind === "perps") { half = true; done += size * r.half.frac * r.half.atR; size *= 1 - r.half.frac; stop = long ? Math.max(stop, t.entry) : Math.min(stop, t.entry); }
     best = long ? Math.max(best, k.c) : Math.min(best, k.c);
     if (r.recul && R(best) >= r.recul.minPeakR && R(k.c) <= R(best) * (1 - r.recul.share)) reculOut = true;
+    if (r.echec && i - start === r.echec.bars && maxHiR < r.echec.minR) reculOut = true; // P2 : même sortie que le recul (ouverture suivante)
     const bestR = R(best), m = r.tight ? (bestR >= r.tight.atR + 1 ? r.tight.mult * 0.75 : bestR >= r.tight.atR ? r.tight.mult : 1) : 1;
     const ch = best - dir * (r.trail ?? t.trailAtr) * m * (a[i] ?? 0);
     stop = long ? Math.max(stop, ch) : Math.min(stop, ch);
@@ -201,15 +215,26 @@ export function entryReplay(c: Candle[], t: ExitTrade, start: number, maxBars: n
   const r = replay(c, { ...t, entry: px, risk }, null, maxBars - (j - start), j);
   return mode === "conf_k" ? r : r * risk / t.risk;
 }
-export function retroRow(id: string, t: ExitTrade, candles: Candle[] | null, start: number, iv: string): RetroRow | null {
+/** 10/12 tour 2 (P2, E1) : BTC sous sa moyenne des 24 dernières clôtures 1 h, à la dernière bougie close au moment `at` (aucune bougie
+ *  plus récente n'est lue). null si moins de 24 bougies closes. */
+export const E1 = { bars: 24, barMs: 3_600_000 };
+export function btcBelowMean(btc: Candle[], at: number): boolean | null {
+  const done = btc.filter((k) => k.t + E1.barMs <= at).slice(-E1.bars);
+  if (done.length < E1.bars) return null;
+  return done.at(-1)!.c < done.reduce((s, k) => s + k.c, 0) / done.length;
+}
+export function retroRow(id: string, t: ExitTrade, candles: Candle[] | null, start: number, iv: string, btc: Candle[] | null = null): RetroRow | null {
   if (!candles || candles.length <= start + 2 || !(t.risk > 0) || !(t.entry > 0)) return null;
   const maxBars = EXIT_LAB.maxBars[iv];
   if (!maxBars) return null;
   const r: Record<string, number> = {};
-  for (const rule of AB_RULES) r[rule.id] = r3(replay(candles, t, rule, maxBars, start));
+  for (const rule of RETRO_RULES) r[rule.id] = r3(replay(candles, t, rule, maxBars, start)); // 10/12 tour 2 (P2) : AB_RULES + prise de bénéfice + échec
   r.e_conf = r3(entryReplay(candles, t, start, maxBars, "conf")); r.e_repli = r3(entryReplay(candles, t, start, maxBars, "repli")); // 10/12 (P1)
   r.e_conf_k = r3(entryReplay(candles, t, start, maxBars, "conf_k")); // 10/12 tour 2 (T1)
-  return { id, iv, family: t.family, side: t.side, base: r3(replay(candles, t, null, maxBars, start)), r };
+  const base = r3(replay(candles, t, null, maxBars, start));
+  const below = btc ? btcBelowMean(btc, t.openedAt) : null; // P2 (E1) : long refusé si BTC sous sa moyenne 24 h → 0 R ; short inchangé
+  if (below !== null) r.e1 = t.side === "long" && below ? 0 : base;
+  return { id, iv, family: t.family, side: t.side, base, r };
 }
 /** Trades à rejouer ce cycle : ceux pas encore vus, RETRO.perCycle au plus (lectures de bougies seulement). */
 export function retroTodo<T extends { id: number | string }>(all: T[], seen: Set<string>): T[] {
@@ -217,7 +242,7 @@ export function retroTodo<T extends { id: number | string }>(all: T[], seen: Set
 }
 export function loadRetro(raw: unknown): RetroState {
   const o = (raw && typeof raw === "object" ? raw : {}) as Partial<RetroState>;
-  const rows = (Array.isArray(o.rows) ? o.rows : []).filter((x): x is RetroRow => !!x && typeof x === "object" && typeof (x as RetroRow).base === "number" && !!(x as RetroRow).r && typeof (x as RetroRow).r === "object" && !!EXIT_LAB.maxBars[(x as RetroRow).iv] && typeof (x as RetroRow).r.e_conf_k === "number"); // 10/12 tour 2 (T1) : sans e_conf_k → rejouée ; 9/12 (T1) : sans intervalle → rejouée ; 10/12 (P1) : sans entrée sur repli → rejouée
+  const rows = (Array.isArray(o.rows) ? o.rows : []).filter((x): x is RetroRow => !!x && typeof x === "object" && typeof (x as RetroRow).base === "number" && !!(x as RetroRow).r && typeof (x as RetroRow).r === "object" && !!EXIT_LAB.maxBars[(x as RetroRow).iv] && typeof (x as RetroRow).r.echec4 === "number"); // 10/12 tour 2 (P2) : sans les règles de P2 → rejouée ; (T1) e_conf_k ; 9/12 (T1) : sans intervalle → rejouée ; 10/12 (P1) : sans entrée sur repli → rejouée
   return { v: 1, rows: rows.slice(-RETRO.keep), skip: Array.isArray(o.skip) ? o.skip.slice(-RETRO.keep).map(String) : [], ...(o.at ? { at: o.at } : {}) };
 }
 export interface RetroCell { family: string; rule: string; n: number; base: number; r: number; ecart: number; mieux: number; pire: number }

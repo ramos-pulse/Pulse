@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AB_RULES, addToLab, ENTRY_RULES, entryReplay, watchLog, WATCH, RETRO, retroTodo, giveBack, labBias, labView, loadRetro, newLab, replay, retroRow, retroView, RULES, type ExitTrade, type LabState } from "../supabase/functions/pulse/engine/exitlab.ts";
+import { AB_RULES, RETRO_RULES, btcBelowMean, addToLab, ENTRY_RULES, entryReplay, watchLog, WATCH, RETRO, retroTodo, giveBack, labBias, labView, loadRetro, newLab, replay, retroRow, retroView, RULES, type ExitTrade, type LabState } from "../supabase/functions/pulse/engine/exitlab.ts";
 import { exitParams, exitRecord, sanitizeTrend, tightMult } from "../supabase/functions/pulse/engine/strategy.ts";
 import { sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
 import { applyExitBias, randomCandidate, seeded, setExitBias } from "../supabase/functions/pulse/engine/research.ts";
@@ -218,11 +218,11 @@ test("exit_retro : une ligne par trade, base + chaque règle de AB_RULES, anti-a
   const t: ExitTrade = { kind: "perps", family: "squeeze", side: "short", entry: e0, risk: e0 * 0.01, peak: null, exit: null, openedAt: start * Q, trailAtr: 3 };
   const row = retroRow("7", t, c, start, "15m")!;
   assert.equal(row.id, "7"); assert.equal(row.family, "squeeze");
-  assert.deepEqual(Object.keys(row.r).sort(), [...AB_RULES.map((r) => r.id), ...ENTRY_RULES.map((r) => r.id)].sort());
+  assert.deepEqual(Object.keys(row.r).sort(), [...RETRO_RULES.map((r) => r.id), ...ENTRY_RULES.map((r) => r.id)].sort()); // 10/12 tour 2 (P2) : RETRO_RULES
   assert.equal(row.base, Math.round(replay(c, t, null, 384, start) * 1000) / 1000);
   let eRow = start + 1; // 10/12 (P1) : avec les entrées sur repli, sortie la plus tardive cherchée sur la ligne entière
   while (eRow < c.length - 1 && !(JSON.stringify(retroRow("7", t, absurd(c, eRow), start, "15m")) === JSON.stringify(row) && JSON.stringify(retroRow("7", t, absurd(c, eRow, false), start, "15m")) === JSON.stringify(row))) eRow++;
-  const e = Math.max(eRow, exitBar(c, t, null, 384, start), ...AB_RULES.map((r) => exitBar(c, t, r, 384, start)));
+  const e = Math.max(eRow, exitBar(c, t, null, 384, start), ...RETRO_RULES.map((r) => exitBar(c, t, r, 384, start)));
   assert.ok(e < c.length - 1, "toutes les règles sont sorties avant la fin");
   assert.deepEqual(retroRow("7", t, c.slice(0, e + 1), start, "15m"), row, "bougies supprimées après la dernière sortie");
   assert.deepEqual(retroRow("7", t, absurd(c, e), start, "15m"), row, "suite absurde après la dernière sortie");
@@ -240,7 +240,7 @@ test("exit_retro : comparaison en paires par famille (et toutes familles), état
   assert.deepEqual({ n: tb.n, base: tb.base, r: tb.r, ecart: tb.ecart, mieux: tb.mieux, pire: tb.pire }, { n: 2, base: 0.5, r: 1, ecart: 0.5, mieux: 1, pire: 0 });
   const all = v.find((x) => x.family === "toutes" && x.rule === "suiv3")!;
   assert.deepEqual({ n: all.n, ecart: all.ecart, mieux: all.mieux, pire: all.pire }, { n: 3, ecart: -0.333, mieux: 0, pire: 1 });
-  const st = loadRetro({ rows: [...rows.map((x) => ({ ...x, r: { ...x.r, e_conf: 0, e_repli: 0, e_conf_k: 0 } })), { id: "x" }], skip: ["4", 5] }); // 10/12 (P1) : lignes complètes
+  const st = loadRetro({ rows: [...rows.map((x) => ({ ...x, r: { ...x.r, e_conf: 0, e_repli: 0, e_conf_k: 0, echec4: 0 } })), { id: "x" }], skip: ["4", 5] }); // 10/12 (P1) : lignes complètes
   assert.equal(st.rows.length, 3, "ligne illisible écartée"); assert.deepEqual(st.skip, ["4", "5"]);
   assert.deepEqual(loadRetro(null), { v: 1, rows: [], skip: [] });
 });
@@ -302,7 +302,7 @@ test("P1 — entrée sur repli : sans repli → 0 ; repli exécuté → R recalc
 });
 test("P1 — anciennes lignes du rejeu sans entrée sur repli : rejouées au cycle suivant", () => {
   const old = { id: "1", iv: "15m", family: "tendance", side: "long" as const, base: 1, r: { be07: 1 } };
-  const neu = { ...old, id: "2", r: { be07: 1, e_conf: 0, e_repli: 0.5, e_conf_k: 0 } }; // 10/12 tour 2 (T1) : e_conf_k requis
+  const neu = { ...old, id: "2", r: { be07: 1, e_conf: 0, e_repli: 0.5, e_conf_k: 0, echec4: 0 } }; // 10/12 tour 2 (T1) : e_conf_k requis
   assert.deepEqual(loadRetro({ rows: [old, neu], skip: [] }).rows.map((x) => x.id), ["2"]);
 });
 
@@ -350,4 +350,51 @@ test("T1 — e_conf_k : long confirmé puis stoppé = −1 R ; gain en R du nouv
   assert.ok(ENTRY_RULES.some((r) => r.id === "e_conf_k"));
   const old = { id: "1", iv: "1h", family: "tendance", side: "long" as const, base: 1, r: { e_conf: 0, e_repli: 0 } };
   assert.equal(loadRetro({ rows: [old, row], skip: [] }).rows.length, 1, "ligne sans e_conf_k : rejouée");
+});
+
+// 10/12 tour 2 (P2, accord) : règles de prise de bénéfice et « échec » ajoutées au rejeu exit_retro seulement (papier), + E1 (BTC).
+const RR = (id: string) => RETRO_RULES.find((r) => r.id === id)!;
+const pathR = (rs: number[][], start = 20) => { // [o, h, l, c] en R d'un long entrée 1, risque 0,02 ; bougies plates avant
+  const px = (r: number) => 1 + r * 0.02;
+  return Array.from({ length: start }, (_, i) => ({ t: i * H, o: 1, h: 1.0001, l: 0.9999, c: 1, v: 1 }))
+    .concat(rs.map(([o, h, l, c], k) => ({ t: (start + k) * H, o: px(o!), h: px(h!), l: px(l!), c: px(c!), v: 1 })));
+};
+const L0: ExitTrade = { kind: "perps", family: "tendance", side: "long", entry: 1, risk: 0.02, peak: null, exit: null, openedAt: 20 * H, trailAtr: 500 };
+const L = L0;
+test("P2 — moitie15, moitie2, tp1 rejoués (perps)", () => {
+  const up15 = pathR([[0, 0, 0, 0], [0, 1.6, 0, 1.4], [1.4, 1.4, -0.5, -0.5]]);
+  assert.ok(Math.abs(replay(up15, L, RR("moitie15"), 100, 20) - 0.75) < 1e-9, "moitié à 1,5 R puis retour à l'entrée : +0,75 R");
+  assert.ok(Math.abs(replay(up15, L, null, 100, 20)) < 1e-9, "base : 0 R (stop à l'entrée)");
+  const up2 = pathR([[0, 0, 0, 0], [0, 2.1, 0, 1.9], [1.9, 1.9, -0.5, -0.5]]);
+  assert.ok(Math.abs(replay(up2, L, RR("moitie2"), 100, 20) - 1) < 1e-9, "moitié à 2 R : +1 R");
+  assert.ok(Math.abs(replay(up15, L, RR("moitie2"), 100, 20)) < 1e-9, "moitie2 sans 2 R : comme la base");
+  assert.ok(Math.abs(replay(pathR([[0, 0, 0, 0], [0, 1.2, 0, 0.5], [0.5, 0.5, -1.5, -1.5]]), L, RR("tp1"), 100, 20) - 1) < 1e-9, "tp1 : tout à +1 R");
+});
+test("P2 — echec3 / echec4 : sortie si +0,3 R pas atteint après N bougies, sans lire l'avenir", () => {
+  // pic 0,2 R sur les bougies 1 à 4, ouverture de la 5e à −0,1 R puis chute au stop
+  const weak = pathR([[0, 0, 0, 0], [0, 0.2, -0.1, 0.1], [0.1, 0.2, -0.2, 0], [0, 0.1, -0.3, -0.2], [-0.2, 0.1, -0.3, -0.1], [-0.1, -0.1, -0.4, -0.4], [-0.4, -0.4, -1.5, -1.5]]);
+  assert.ok(Math.abs(replay(weak, L, RR("echec3"), 100, 20) - -0.2) < 1e-9, "echec3 : sortie à l'ouverture de la 4e bougie (−0,2 R)");
+  assert.ok(Math.abs(replay(weak, L, RR("echec4"), 100, 20) - -0.1) < 1e-9, "echec4 : sortie à l'ouverture de la 5e bougie (−0,1 R)");
+  assert.ok(Math.abs(replay(weak, L, null, 100, 20) + 1) < 1e-9, "base : stop, −1 R");
+  const ok = pathR([[0, 0, 0, 0], [0, 0.4, -0.1, 0.1], [0.1, 0.2, -0.2, 0], [0, 0.1, -0.3, -0.2], [-0.2, 0.1, -0.3, -0.1], [-0.1, -0.1, -0.4, -0.4], [-0.4, -0.4, -1.5, -1.5]]);
+  assert.ok(Math.abs(replay(ok, L, RR("echec3"), 100, 20) + 1) < 1e-9, "pic 0,4 R : pas de sortie « échec »");
+  const later = weak.map((k, i) => (i >= 25 ? { ...k, h: 9, c: 9, o: 9, l: 9 } : k)); // suite absurde après la décision
+  assert.equal(replay(later, L, RR("echec3"), 100, 20), replay(weak, L, RR("echec3"), 100, 20), "décision prise sans les bougies suivantes");
+});
+test("P2 — E1 : pas de long si BTC sous sa moyenne 24 h, à la bougie du signal, sans lire l'avenir", () => {
+  const btc = (closes: number[]) => closes.map((c, i) => ({ t: i * H, o: c, h: c, l: c, c, v: 1 }));
+  const down = btc(Array.from({ length: 40 }, (_, i) => 100 - i)), up = btc(Array.from({ length: 40 }, (_, i) => 100 + i));
+  assert.equal(btcBelowMean(down, 30 * H), true); assert.equal(btcBelowMean(up, 30 * H), false);
+  assert.equal(btcBelowMean(down, 10 * H), null, "moins de 24 bougies : inconnu");
+  const fut = btc(Array.from({ length: 40 }, (_, i) => (i < 30 ? 100 - i : 1000)));
+  assert.equal(btcBelowMean(fut, 30 * H), true, "bougies après le signal ignorées");
+  assert.equal(btcBelowMean(down.slice(0, 30), 30 * H), btcBelowMean(down, 30 * H));
+  const c = pathR([[0, 0, 0, 0], [0, 1.2, 0, 1], [1, 1, -1.5, -1.5]]), L = { ...L0, openedAt: 30 * H };
+  const rl = retroRow("1", L, c, 20, "1h", down)!, rs = retroRow("2", { ...L, side: "short" }, c, 20, "1h", down)!, ru = retroRow("3", L, c, 20, "1h", up)!;
+  assert.equal(rl.r.e1, 0, "long refusé : 0 R"); assert.equal(rs.r.e1, rs.base, "short : inchangé"); assert.equal(ru.r.e1, ru.base, "BTC au-dessus : inchangé");
+  assert.equal(retroRow("4", L, c, 20, "1h")!.r.e1, undefined, "sans BTC : pas de valeur E1");
+  for (const id of ["moitie15", "moitie2", "tp1", "echec3", "echec4"]) assert.equal(typeof rl.r[id], "number", id);
+  assert.ok(!RULES.some((r) => ["tp1", "echec3", "echec4"].includes(r.id)) && !AB_RULES.some((r) => ["moitie15", "tp1", "echec3"].includes(r.id)), "papier : hors du labo et de labBias");
+  const old = { ...rl, r: { ...rl.r } }; delete old.r.echec4;
+  assert.equal(loadRetro({ rows: [old, rl], skip: [] }).rows.length, 1, "ligne sans les nouvelles règles : rejouée");
 });
