@@ -243,6 +243,8 @@ details.pos{margin:0}details.pos>summary{list-style:none;cursor:pointer;padding:
 <button id="mic" aria-label="Commande vocale" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
 
 <script>
+// 10/12 (décision de Ramos, point 7) : bot 1 débranché. Ses tuiles et volets ne s'affichent plus ; son historique reste visible.
+const BOT1_ON = false;
 {
 const OPEN = new Set();
 /** 1/12 (agent design) : fermetures demandées, gardées 15 min (durée de validité côté serveur), pour afficher « ⏳ Fermeture demandée ». */
@@ -357,7 +359,7 @@ function summary() {
     return `<a href="#card-${k}"><div class="t"><span class="dot ${dotClass(k)}"></span>${label} · ${st}</div>
       <div class="n" data-roll="tile-${k}" data-v="${v ?? ""}">${nf(v)} $</div><div class="k ${g == null ? "" : cl(g)}">${g == null ? "—" : `${sg(g)} $ (${sg(g / start * 100)} %)`}${pos ? ` · ${esc(pos)}` : ""}</div>${spark(b.curve)}</a>`; };
   const br = S.protections?.breakerTrippedAt ? `<div class="warnbox" style="margin-top:10px">⚠ Disjoncteur déclenché ${ago(new Date(S.protections.breakerTrippedAt).toISOString())} : les deux bots ont été arrêtés après une perte de plus de ${S.protections.breakerPct} %. Relance une mission quand tu es prêt.</div>` : "";
-  return `${hero()}<div class="sum">${tile("spot", "Bot 1")}${tile("perps", "Bot 2")}</div>${br}${staleWarn()}${journal()}`;
+  return `${hero()}<div class="sum"${BOT1_ON ? "" : ' style="grid-template-columns:1fr"'}>${BOT1_ON ? tile("spot", "Bot 1") : ""}${tile("perps", "Bot 2")}</div>${br}${staleWarn()}${journal()}`;
 }
 /** Courbe du capital (mini graphique) : vert si au-dessus du point de départ, rouge sinon. */
 function spark(c) {
@@ -459,9 +461,9 @@ function render() {
   fresh(); if (!S) return;
   queueMicrotask(updateFloat); // bulle flottante du capital (hors page Missions)
   let a = "";
-  if (!S.secrets.customRpc) a += `<div class="warnbox">RPC Solana public utilisé : ajoute le secret SOLANA_RPC_URL (ton lien Helius) dans Supabase.</div>`;
+  if (BOT1_ON && !S.secrets.customRpc) a += `<div class="warnbox">RPC Solana public utilisé : ajoute le secret SOLANA_RPC_URL (ton lien Helius) dans Supabase.</div>`;
   $("#alerts").innerHTML = a;
-  if (PAGE === "home") { $("#p-home").innerHTML = summary() + missionCard("spot", botTitle("spot")) + missionCard("perps", botTitle("perps")) + HOME_TAIL();
+  if (PAGE === "home") { $("#p-home").innerHTML = summary() + (BOT1_ON ? missionCard("spot", botTitle("spot")) : "") + missionCard("perps", botTitle("perps")) + HOME_TAIL();
     document.querySelectorAll("#p-home details[data-d]").forEach(d => { d.open = OPEN.has(d.dataset.d); }); // volets ouverts conservés au rafraîchissement
     rolls(); bindChart(); }
   if (BP) bpRender(); // 1/12 : panneau du bot ouvert, mis à jour avec le reste
@@ -486,7 +488,7 @@ const HOME_TAIL = () => bilanCard() + rulesNote();
 let BP = null, BP_ANIM = null;
 function bpHtml(k) {
   const card = missionCard(k, botTitle(k)).replace(/ id="card-(spot|perps)"/, "").replace(/ data-roll="[^"]*"/g, ""); // pas de doublon d'id ni d'animation de chiffres
-  return `<div class="bp-head" id="bpHead"><div class="bp-grab"></div><div class="bp-tabs"><button class="${k === "spot" ? "on" : ""}" data-bptab="spot">Bot 1 · spot</button><button class="${k === "perps" ? "on" : ""}" data-bptab="perps">Bot 2 · perps</button><button class="x" data-bpclose="1" aria-label="Fermer">✕</button></div></div>${card}`;
+  return `<div class="bp-head" id="bpHead"><div class="bp-grab"></div><div class="bp-tabs">${BOT1_ON ? `<button class="${k === "spot" ? "on" : ""}" data-bptab="spot">Bot 1 · spot</button>` : ""}<button class="${k === "perps" ? "on" : ""}" data-bptab="perps">Bot 2 · perps</button><button class="x" data-bpclose="1" aria-label="Fermer">✕</button></div></div>${card}`;
 }
 function bpRender() {
   const box = $("#bpBox"); if (!BP || !box || BP_ANIM) return;
@@ -569,7 +571,7 @@ function rulesNote() {
   const day = x => x.dailyStop ? "perte max du jour active" : "pas de limite de perte par jour";
   const b1 = c?.autopilot || c?.plans?.length ? `${c.plans?.length || 0} stratégie(s) surveillée(s) (${fam(c.plans) || "en attente"}) · jusqu'à ${c.maxPositions ?? 2} position(s) · risque ~${nf(r.perTrade * 100, 1)} % par trade${c.extraSoft ? " (÷2 en extra souple)" : ""} · stop sur chaque position · pause 15 min après une vraie perte (5 min pour le rebond) · ${day(c)}` : "réglages de l'app";
   const b2 = pc.autopilot || pc.plans?.length ? `${pc.plans?.length || 0} marché(s) surveillé(s) (${fam(pc.plans) || "en attente"}) · jusqu'à ${pc.maxPositions ?? 3} position(s) · agressivité ${(S.rules.aggrLevels?.[pc.aggr ?? 1]?.name || "").toLowerCase()} · ${S.perpsVenue === "hyperliquid" ? "levier auto, stops posés chez Hyperliquid" : `levier jusqu'à x${pc.maxLev ?? 3}`} · ${day(pc)}` : "réglages de l'app";
-  return `<div class="note">Bot 1 · ${b1}<br>Bot 2 · ${b2}</div>`;
+  return `<div class="note">${BOT1_ON ? `Bot 1 · ${b1}<br>` : ""}Bot 2 · ${b2}</div>`;
 }
 
 function renderHist() {
@@ -649,15 +651,15 @@ function renderSet() {
   const s = S.secrets, ok = v => v ? '<span class="up">✓</span>' : '<span class="down">✗</span>';
   const g = k => S.bots[k];
   $("#p-set").innerHTML = `<div class="eyebrow">Objectifs</div>
-    ${["spot", "perps"].map(k => `<div class="card"><div class="v txt" style="font-weight:600">${k === "spot" ? "Bot 1 · Spot" : "Bot 2 · Perps"}</div>
+    ${(BOT1_ON ? ["spot", "perps"] : ["perps"]).map(k => `<div class="card"><div class="v txt" style="font-weight:600">${k === "spot" ? "Bot 1 · Spot" : "Bot 2 · Perps"}</div>
       <label class="field"><span>Objectif ($)</span><input type="number" inputmode="decimal" id="goal-${k}" value="${g(k).goal_usd}"></label>
       <label class="field"><span>Échéance dans (jours)</span><input type="number" inputmode="numeric" id="days-${k}" placeholder="${g(k).end_at ? Math.max(0, Math.ceil((new Date(g(k).end_at) - Date.now()) / 86400000)) : 30}"></label>
       <button class="btn sm" style="width:100%;margin-top:12px" data-goal="${k}">Enregistrer</button></div>`).join("")}
     ${protectionsCard()}
-    ${strategyCard()}
+    ${BOT1_ON ? strategyCard() : ""}
     ${perpsCard()}
     <div class="eyebrow">Connexions</div>
-    <div class="card" style="font:14px/2 var(--mono)">${ok(s.spotWallet)} Wallet spot<br>${S.perpsVenue === "hyperliquid" ? `${ok(s.hyperliquid)} Compte Hyperliquid (portefeuille API)` : `${ok(s.perpsWallet)} Wallet perps`}<br>${ok(s.customRpc)} RPC Solana privé<br>${ok(s.telegram)} Telegram<br>${ok(s.cron)} Tick automatique chaque minute</div>
+    <div class="card" style="font:14px/2 var(--mono)">${BOT1_ON ? `${ok(s.spotWallet)} Wallet spot<br>` : ""}${S.perpsVenue === "hyperliquid" ? `${ok(s.hyperliquid)} Compte Hyperliquid (portefeuille API)` : `${ok(s.perpsWallet)} Wallet perps`}<br>${ok(s.customRpc)} RPC Solana privé<br>${ok(s.telegram)} Telegram<br>${ok(s.cron)} Tick automatique chaque minute</div>
     <div class="eyebrow">Apparence</div>
     <div class="card"><div class="chips" style="margin:0">${[["dark", "Sombre"], ["light", "Clair"], ["oled", "Noir pur (OLED)"]].map(([k, l]) => `<button class="chip ${THEME === k ? "on" : ""}" data-th="${k}">${l}</button>`).join("")}</div>
       <p class="sub" style="margin:8px 0 0">Noir pur : idéal sur les écrans OLED, économise la batterie.</p></div>
@@ -688,22 +690,22 @@ function protectionsCard() {
   const tog = (id, on, label) => `<label class="field"><span>${label}</span><input type="checkbox" id="${id}" ${on ? "checked" : ""} style="width:26px;height:26px"></label>`;
   return `<div class="eyebrow">Protections</div><div class="card" id="protCard">
     <div class="k" data-tip="Nombre de positions ouvertes en même temps. Avec plusieurs positions, la perte totale si tous les stops sont touchés reste plafonnée (3 % du capital en spot, 1,5 fois le risque max en perps).">Positions simultanées</div>
-    <div class="l2" style="margin-top:6px">Bot 1 · spot</div>${chips("sp-max", [1, 2, 3], sc.maxPositions ?? 3, v => v)}
+    <div${BOT1_ON ? "" : ' style="display:none"'}><div class="l2" style="margin-top:6px">Bot 1 · spot</div>${chips("sp-max", [1, 2, 3], sc.maxPositions ?? 3, v => v)}</div>
     <div class="l2" style="margin-top:8px">Bot 2 · perps (une par marché${S.perpsVenue === "hyperliquid" ? "" : " : SOL, ETH, BTC"})</div>${chips("pp-max", S.perpsVenue === "hyperliquid" ? [1, 2, 3, 4, 5] : [1, 2, 3], pc.maxPositions ?? 3, v => v)}
     <div class="sep"></div>
     <div class="k" data-tip="Part de chaque gain mise de côté : elle reste dans le wallet du bot mais n'est plus jamais retradée. Une mauvaise série ne peut pas reprendre ces gains.">Coffre à gains</div>
-    <div class="l2" style="margin-top:6px">Bot 1 · spot</div>${chips("sp-vault", R.vaultSteps || [0, 25, 50, 75], sc.vaultPct ?? 25, v => v ? v + " %" : "aucun")}
+    <div${BOT1_ON ? "" : ' style="display:none"'}><div class="l2" style="margin-top:6px">Bot 1 · spot</div>${chips("sp-vault", R.vaultSteps || [0, 25, 50, 75], sc.vaultPct ?? 25, v => v ? v + " %" : "aucun")}</div>
     <div class="l2" style="margin-top:8px">Bot 2 · perps</div>${chips("pp-vault", R.vaultSteps || [0, 25, 50, 75], pc.vaultPct ?? 25, v => v ? v + " %" : "aucun")}
     <div class="sep"></div>
     <div class="k" data-tip="Si la valeur totale des deux bots baisse de plus de ce pourcentage depuis le départ, tout s'arrête : positions fermées, bots arrêtés, alerte envoyée.">Disjoncteur global</div>
     ${chips("breaker", R.breakerSteps || [0, 10, 15, 20, 30], sc.breakerPct ?? 15, v => v ? "−" + v + " %" : "coupé")}
     <div class="sep"></div>
-    ${tog("prSpPartial", sc.partialTp !== false, "Prise de bénéfices partielle (spot)")}
-    <p class="sub" style="margin:0 0 6px">À +${String(R.partial?.atR ?? 1.5).replace(".", ",")} fois le risque, la moitié est vendue et le stop du reste passe au prix d'entrée.</p>
+    <div${BOT1_ON ? "" : ' style="display:none"'}>${tog("prSpPartial", sc.partialTp !== false, "Prise de bénéfices partielle (spot)")}
+    <p class="sub" style="margin:0 0 6px">À +${String(R.partial?.atR ?? 1.5).replace(".", ",")} fois le risque, la moitié est vendue et le stop du reste passe au prix d'entrée.</p></div>
     ${tog("prPpPartial", pc.partialTp !== false, "Sécuriser les gains (perps)")}
     <p class="sub" style="margin:0 0 6px">À +${String(R.partial?.atR ?? 1.5).replace(".", ",")} fois le risque, le stop passe au prix d'entrée : la position ne peut plus perdre.</p>
-    ${tog("prFilter", sc.marketFilter !== false, "Filtre BTC (spot)")}
-    <p class="sub" style="margin:0 0 6px">Pas d'achat spot quand le Bitcoin perd 6 % en 24 h, ou 3 % en étant sous sa moyenne 200 h.</p>
+    <div${BOT1_ON ? "" : ' style="display:none"'}>${tog("prFilter", sc.marketFilter !== false, "Filtre BTC (spot)")}
+    <p class="sub" style="margin:0 0 6px">Pas d'achat spot quand le Bitcoin perd 6 % en 24 h, ou 3 % en étant sous sa moyenne 200 h.</p></div>
     <button class="btn go sm" style="width:100%;margin-top:10px" id="saveProt">Enregistrer les protections</button>
   </div>`;
 }
@@ -829,7 +831,7 @@ function renderWal() {
     <div class="eyebrow">Wallets</div>
     ${!W ? `<div class="skel" style="height:220px;margin-top:10px"></div>` : W.error ? `<div class="warnbox">${esc(W.error)}</div>` : `
     <div class="card"><div class="k">Total de tous les wallets</div><div class="big" data-hide style="font-size:36px">${nf(total)}<small>$</small></div><div class="l2">lu en direct ${ago(W.at)} · chaque solde vient directement de la blockchain et de Hyperliquid</div></div>
-    <div class="card">${head("Bot 1 · Wallet spot Solana", W.spot?.address, `https://solscan.io/account/${W.spot?.address}`)}${sol(W.spot)}</div>
+    ${BOT1_ON ? "" : `<p class="sub" style="margin:4px 0 0">Bot 1 débranché le 10/12 : son wallet Solana n'est plus suivi ici.</p>`}<div class="card"${BOT1_ON ? "" : ' style="display:none"'}>${head("Bot 1 · Wallet spot Solana", W.spot?.address, `https://solscan.io/account/${W.spot?.address}`)}${sol(W.spot)}</div>
     ${hl(W.hyperliquid)}
     ${W.perpsSolana ? `<div class="card">${head(W.perpsSolana.legacy ? "Ancien wallet perps (Solana)" : "Bot 2 · Wallet perps Solana", W.perpsSolana.address, `https://solscan.io/account/${W.perpsSolana.address}`)}${W.perpsSolana.legacy ? `<p class="sub" style="margin:8px 0 0;font-size:12px">Plus utilisé depuis le passage sur Hyperliquid : ce qui reste ici ne compte pas dans le bot 2.</p>` : ""}${sol(W.perpsSolana)}</div>` : ""}`}`;
 }
@@ -963,9 +965,9 @@ function renderAg() {
   window.__nerveTxt = nerveTxt;
   const pilot = `<div class="eyebrow">Réglages des agents</div>${settings}<div class="eyebrow">Agent trader</div><div class="card"><div class="v txt" style="font-weight:600">Agent trader · pilote automatique</div>
       <p class="sub" style="margin:6px 0 4px">Il choisit lui-même tokens et stratégies parmi ses découvertes validées (${AG?.settings?.aggressive ? "mode agressif : « prometteuses » ou « à surveiller », ≥ 4 trades, profit factor ≥ 1,15 et baisse ≤ 20 %" : "≥ 5 trades, profit factor ≥ 1,3 et baisse ≤ 10 %"} sur la période jamais vue). En perps, agressivité ${AG?.settings?.aggressive ? "celle choisie dans Réglages" : "plafonnée à « Normal »"}. Il apprend des vrais trades : une stratégie nouvelle est tradée à 75 % du risque, puis à 100 % une fois confirmée en réel ; une stratégie qui perd en réel est abandonnée.</p>
-      <label class="field"><span>Bot spot</span><input type="checkbox" data-pilot="spot" ${sc.autopilot ? "checked" : ""} style="width:26px;height:26px"></label>
+      <label class="field"${BOT1_ON ? "" : ' style="display:none"'}><span>Bot spot</span><input type="checkbox" data-pilot="spot" ${sc.autopilot ? "checked" : ""} style="width:26px;height:26px"></label>
       <label class="field"><span>Bot perps</span><input type="checkbox" data-pilot="perps" ${pc.autopilot ? "checked" : ""} style="width:26px;height:26px"></label>
-      ${(sc.plans?.length || pc.plans?.length) ? (sc.plans?.length ? fold("plans-spot", `Plans bot 1 · spot (${sc.plans.length})`, sc.plans.map(planLine).join("")) : "") + (pc.plans?.length ? fold("plans-perps", `Plans bot 2 · perps (${pc.plans.length})`, pc.plans.map(planLine).join("")) : "") : (sc.autopilot || pc.autopilot) ? `<p class="sub" style="margin:10px 0 0">Aucune stratégie ne passe encore les critères : les bots attendent.</p>` : ""}
+      ${(sc.plans?.length || pc.plans?.length) ? (BOT1_ON && sc.plans?.length ? fold("plans-spot", `Plans bot 1 · spot (${sc.plans.length})`, sc.plans.map(planLine).join("")) : "") + (pc.plans?.length ? fold("plans-perps", `Plans bot 2 · perps (${pc.plans.length})`, pc.plans.map(planLine).join("")) : "") : (sc.autopilot || pc.autopilot) ? `<p class="sub" style="margin:10px 0 0">Aucune stratégie ne passe encore les critères : les bots attendent.</p>` : ""}
       ${traderFold()}
       ${manual ? `<button class="btn sm" style="margin-top:12px;width:100%" data-auto="all">Revenir aux réglages automatiques du cerveau</button>` : ""}
     </div>`;
@@ -1033,6 +1035,7 @@ const FLOORS = [
     ["Agent arbitrage · éclaireur", "Éclaireur (coupé)"] ] },
   { name: "Discussion", sub: "", posts: [["Parler au chercheur", ""]] },
 ];
+const BOT1_POSTS = new Set(["Agent sélectionneur", "Agent nouveaux tokens", "Agent arbitrage · éclaireur"]);
 const POST_OF = new Map([["Tableau de la salle", { fi: -1, pi: 0, role: "" }], ...FLOORS.flatMap((f, fi) => f.posts.map(([t, role], pi) => [t, { fi, pi, role }]))]);
 function agOrder(el) {
   const groups = [], lead = [];
@@ -1041,7 +1044,8 @@ function agOrder(el) {
     else if (groups.length) groups.at(-1).nodes.push(node); else lead.push(node);
   }
   const at = g => POST_OF.get(g.title) ?? { fi: FLOORS.length, pi: 0, role: "" };
-  groups.map((g, i) => ({ g, i, p: at(g) })).sort((a, b) => a.p.fi - b.p.fi || a.p.pi - b.p.pi || a.i - b.i).forEach(({ g, p }, k, all) => {
+  for (const g of groups) if (!BOT1_ON && BOT1_POSTS.has(g.title)) g.nodes.forEach(n => n.remove()); // 10/12 : agents du bot 1 débranchés
+  groups.filter(g => BOT1_ON || !BOT1_POSTS.has(g.title)).map((g, i) => ({ g, i, p: at(g) })).sort((a, b) => a.p.fi - b.p.fi || a.p.pi - b.p.pi || a.i - b.i).forEach(({ g, p }, k, all) => {
     if (p.fi >= 0 && p.fi < FLOORS.length && (k === 0 || all[k - 1].p.fi !== p.fi) && FLOORS[p.fi].sub) { // en-tête d'étage
       const h = document.createElement("div"); h.className = "floor"; h.innerHTML = `${esc(FLOORS[p.fi].name)}<small>${esc(FLOORS[p.fi].sub)}</small>`; el.appendChild(h); }
     if (p.role) { const r = document.createElement("div"); r.className = "role"; r.textContent = p.role; g.nodes[0].after(r); g.nodes.splice(1, 0, r); }
@@ -1260,11 +1264,11 @@ function quickSheet() {
       ${row("Extra souple", "plus de trades, mise divisée par 2", tg(!!pc.extraSoft, "qsoft", "perps"))}
       ${S.perpsVenue === "hyperliquid" ? row("Levier", "automatique, choisi selon la distance du stop", `<button class="tg on" data-tip="${esc(HL_LEV_TXT)}">Auto</button>`)
         : row("Levier max", "", `<div class="lev">${(S.rules.leverages || [3, 5, 10, 100, 250]).map(l => `<button class="${pc.maxLev === l ? "on" : ""} ${l >= 100 ? "hot" : ""}" data-qlev="${l}">x${l}</button>`).join("")}</div>`)}</div>
-    <div class="lbl">BOT 1 · SPOT</div><div class="grp">
+    <div class="lbl">${BOT1_ON ? "BOT 1 · SPOT" : "AGENTS · RÉGLAGES COMMUNS"}</div><div class="grp">
       <div class="row2">${qsSeg("qnerve", 4, nv, `Nervosité : ${["Calme", "Normal", "Nerveux", "Très nerveux"][nv]}`, 3, true)}</div>
-      ${row("Nouveaux tokens", "mise 2 à 5 $, filtres anti-arnaque stricts", tg(!!sc.newTokens, "qfresh"))}
+      ${BOT1_ON ? row("Nouveaux tokens", "mise 2 à 5 $, filtres anti-arnaque stricts", tg(!!sc.newTokens, "qfresh")) : ""}
       ${row("Agents agressifs", "critères du chercheur assouplis", tg(!!sc.researchAggressive, "qag"))}
-      ${row("Extra souple", "plus de trades, mise divisée par 2", tg(!!sc.extraSoft, "qsoft", "spot"))}</div>
+      ${BOT1_ON ? row("Extra souple", "plus de trades, mise divisée par 2", tg(!!sc.extraSoft, "qsoft", "spot")) : ""}</div>
     <button class="btn" id="sheetCancel" style="width:100%">Fermer</button></div>`;
 }
 
@@ -1642,7 +1646,7 @@ async function whatsUp() {
   }
   const st = AG?.settings || {}, best = (AG?.best || []).filter(r => r.qualifies).length;
   lines.push(`<div class="row" style="display:block"><div class="l1">🔎 Chercheur et mathématicien</div><p class="sub" style="margin:6px 0 0;font-size:14px !important">${AG ? `${nf(AG.tested, 0)} stratégies testées, dernière recherche il y a ${ago(AG.lastAt)}. ${best ? `${best} stratégie(s) prête(s) pour le pilote.` : "Aucune stratégie ne passe encore les critères."} Réglages : ${(() => { const a = S.bots.spot.config?.extraSoft, b = S.bots.perps.config?.extraSoft; return a && b ? "EXTRA SOUPLE sur les deux bots (risque ÷ 2), " : a ? "EXTRA SOUPLE sur le bot spot (risque ÷ 2), " : b ? "EXTRA SOUPLE sur le bot perps (risque ÷ 2), " : ""; })()}${st.aggressive ? "mode agressif" : "mode normal"}, ${(st.levels || [])[st.nerve] || ""}, ${perpsTxt(st.perps ?? 50).toLowerCase()}.` : "Je n'ai pas pu joindre le chercheur."}</p></div>`);
-  if (AGS?.fresh) lines.push(`<div class="row" style="display:block"><div class="l1">⭐ Nouveaux tokens</div><p class="sub" style="margin:6px 0 0;font-size:14px !important">${AGS.fresh.on ? "Achats activés." : "J'observe seulement."} ${esc(AGS.fresh.last?.[0]?.detail || "")}</p></div>`);
+  if (BOT1_ON && AGS?.fresh) lines.push(`<div class="row" style="display:block"><div class="l1">⭐ Nouveaux tokens</div><p class="sub" style="margin:6px 0 0;font-size:14px !important">${AGS.fresh.on ? "Achats activés." : "J'observe seulement."} ${esc(AGS.fresh.last?.[0]?.detail || "")}</p></div>`);
   const plain = lines.map(l => l.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")).join(". ");
   window.__whats = plain;
   $("#sheetBody").innerHTML = `<h3>🤖 Tu fais quoi ?</h3>${lines.join("")}<div class="btns" style="margin-top:12px"><button class="btn" id="sheetCancel">Fermer</button><button class="btn go" id="whatsSpeak">🔊 Lire</button></div>`;

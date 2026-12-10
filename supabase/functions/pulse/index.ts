@@ -20,6 +20,7 @@ import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
+import { BOT1, bot1Agent, tickKinds } from "./engine/bot1.ts";
 import { dexPrices } from "./engine/dex.ts";
 import { mergePartials, type TradeRow } from "./engine/trades.ts";
 import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engine/bandit.ts";
@@ -215,6 +216,7 @@ function freshMissionMemory(ph: unknown, startValue: number | null) {
 }
 
 async function startMission(kind: BotKind, body: { goal_usd?: number; days?: number }) {
+  if (kind === "spot" && !BOT1.on) throw new Error("Bot 1 débranché le 10/12 : il ne peut plus être lancé."); // point 7
   const bot = (await readBots())[kind];
   if (bot.status === "running") return { ok: true };
   const isNew = !bot.started_at || ["success", "destroyed", "stopped"].includes(bot.status);
@@ -1843,12 +1845,13 @@ async function handle(req: Request): Promise<Response> {
       const swap = (await swapAgentDue().catch(() => false)) ? await runSwapAgent("auto").catch(err) : "pas encore l'heure";
       const bilan = await eveningReport().catch(err);
       const semaine = await weeklyReport().catch(err);
-      const selector = await runSelector().catch(err);
-      const fresh = await runFreshScout().catch(err);
-      const arb = await runArbScout().catch(err);
+      // 10/12 (point 7) : agents du bot 1 débranchés avec lui
+      const selector = await bot1Agent("selector", () => runSelector()).catch(err);
+      const fresh = await bot1Agent("fresh", () => runFreshScout()).catch(err);
+      const arb = await bot1Agent("arb", () => runArbScout()).catch(err);
       const hl = onHl() ? await runHlSelector().catch(err) : undefined;
       const oi = onHl() ? await recordHlOi().catch(err) : undefined;
-      const costs = await runCostScout().catch(err);
+      const costs = await bot1Agent("costs", () => runCostScout()).catch(err);
       const bandit = await runBandit().catch(err);
       const sorties = await runExitLab().catch(err);
       const retro = await runExitRetro().catch(err);
@@ -1865,8 +1868,10 @@ async function handle(req: Request): Promise<Response> {
       await loadUniverse().catch(() => null); // tokens des agents : le bot spot doit pouvoir les évaluer et les revendre
       const breaker = await checkBreaker().catch((e) => `disjoncteur : ${(e as Error).message}`);
       if (breaker && breaker.startsWith("DÉCLENCHÉ")) return json({ breaker });
-      const results = await Promise.all(KINDS.map((k) => tickBot(k).catch((e: unknown) => `erreur : ${String(e)}`)));
-      return json({ spot: results[0], perps: results[1], ...(breaker ? { breaker } : {}) });
+      // 10/12 (point 7) : bot 1 débranché, seul le bot 2 fait un passage
+      const kinds = tickKinds(KINDS), results = await Promise.all(kinds.map((k) => tickBot(k).catch((e: unknown) => `erreur : ${String(e)}`)));
+      const res = Object.fromEntries(kinds.map((k, i) => [k, results[i]]));
+      return json({ spot: res.spot ?? "bot 1 débranché", perps: res.perps, ...(breaker ? { breaker } : {}) });
     }
     if (!route.startsWith("/api/")) return json({ ok: true, app: "pulse" });
     if (!TOKEN) return json({ error: "Secret DASHBOARD_TOKEN manquant dans Supabase" }, 401);
@@ -1903,7 +1908,7 @@ async function handle(req: Request): Promise<Response> {
       return json({ ok: true });
     }
     if (req.method === "POST" && route === "/api/push/test") return json({ sent: await pushAll("Test : les notifications de Pulse fonctionnent ✅") });
-    if (req.method === "POST" && route === "/api/agents/selector/run") return json({ result: await runSelector(true) });
+    if (req.method === "POST" && route === "/api/agents/selector/run") return json({ result: await bot1Agent("selector", () => runSelector(true)) }); // 10/12 (point 7)
     if (req.method === "POST" && route === "/api/extra-soft") {
       const b = (await req.json().catch(() => ({}))) as { on?: boolean; kind?: string };
       const bots = await readBots(), on = b.on === true, kinds = b.kind === "spot" || b.kind === "perps" ? [b.kind] : ["spot", "perps"];
@@ -1967,6 +1972,7 @@ async function handle(req: Request): Promise<Response> {
       return json({ ok: true, on });
     }
     if (req.method === "POST" && route === "/api/agents/fresh") {
+      if (!BOT1.on) return json({ error: "Agent nouveaux tokens retiré avec le bot 1 (10/12)" }, 410);
       const b = (await req.json().catch(() => ({}))) as { on?: boolean };
       const sc = loadConfig((await readBots()).spot.config);
       await setBot("spot", { config: { ...sc, newTokens: b.on === true } });
