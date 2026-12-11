@@ -529,7 +529,16 @@ export async function runHlTick(admin: Admin): Promise<string> {
       // 28/11 : aucun vieux stop ne doit traîner sur ce marché avant d'entrer (il pourrait fermer la nouvelle position)
       for (const od of await hlOpenOrders(creds.account).catch(() => [])) if (od.coin === asset.name && od.reduceOnly) await hlCancel(creds.key, asset, od.oid).catch(() => null); // stops ET objectifs restés
       // 28/11 : entrée « faiseur » d'abord (frais ~3 fois plus bas), complétée au marché si besoin
-      const fill = await hlMakerEntry(creds.key, creds.account, asset, sig.side === "long", size.coins, price);
+      // 11/12 (T-B) : entrée interrompue (réponse perdue, complément au marché refusé…) après une exécution partielle ou totale.
+      // Avant : l'exception sortait du passage, la position restait SANS stop jusqu'au passage suivant, puis était reprise avec le
+      // stop de secours. Maintenant : on relit le compte ; si la position est là, dans le bon sens, on pose le stop de la stratégie
+      // sur la taille réelle, au même passage. Sinon (rien d'ouvert ou compte illisible), même comportement qu'avant.
+      const fill = await hlMakerEntry(creds.key, creds.account, asset, sig.side === "long", size.coins, price).catch(async (e) => {
+        const got = await hlAccount(creds.account).then((a) => a.positions.find((x) => x.coin === plan.asset) ?? null, () => null);
+        if (!got || got.side !== sig.side || !(got.size > 0) || !(got.entryPx > 0)) throw e;
+        admin.alert?.(`Bot perps : entrée ${plan.asset} interrompue (${(e as Error).message.slice(0, 80)}), mais la position est ouverte chez Hyperliquid : stop de la stratégie posé sur la taille réelle.`);
+        return { size: got.size, avgPx: got.entryPx, oid: 0, makerSize: 0 };
+      });
       const fillStop = sig.side === "long" ? fill.avgPx - dist : fill.avgPx + dist;
       const source = plan.source || "réglages de l'app";
       const pos: Position = {
