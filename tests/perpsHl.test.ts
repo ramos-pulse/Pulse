@@ -3,7 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { addressOf, l1Digest, recoverAddress } from "../supabase/functions/pulse/engine/evm.ts";
-import { floatToWire, roundPrice, roundSize } from "../supabase/functions/pulse/engine/hyperliquid.ts";
+import { floatToWire, roundPrice, roundSize, RECOVER } from "../supabase/functions/pulse/engine/hyperliquid.ts";
+RECOVER.delaysMs = [0, 0]; RECOVER.sleep = async () => {}; // 11/12 (T-B) : relecture par cloid sans attente dans les simulations
 import { hlSafeLeverage, hlSizing, openRisk, paperOnlyPerps, pushPaper, PAPER_SIGNALS, softFallbackOk, resumeStopDist, runHlTick, stopAtr, HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
 const MERCREDI = Date.UTC(2026, 11, 2, 12); // mercredi 2/12/2026, 12 h UTC
 import { beStop, conviction, setPerpsMarkets, type Candle } from "../supabase/functions/pulse/engine/strategy.ts";
@@ -98,7 +99,7 @@ interface FakePos { szi: number; entryPx: number; lev: number }
 const hl = {
   cash: 50, mids: { BTC: 60000, ETH: 3000, SOL: 70 } as Record<string, number>, pos: {} as Record<string, FakePos>, orders: [] as { oid: number; coin: string; trig: number; isBuy: boolean; sz: number }[],
   fills: [] as { coin: string; px: string; sz: string; side: string; time: number; closedPnl: string; fee: string; oid: number; dir: string }[],
-  ledger: [] as { time: number; delta: { type: string; usdc: string } }[], oid: 100, signers: new Set<string>(), solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "" as string, calm: false,
+  ledger: [] as { time: number; delta: { type: string; usdc: string } }[], oid: 100, signers: new Set<string>(), solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "" as string, calm: false, lostReply: "" as string,
 };
 /** Bougies 1 h de SOL : tendance haussière régulière, la dernière casse franchement le plus haut. */
 function solCandles(start: number, end: number): Candle[] {
@@ -161,8 +162,10 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (o.t.trigger) { const oid = ++hl.oid; hl.orders.push({ oid, coin, trig: Number(o.t.trigger.triggerPx), isBuy: o.b, sz }); return ok({ status: "ok", response: { type: "order", data: { statuses: [{ resting: { oid } }] } } }); }
     if (hl.rejectMarket === coin) return ok({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Insufficient margin to place order" }] } } }); // 6/12 : ordre refusé
     const px = hl.mids[coin]!;
+    if (hl.lostReply === "!" + coin && !o.r && o.t.limit?.tif === "Ioc") { hl.lostReply = ""; return new Response("coupure", { status: 503 }); } // 11/12 (T-B) : rien d'exécuté, réponse perdue
     if (o.b ? Number(o.p) < px : Number(o.p) > px) return ok({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Order could not immediately match" }] } } });
     fill(coin, o.b, sz, px);
+    if (hl.lostReply === coin && !o.r) { hl.lostReply = ""; return new Response("coupure", { status: 503 }); } // 11/12 (T-B) : ordre exécuté, réponse perdue
     return ok({ status: "ok", response: { type: "order", data: { statuses: [{ filled: { totalSz: String(sz), avgPx: String(px), oid: hl.oid } }] } } });
   }
   throw new Error(`action inconnue ${a.type}`);
@@ -231,7 +234,7 @@ test("simulation : ouverture, stop chez Hyperliquid, stop suiveur, stop déclenc
 });
 
 function reset() {
-  Object.assign(hl, { cash: 50, pos: {}, orders: [], fills: [], ledger: [], solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "", calm: false });
+  Object.assign(hl, { cash: 50, pos: {}, orders: [], fills: [], ledger: [], solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "", calm: false, lostReply: "" });
   hl.signers.clear();
 }
 const PLAN = { asset: "SOL", params: { breakout: 8, minTrend: 0.3, trailAtr: 2.5 }, interval: "1h", source: "chercheur #1 · Perps SOL", score: 2, confidence: "nouvelle" };
@@ -529,4 +532,33 @@ test("E-L simulé : bougie de confirmation sous le prix du signal → aucune ent
     assert.equal(verdict, "refuse"); assert.notEqual(r2, "open"); assert.ok(!hl.pos.SOL, "pas d'entrée");
     assert.ok(!mem.elPending?.SOL || mem.elPending.SOL.candle > pend.candle, "ancien signal consommé");
   } finally { EL.on = false; hl.solTrend = 0; }
+});
+
+test("T-B (11/12) : entrée exécutée mais réponse perdue → stop de la stratégie posé au même passage, sur la taille réelle", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
+  reset(); hl.mids.SOL = lastSol(); hl.lostReply = "SOL";
+  const { b, s, trades, alerts } = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans: [PLAN], maxPositions: 3 });
+  const r = await runHlTick(s as never);
+  assert.ok(hl.pos.SOL && hl.pos.SOL.szi > 0, "la position est bien ouverte chez Hyperliquid");
+  assert.equal(r, "open", String(b.last_message));
+  assert.equal(hl.orders.length, 1, "un stop posé dès ce passage");
+  const mem = b.price_history as { positions: Record<string, { stop: number; coinSize: number; source?: string; initialRisk: number; entry: number }> };
+  const p = mem.positions.SOL!;
+  assert.ok(p && p.source !== "position trouvée sur Hyperliquid", "suivie comme une entrée du bot, pas comme une reprise");
+  assert.equal(hl.orders[0]!.sz, Math.abs(hl.pos.SOL.szi), "stop sur la taille réelle");
+  assert.ok(Math.abs(hl.orders[0]!.trig - p.stop) < 0.01 && p.stop < p.entry, "stop de la stratégie, sous l'entrée");
+  assert.ok(Math.abs(Math.abs(p.entry - p.stop) - p.initialRisk) < 1e-9, "distance du signal");
+  assert.equal(trades.filter((x) => x.action === "open").length, 1);
+  assert.match(alerts.join(" "), /réponse perdue|interrompue/);
+});
+
+test("T-B (11/12) : réponse perdue et rien d'exécuté → aucune position, aucun stop, erreur comme avant", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
+  reset(); hl.mids.SOL = lastSol(); hl.lostReply = "!SOL";
+  const { s, alerts } = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans: [PLAN], maxPositions: 3 });
+  const r = await runHlTick(s as never);
+  assert.equal(r, "error");
+  assert.equal(Object.keys(hl.pos).length, 0);
+  assert.equal(hl.orders.length, 0);
+  assert.doesNotMatch(alerts.join(" "), /interrompue/);
 });
