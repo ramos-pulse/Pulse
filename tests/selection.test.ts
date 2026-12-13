@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { evaluate, randomCandidate, seeded, type Market } from "../supabase/functions/pulse/engine/research.ts";
-import { GATE, demoted, luckOf, paperOf, paperOk, planIdOf, requiredT, rOfTrade, testGate } from "../supabase/functions/pulse/engine/selection.ts";
+import { GATE, PAPER_TRADES, demoted, liveFailed, luckOf, paperOf, paperOk, planIdOf, requiredT, rOfTrade, testGate } from "../supabase/functions/pulse/engine/selection.ts";
 import type { Candle } from "../supabase/functions/pulse/engine/strategy.ts";
 
 const perps: Market = { name: "Perps SOL", product: "SOL-USD", symbol: "SOL", kind: "perps", interval: "1h", feePct: 0.0012, hourlyCost: 0.00008, cap: 3 };
@@ -62,8 +62,8 @@ test("sélection (13/12) : papier = trades entrés après la découverte, 30 au 
 test("sélection (13/12) : déclassement après 10 trades réels (PF < 0,8 ou R cumulé < −3 R)", () => {
   assert.equal(demoted([-1, -1, -1, -1, -1, -1, -1, -1, -1], Array(9).fill(-1)), false, "9 trades : trop tôt");
   assert.equal(demoted([2, -1, 2, -1, 2, -1, 2, -1, 2, -1], Array(10).fill(null)), false, "PF 2");
-  assert.equal(demoted([1, -1, 1, -1, 1, -1, -1, -1, 1, -1], Array(10).fill(null)), true, "PF 0,67");
-  assert.equal(demoted([3, -1, -1, -1, -1, -1, 3, -1, 0.5, 0.2], [3, -1, -1, -1, -1, -1, 0.5, -1, -1, -1]), true, "PF ≥ 0,8 mais R cumulé −4,5");
+  assert.equal(demoted([1, -1, 1, -1, 1, -1, -1, -1, 1, -1], Array(10).fill(null)), false, "PF 0,67 à 10 trades : trop tôt pour le PF (13/12, correction b)");
+  assert.equal(demoted([3, -1, -1, -1, -1, -1, 3, -1, 0.5, 0.2], [3, -1, -1, -1, -1, -1, 0.5, -1, -1, -1]), false, "R cumulé −4,5 : au-dessus de −5 R");
   assert.equal(rOfTrade({ sorties: { r_atteint: -1.02 } }), -1.02); assert.equal(rOfTrade(null), null);
   assert.equal(planIdOf("chercheur #123 · Perps SOL"), 123); assert.equal(planIdOf("réglages de l'app"), null);
 });
@@ -77,4 +77,41 @@ test("sélection (13/12) : le pilote n'accepte que la porte complète (nouvelle 
   assert.equal(gatePassed({ ...ok, test: { ...ok.test, paper: { trades: 12, meanPct: 0.5 } } }), false, "papier pas fini");
   assert.equal(gatePassed({ ...ok, verdict: "à surveiller" }), false);
   assert.equal(gatePassed({ ...ok, live: { demoted: true } }), false, "déclassée");
+});
+test("déclassement (13/12, correction b du directeur) : PF < 0,8 dès 20 trades, R cumulé < −5 R dès 10 trades", () => {
+  const pf067 = [1, -1, 1, -1, 1, -1, -1, -1, 1, -1];
+  assert.equal(demoted([...pf067, ...pf067], Array(20).fill(null)), true, "PF 0,67 sur 20 trades");
+  assert.equal(demoted([...pf067, ...pf067].slice(0, 19), Array(19).fill(null)), false, "19 trades : PF pas encore jugé");
+  assert.equal(demoted(Array(10).fill(-0.6), Array(10).fill(-0.6)), true, "R cumulé −6 dès 10 trades");
+  assert.equal(demoted(Array(10).fill(-0.5), Array(10).fill(-0.5)), false, "R cumulé −5 : pas sous −5");
+  assert.equal(demoted(Array(10).fill(-0.6), Array(10).fill(null)), false, "R inconnus : la règle R ne joue pas, PF pas avant 20");
+  assert.equal(GATE.demotePFTrades, 20); assert.equal(GATE.demoteR, -5);
+});
+test("déclassement (13/12) : un plan passé par la nouvelle porte n'est plus abandonné par l'ancien seuil à 4-6 trades", () => {
+  const early = true; // ancienne règle LIVE : PF < 0,8 dès 6 trades ou PF < 0,3 dès 4 trades
+  assert.equal(liveFailed(early, false, GATE.v), false, "plan de la nouvelle porte : seul le déclassement compte");
+  assert.equal(liveFailed(early, false, undefined), true, "ligne de l'ancienne porte : règle inchangée");
+  assert.equal(liveFailed(false, true, GATE.v), true, "déclassé → retiré du réel");
+  assert.equal(liveFailed(false, false, GATE.v), false);
+});
+test("déclassement (13/12) : sur 30 trades, un vrai plan (PF 1,3) est gardé bien plus souvent qu'un plan perdant (PF 0,7)", () => {
+  const rnd = seeded(11), live = { minTrades: 6, failPF: 0.8, earlyTrades: 4, earlyFailPF: 0.3 };
+  const rate = (win: number) => { let k = 0;
+    for (let s = 0; s < 4000; s++) { const p: number[] = [];
+      for (let i = 0; i < 30; i++) { p.push(rnd() < 0.4 ? win : -1);
+        const gw = p.filter((x) => x > 0).reduce((a, x) => a + x, 0), gl = -p.filter((x) => x <= 0).reduce((a, x) => a + x, 0), pf = gl > 0 ? gw / gl : 99;
+        const early = (p.length >= live.minTrades && pf < live.failPF) || (p.length >= live.earlyTrades && pf < live.earlyFailPF);
+        if (liveFailed(early, demoted(p, p), GATE.v)) { k++; break; } } }
+    return k / 4000; };
+  const good = rate(1.95), bad = rate(1.05);
+  assert.ok(good < 0.35, `vrai plan abandonné ${Math.round(good * 100)} % (53 % avec l'ancien seuil)`);
+  assert.ok(bad > 0.7, `plan perdant abandonné ${Math.round(bad * 100)} %`);
+});
+test("papier (13/12, tour 2) : le nombre de trades de papier est une constante visible et réglable (PAPER_TRADES)", () => {
+  assert.equal(PAPER_TRADES, 30);
+  assert.equal(GATE.paperTrades, PAPER_TRADES, "la porte lit la constante");
+  const since = 1_000, log = Array.from({ length: PAPER_TRADES }, (_, i) => ({ t: since + i, pnlPct: 0.2 }));
+  assert.equal(paperOf(log.slice(1), since).ok, false, "PAPER_TRADES − 1 : pas encore");
+  assert.equal(paperOf(log, since).ok, true, "PAPER_TRADES : validé");
+  assert.equal(paperOk({ trades: PAPER_TRADES, meanPct: 0.1 }), true);
 });

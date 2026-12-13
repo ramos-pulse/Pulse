@@ -10,7 +10,14 @@
 //  3. seuil relevé selon le nombre d'essais : probabilité de chance (meilleur de N essais) ≤ GATE.maxLuck ;
 //  4. extra souple coupé (index.ts) ;
 //  5. papier d'abord : GATE.paperTrades trades APRÈS la découverte du plan, frais comptés deux fois, gain moyen > 0 ;
-//  6. déclassement : dès GATE.demoteTrades trades réels, PF < GATE.demotePF ou R cumulé < GATE.demoteR → retiré du réel.
+//  6. déclassement : R cumulé < GATE.demoteR dès GATE.demoteTrades trades réels, ou PF < GATE.demotePF dès GATE.demotePFTrades → retiré du réel.
+
+/**
+ * RÉGLAGE DE RAMOS — nombre de trades sur papier exigés avant le réel (13/12). Un plan validé par la porte doit faire ce
+ * nombre de trades APRÈS sa découverte, frais comptés deux fois, avec un gain moyen positif. Plus bas = réel plus tôt mais
+ * plus de hasard ; plus haut = plus sûr mais plus lent (~6 semaines à 30 au rythme médian de 22 trades par mois).
+ */
+export const PAPER_TRADES = 30;
 
 export const GATE = {
   v: 2,                 // version de la porte écrite dans test.gate : une ligne jugée avant (gate absent) est rejugée
@@ -19,9 +26,10 @@ export const GATE = {
   minValidPF: 1.15,     // PF minimal sur la validation (période de choix)
   maxLuck: 0.1,         // probabilité maximale que le meilleur de N essais fasse aussi bien par hasard
   correlated: 20,       // essais voisins comptés comme un seul (même convention que LUCK.correlated)
-  paperTrades: 30,      // trades sur papier après la découverte
+  paperTrades: PAPER_TRADES, // trades sur papier après la découverte (réglage en tête de fichier)
   feeMult: 2,           // frais comptés deux fois sur papier
-  demoteTrades: 10, demotePF: 0.8, demoteR: -3,
+  demoteTrades: 10, demoteR: -5,   // 13/12 (correction b du directeur) : R cumulé < −5 R dès 10 trades (−3 déclassait 42 % des vrais plans à PF 1,3)
+  demotePFTrades: 20, demotePF: 0.8, // PF < 0,8 seulement à partir de 20 trades (trop de bruit à 10)
 };
 
 /** Loi normale centrée réduite (Abramowitz-Stegun 7.1.26, erreur < 1,5e-7). */
@@ -74,14 +82,14 @@ export function gatePassed(r: { verdict: string; test: Record<string, unknown>; 
   return r.verdict === "prometteuse" && t.gate === GATE.v && (t.trades ?? 0) >= GATE.minTestTrades && (t.luck ?? 1) <= GATE.maxLuck
     && paperOk(t.paper) && !r.live?.failed && !r.live?.demoted;
 }
-/** Déclassement en réel : dès 10 trades, PF < 0,8 ou R cumulé < −3 R. `rs` = R de chaque trade quand il est connu. */
+/** Déclassement en réel : R cumulé < −5 R dès 10 trades, ou PF < 0,8 dès 20 trades. `rs` = R de chaque trade quand il est connu. */
 export function demoted(pnl: number[], rs: (number | null)[]): boolean {
   if (pnl.length < GATE.demoteTrades) return false;
   const gw = pnl.filter((x) => x > 0).reduce((a, x) => a + x, 0), gl = -pnl.filter((x) => x <= 0).reduce((a, x) => a + x, 0);
   const pf = gl > 0 ? gw / gl : gw > 0 ? 99 : 0;
   const known = rs.filter((x): x is number => typeof x === "number" && Number.isFinite(x));
   const rSum = known.reduce((a, x) => a + x, 0);
-  return pf < GATE.demotePF || (known.length >= GATE.demoteTrades && rSum < GATE.demoteR);
+  return (pnl.length >= GATE.demotePFTrades && pf < GATE.demotePF) || (known.length >= GATE.demoteTrades && rSum < GATE.demoteR);
 }
 /** R d'un trade fermé, lu dans son détail (`sorties.r_atteint`), sinon null. */
 export function rOfTrade(detail: unknown): number | null {
@@ -93,3 +101,24 @@ export function planIdOf(source: string | null | undefined): number | null {
   const m = /chercheur #(\d+)/.exec(source ?? "");
   return m ? Number(m[1]) : null;
 }
+
+/**
+ * HISTORIQUE DU CHERCHEUR (13/12, relecture du directeur, correction 1). Avec 2 160 bougies 1h, le test (dernier tiers)
+ * ne dure que 30 jours : aucune ligne n'atteint GATE.minTestTrades. Le perps 1h passe à 4 800 bougies (200 jours, test
+ * d'environ 67 jours), sous la limite de Hyperliquid (seules les 5 000 dernières bougies sont servies). Spot et 15m
+ * inchangés (le 15m est déjà plafonné par Hyperliquid à ~5 000 bougies, soit ~17 jours de test).
+ */
+export const HL_MAX_CANDLES = 5000;
+type Iv = "1h" | "15m";
+const HISTORY_BASE: Record<Iv, number> = { "1h": 2160, "15m": 5760 };
+const HISTORY_PERPS: Record<Iv, number> = { "1h": 4800, "15m": 5760 };
+export const historyOf = (kind: "spot" | "perps", iv: Iv): number => (kind === "perps" ? HISTORY_PERPS : HISTORY_BASE)[iv];
+/** Minimum pour étudier un marché : inchangé (60 % de l'ancien historique), pour ne pas écarter les perps récents. */
+export const historyMin = (iv: Iv): number => Math.round(HISTORY_BASE[iv] * 0.6);
+/**
+ * 13/12 : l'ancienne règle du réel (LIVE : PF < 0,8 dès 6 trades, PF < 0,3 dès 4) abandonnait 53 % des vrais plans à PF 1,3
+ * sur 30 trades, avant même le déclassement. Un plan passé par la nouvelle porte (test.gate = GATE.v, papier validé) n'est
+ * retiré du réel que par `demoted` ; les lignes de l'ancienne porte gardent l'ancienne règle.
+ */
+export const liveFailed = (earlyFail: boolean, isDemoted: boolean, gate: number | undefined): boolean =>
+  gate === GATE.v ? isDemoted : earlyFail || isDemoted;

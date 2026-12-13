@@ -18,7 +18,7 @@ import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffo
 import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webpush.ts";
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
-import { GATE, demoted, gatePassed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
+import { GATE, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
 import { BOT1, bot1Agent, tickKinds } from "./engine/bot1.ts";
@@ -347,7 +347,7 @@ async function backtestMarket(i: number) {
 }
 
 // ------------------------------------------------------------------ agent chercheur
-type LiveStats = { trades: number; wins: number; pnlUsd: number; profitFactor: number; confirmed: boolean; failed: boolean; lastAt: string; sqn?: number; demoted?: boolean }; // demoted (13/12) : déclassé (10 trades, PF < 0,8 ou R cumulé < −3 R) // sqn (30/11) : qualité en réel (Van Tharp)
+type LiveStats = { trades: number; wins: number; pnlUsd: number; profitFactor: number; confirmed: boolean; failed: boolean; lastAt: string; sqn?: number; demoted?: boolean }; // demoted (13/12) : déclassé (R cumulé < −5 R dès 10 trades, PF < 0,8 dès 20) // sqn (30/11) : qualité en réel (Van Tharp)
 type ResearchRow = { id: number; created_at: string; market: string; product: string; symbol?: string | null; interval?: string | null; kind: "spot" | "perps"; family: Candidate["family"]; params: Candidate["params"]; train: Record<string, number>; test: Record<string, number>; score: number; verdict: string; why: string; live?: LiveStats | null; origin?: string | null; rationale?: string | null; validated_at?: string | null };
 
 // ------------------------------------------------------------------ apprentissage croisé : le chercheur apprend des vrais trades des bots
@@ -378,10 +378,11 @@ async function learnFromBots(): Promise<string[]> {
     const pf = gl > 0 ? gw / gl : gw > 0 ? 99 : 0;
     const live: LiveStats = { trades: e.pnl.length, wins: wins.length, pnlUsd: Math.round((gw - gl) * 100) / 100, profitFactor: Math.round(pf * 100) / 100,
       confirmed: e.pnl.length >= LIVE.minTrades && pf >= LIVE.confirmPF, failed: (e.pnl.length >= LIVE.minTrades && pf < LIVE.failPF) || (e.pnl.length >= LIVE.earlyTrades && pf < LIVE.earlyFailPF), lastAt: e.lastAt, ...(sq != null ? { sqn: sq } : {}), ...(demoted(e.pnl, e.rs) ? { demoted: true } : {}) };
-    if (live.demoted) { live.failed = true; live.confirmed = false; } // 13/12 : déclassé → retiré du réel (une variante proche repasse par le papier)
     const { data: rows } = await db.from("research").select("*").eq("id", id).limit(1);
     const row = rows?.[0] as ResearchRow | undefined;
     if (!row) continue;
+    live.failed = liveFailed(live.failed, !!live.demoted, (row.test as { gate?: number } | null)?.gate); // 13/12 : nouvelle porte → seul le déclassement retire du réel
+    if (live.demoted) live.confirmed = false; // déclassé → retiré du réel (une variante proche repasse par le papier)
     const patch: Record<string, unknown> = { live };
     if (live.failed && row.verdict !== "déçue en réel") {
       patch.verdict = "déçue en réel"; patch.why = `perd en réel : ${live.trades} trades, PF ${live.profitFactor}, ${live.pnlUsd} $`;
@@ -416,8 +417,7 @@ const PERPS_COSTS = { jupiter: { feePct: 0.0012, hourlyCost: 0.00008 }, hyperliq
 let TCA_NOW: TcaSummary | null = null;
 const perpsResearchMarkets = (): Market[] => INTERVALS.flatMap((interval) => perpsMarkets().map((a) => ({ name: `Perps ${a.asset}${interval === "15m" ? " · 15 min" : ""}`, product: a.candles, symbol: a.asset,
   kind: "perps" as const, interval, ...PERPS_COSTS[onHl() ? "hyperliquid" : "jupiter"], ...(onHl() ? { feePct: researchFee(HL_RESEARCH_FEE, a.feePct, TCA_NOW) } : {}), cap: PERPS_RULES.maxLeverage })));
-/** Historique utilisé : 90 jours en 1 h, 60 jours en 15 min (2/3 pour régler, 1/3 jamais vu pour valider : 20 jours en 15 min). */
-const HISTORY: Record<Interval, number> = { "1h": 2160, "15m": 5760 };
+/** Historique utilisé : historyOf (selection.ts) — perps 1h 200 jours (13/12), spot 1h 90 jours, 15m 60 jours ; 3 tiers : entraînement, validation, test. */
 /** Re-validation : chaque stratégie retenue est rejouée sur les données récentes au moins une fois par semaine. */
 const REVALIDATE = { everyDays: 7, maxAgeDays: 10, perCycle: 3 };
 
@@ -489,12 +489,12 @@ async function runResearch() {
   const m = pickMarket(pool.length ? pool : pool0, stats, Date.now(), seeded(cycle * 31 + 7), (x) => (x.kind === "spot" && x.interval === "15m" && isCheap(x.symbol) ? CHEAP.priority15m : 1));
   const skip = async (note: string) => { recordCycle(stats, m, [], Date.now()); await saveResearchStats(stats); return { market: m.name, tested: 0, note }; }; // compté comme visité : pas de boucle sur un marché indisponible
   let candles;
-  try { candles = await getCandles(m.product, m.interval, HISTORY[m.interval]); }
+  try { candles = await getCandles(m.product, m.interval, historyOf(m.kind, m.interval)); }
   catch (e) { return await skip(`historique indisponible : ${(e as Error).message}`); }
-  if (candles.length < HISTORY[m.interval] * 0.6) return await skip("historique insuffisant");
+  if (candles.length < historyMin(m.interval)) return await skip("historique insuffisant");
   // contexte identique au réel : filtre BTC (spot) et taux de financement (perps)
   const ctx: { blockedAt?: (t: number) => boolean; extra?: Extra } = {};
-  if (m.kind === "spot") { const btc = await getCandles("BTC-USD", "1h", Math.ceil(HISTORY[m.interval] * (m.interval === "15m" ? 0.25 : 1)) + 240).catch(() => null); if (btc?.length) ctx.blockedAt = btcFilterSeries(btc); }
+  if (m.kind === "spot") { const btc = await getCandles("BTC-USD", "1h", Math.ceil(historyOf("spot", m.interval) * (m.interval === "15m" ? 0.25 : 1)) + 240).catch(() => null); if (btc?.length) ctx.blockedAt = btcFilterSeries(btc); }
   else { const f = await fundingHistory(m.symbol, candles[0]!.t - 86_400_000).catch(() => null); if (f && f.length > 100) ctx.extra = { funding: f }; }
   const [{ data: known }, { data: best }] = await Promise.all([
     db.from("research").select("key").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval).limit(20000),
@@ -651,7 +651,7 @@ const agentSettings = (spotConfig: unknown): AgentSettings => { const c = loadCo
 const paperOfRow = (r: ResearchRow) => (r.test as unknown as { paper?: { trades?: number; meanPct?: number } }).paper ?? null;
 /**
  * 13/12 (SÉLECTION SANS HASARD, go de Ramos 13:20) : seule une ligne jugée avec la nouvelle porte (test ≥ 50 trades, seuil selon
- * le nombre d'essais), passée sur papier (30 trades après sa découverte, frais ×2, gain moyen > 0) et non déclassée en réel
+ * le nombre d'essais), passée sur papier (PAPER_TRADES trades après sa découverte, frais ×2, gain moyen > 0) et non déclassée en réel
  * peut piloter un bot. Extra souple et mode agressif n'assouplissent plus rien ; « V encadré » ne saute plus le papier.
  */
 function qualifies(r: ResearchRow, a: AgentSettings = { aggressive: false, nerve: 1 }): boolean {
@@ -1749,7 +1749,7 @@ async function researchSim(id: number) {
   const m = researchMarkets().find((x) => x.product === r.product && x.kind === r.kind && x.interval === iv)
     ?? researchMarkets().find((x) => x.kind === r.kind && x.interval === iv && x.symbol === (r.symbol ?? r.market.replace(/^(Spot|Perps) /, "").split(" ")[0]));
   if (!m) throw new Error("marché introuvable");
-  const candles = await getCandles(m.product, iv, HISTORY[iv]);
+  const candles = await getCandles(m.product, iv, historyOf(m.kind, iv));
   const ctx: { extra?: Extra } = needsFunding(r.family, r.params) ? { extra: { funding: await fundingHistory(m.symbol, candles[0]!.t - 86_400_000).catch(() => []) } } : {};
   const res = simulate({ market: r.market, product: r.product, symbol: m.symbol, kind: r.kind, interval: iv, family: r.family, params: r.params }, candles, m, ctx);
   let eq = 1; const curve = res.log.map((t) => ({ t: t.t, v: Math.round((eq *= 1 + t.pnlPct / 100) * 10000) / 10000 }));
