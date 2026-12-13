@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
         with:
-          ref: proposition/2026-12-13-rejeu-v2  # 13/12 : rejeu v2 (calage) à l'essai ; remettre main après
+          ref: main
           path: src
       - uses: actions/setup-node@v4
         with:
@@ -140,7 +140,7 @@ jobs:
           echo "plans rejoués : $(jq length /tmp/plans8.json 2>/dev/null) ; trades réels : $(jq length /tmp/reels8.json 2>/dev/null)"
           ( cd src && npm install --no-save --no-package-lock @solana/kit@^2.1.0 >/dev/null 2>&1; \
             timeout 900 node --experimental-strip-types --no-warnings scripts/rejeu-entrees.ts --plans /tmp/plans8.json --reels /tmp/reels8.json --days 60 \
-              --variants base,nuit,ech1,tp30,tp22,confirm2,tendance4h ) 2>&1 | cut -c1-300
+              --variants base,nuit,soir,ech1,tp30,tp22,confirm2,tendance4h ) 2>&1 | cut -c1-300
           echo "=== MESURES CSV ==="; psql "$URL" -X --csv -c "$M1" 2>&1 | cut -c1-4000; echo
           echo "=== MATH 1 ==="; q "select kind, interval, family, count(*) n, count(*) filter (where verdict<>'rejetée') ok, split_part(min(why),' (',1) from research where origin='mathématicien' and created_at > now() - interval '3 days' group by 1,2,3 order by 1,2,4 desc"
           echo "=== MATH 2 ==="; q "select regime, live_regime, count(*), round(avg(hurst)::numeric,2) h, round(avg(ac1)::numeric,3) ac1, count(*) filter (where significant) sig from math_insights group by 1,2 order by 3 desc"
