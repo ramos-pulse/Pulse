@@ -30,3 +30,29 @@ Si `/tmp/plans8.json` est vide (`[]`), le script rejoue des plans par défaut (B
 
 Ajouter une variante : une entrée dans `VARIANTS` (`engine/rejeu.ts`) — `signal` (nouveau signal), `accept` (filtre)
 ou `confirm` (bougies de confirmation) — puis `--variants base,<id>` ; elle est comparée à la base sur les mêmes bougies.
+
+## v2 (13/12, go de Ramos 09:10) : calage sur les trades réels et nouvelles variantes
+
+Branche `proposition/2026-12-13-rejeu-v2` (scripts et `engine/rejeu.ts` seulement : le bot ne change pas). Pour la faire tourner
+dans le diagnostic, remplacer le bloc MESURES 8 de `diag.yml` (diag-perps) par celui-ci. Le diagnostic doit prendre `src` sur cette
+branche (ou sur main après son installation).
+
+```yaml
+          # 13/12 v2 : MESURES 8 rejeu des entrées + calage sur les trades réels des 30 derniers jours. Lecture seule, sortie chiffrée.
+          echo "=== MESURES 8 rejeu des entrées ==="
+          { psql "$URL" -X -At -c "select coalesce(config->'plans','[]'::jsonb) from bot_state where kind='perps'";
+            psql "$URL" -X -At -c "select coalesce(json_agg(r),'[]') from (select market, family, params, interval, coalesce(validated_at, created_at) since from research where kind='perps' and verdict<>'rejetée' and created_at > now() - interval '30 days' order by created_at desc limit 40) r"; } \
+            | jq -cs 'add | [.[] | {asset: (.asset // .market), family, params, interval, since}]' > /tmp/plans8.json 2>/dev/null || echo '[]' > /tmp/plans8.json
+          psql "$URL" -X -At -c "select coalesce(json_agg(r),'[]') from (select (s->>'ouvert')::bigint t, asset, s->>'famille' family, s->>'sens' side, coalesce((s->>'r_atteint')::numeric, round(((s->>'sortie')::numeric-(s->>'entree')::numeric)*(case s->>'sens' when 'long' then 1 else -1 end)/nullif((s->>'risque')::numeric,0),3)) r, s->>'entree' entree, s->>'risque' risque, case when reason='fermeture_manuelle' then 'main' else 'bot' end qui, reason, s->>'iv' iv from (select *, detail->'sorties' s from trades where bot='perps' and action='close' and created_at > now() - interval '30 days' and detail ? 'sorties') c) r" > /tmp/reels8.json 2>/dev/null || echo '[]' > /tmp/reels8.json
+          echo "plans rejoués : $(jq length /tmp/plans8.json 2>/dev/null) ; trades réels : $(jq length /tmp/reels8.json 2>/dev/null)"
+          ( cd src && npm install --no-save --no-package-lock @solana/kit@^2.1.0 >/dev/null 2>&1; \
+            timeout 900 node --experimental-strip-types --no-warnings scripts/rejeu-entrees.ts --plans /tmp/plans8.json --reels /tmp/reels8.json --days 60 \
+              --variants base,nuit,ech1,tp30,tp22,confirm2,tendance4h ) 2>&1 | cut -c1-300
+```
+
+Nouvelles sections de la sortie :
+- « avant / après la validation du plan » : le même plan avant et après sa date de validation (après = hors échantillon). Un PF
+  qui s'effondre après la validation montre des plans choisis sur les mêmes données.
+- « calage » : part des trades réels retrouvés dans le rejeu (même actif, famille, sens, à une bougie près), R réel contre R rejeu
+  sur ces trades (R au prix de sortie, sans frais, des deux côtés), écart total décomposé en cinq parts (rejeu seul, réels absents,
+  prix d'entrée, sorties du bot, fermetures à la main) et cause principale, puis une ligne par trade réel (R seulement, aucun prix).

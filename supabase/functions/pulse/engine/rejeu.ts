@@ -11,10 +11,13 @@
 import { atr, beStop, btcWind, ema, exitCheck, HALF, INTERVAL_MS, PARTIAL, reculSignal, trailStop, trendSignal, DEFAULT_PARAMS, type Candle, type Interval, type Params, type ReculParams, type Side, type Signal, windBlocks } from "./strategy.ts";
 import { extendOnTime, isSetup, keepStop, runnerStop, RUNNER, setupExit, setupSignal, trailParams, TRAILING, type Extra, type FundingParams, type SetupFamily, type SetupParams, type SetupSignal } from "./setups.ts";
 import { EL } from "./entreeLong.ts";
+import { hlSafeLeverage } from "./perpsHl.ts";
+// 13/12 v2 (go de Ramos 09:10) : sorties en % du collatéral (variantes ech1, tp30, tp22), variante « nuit », R à la sortie (rExit,
+// comme r_atteint du réel), part hors échantillon (plan.since), et CALAGE sur les trades réels (calage) avant de juger une variante.
 
-export const REJEU = { window: 400, days: 60 };
+export const REJEU = { window: 400, days: 60, maxLev: 20 };
 
-export interface ReplayPlan { asset: string; family: "tendance" | SetupFamily; params: Params | SetupParams; interval: Interval }
+export interface ReplayPlan { asset: string; family: "tendance" | SetupFamily; params: Params | SetupParams; interval: Interval; since?: number } // since : date de validation du plan (après = hors échantillon)
 export interface ReplayOpts {
   feePct: number;              // frais + glissement PAR CÔTÉ (fraction du prix)
   from?: number;               // premières décisions à partir de cet instant (ms) ; avant : échauffement des indicateurs
@@ -25,12 +28,21 @@ export interface ReplayOpts {
   recul?: ReculParams;         // P7 ; coupé par défaut
   btc1h?: Candle[];            // pour le « vent du marché » (windBlocks) ; absent = pas de filtre
   extra?: Extra;               // historique du funding (famille funding)
+  maxLev?: number;             // levier maximum du marché (levier tiré du stop comme en réel) ; défaut REJEU.maxLev
 }
-export interface Ctx { win: Candle[]; side: Side; sig: Signal; plan: ReplayPlan }
+export interface Ctx { win: Candle[]; side: Side; sig: Signal; plan: ReplayPlan; t: number } // t : instant de la décision (clôture de la bougie)
+/** Sortie en plus des sorties actuelles, en fraction du collatéral : objectif `tpCol` ; stop remonté à `lockCol` dès `lockAtCol` touché. */
+export interface ExitRule { tpCol?: number; lockAtCol?: number; lockCol?: number }
 /** Variante d'entrée : `signal` remplace le signal du moteur (nouveau signal à tester, même fenêtre de bougies closes) ;
  *  `accept` filtre un signal ; `confirm` = bougies closes de plus dans le sens du signal avant d'entrer. */
-export interface Variant { id: string; label: string; signal?: (win: Candle[], plan: ReplayPlan, allowShort: boolean, extra?: Extra) => SetupSignal | Signal; accept?: (x: Ctx) => boolean; confirm?: number }
-export interface ReplayTrade { t: number; asset: string; family: string; side: Side; r: number; mfeR: number; reason: string; variant: string; entry: number; exit: number }
+export interface Variant { id: string; label: string; signal?: (win: Candle[], plan: ReplayPlan, allowShort: boolean, extra?: Extra) => SetupSignal | Signal; accept?: (x: Ctx) => boolean; confirm?: number; exit?: ExitRule }
+export interface ReplayTrade { t: number; asset: string; family: string; side: Side; r: number; rExit: number; mfeR: number; reason: string; variant: string; entry: number; exit: number; oos?: boolean }
+
+/** Levier tiré du stop, comme hlSizing en réel, et part du collatéral que vaut 1 R (levier × distance du stop). */
+export function colLev(entry: number, risk: number, maxLev: number): { lev: number; colPerR: number } {
+  const dist = risk / entry, lev = Math.max(1, Math.min(maxLev, Math.floor(hlSafeLeverage(dist, maxLev))));
+  return { lev, colPerR: lev * dist };
+}
 
 const closesOf = (c: Candle[]) => c.map((x) => x.c);
 
@@ -58,6 +70,10 @@ export const VARIANTS: Variant[] = [
   { id: "base", label: "signaux actuels du moteur" },
   { id: "confirm2", label: "une bougie close de confirmation en plus (shorts : 1 ; longs : 2 avec E-L)", confirm: 1 },
   { id: "tendance4h", label: "seulement dans le sens de la tendance 4 h (EMA 20)", accept: (x) => trend4h(x.win) === (x.side === "long" ? 1 : -1) },
+  { id: "nuit", label: "aucune entrée décidée entre 00 h et 08 h UTC", accept: (x) => new Date(x.t).getUTCHours() >= 8 },
+  { id: "ech1", label: "objectif +30 % du collatéral, stop remonté à +3 % dès +10 %", exit: { tpCol: 0.3, lockAtCol: 0.1, lockCol: 0.03 } },
+  { id: "tp30", label: "objectif +30 % du collatéral", exit: { tpCol: 0.3 } },
+  { id: "tp22", label: "objectif +22 % du collatéral", exit: { tpCol: 0.22 } },
 ];
 export const variantOf = (id: string) => VARIANTS.find((v) => v.id === id);
 
@@ -89,7 +105,7 @@ export function replayPlan(plan: ReplayPlan, c: Candle[], o: ReplayOpts, v: Vari
     const decT = c[i]!.t + bar; // clôture de la bougie i = instant de la décision
     if (o.from != null && decT < o.from) { i++; continue; }
     const win = winAt(i), sig = (v.signal ?? signalOf)(win, plan, allowShort, o.extra);
-    if (!sig.side || windBlocks(plan.asset, sig.side, plan.family, windAt(decT)) || (v.accept && !v.accept({ win, side: sig.side, sig, plan }))) { i++; continue; }
+    if (!sig.side || windBlocks(plan.asset, sig.side, plan.family, windAt(decT)) || (v.accept && !v.accept({ win, side: sig.side, sig, plan, t: decT }))) { i++; continue; }
     const side = sig.side, dist0 = Math.abs(sig.price - sig.stop);
     if (!(dist0 > 0)) { i++; continue; }
     // entrée : ouverture de la bougie suivante, ou après les bougies de confirmation (E-L pour les longs, `confirm` de la variante)
@@ -107,6 +123,10 @@ export function replayPlan(plan: ReplayPlan, c: Candle[], o: ReplayOpts, v: Vari
     if (conf === 0) stop = side === "long" ? entry - dist0 : entry + dist0; // stop à la même distance que le signal, depuis le prix d'entrée
     if (side === "long" ? entry <= stop : entry >= stop) { i = j; continue; } // déjà au stop : pas d'entrée (elDist)
     const risk = Math.abs(entry - stop);
+    // 13/12 v2 : sorties en % du collatéral (levier tiré du stop, comme en réel) ; un mouvement de x % du collatéral = x ÷ levier du prix
+    const X = v.exit, { lev } = colLev(entry, risk, o.maxLev ?? REJEU.maxLev);
+    const tpPx = X?.tpCol != null ? entry * (1 + (side === "long" ? 1 : -1) * X.tpCol / lev) : undefined;
+    let locked = !(X?.lockAtCol != null && X.lockCol != null);
     let target = "target" in sig && sig.target != null ? (sig.target as number) + (entry - sig.price) : undefined;
     let best = entry, peak = entry, mfe = 0, halfDone = false, partDone = false, half: { px: number; frac: number } | undefined;
     let runner = false, holdIdx = j, holdT = c[j]!.t, exit: number | null = null, reason = "", k = j;
@@ -119,7 +139,12 @@ export function replayPlan(plan: ReplayPlan, c: Candle[], o: ReplayOpts, v: Vari
         reason = runner ? "trailing_stop" : (side === "long" ? stop >= entry : stop <= entry) ? "trailing_stop" : "stop_loss";
         mfe = Math.max(mfe, s * ((side === "long" ? b.h : b.l) - entry) / risk); break;
       }
-      if (!trailing && target != null && (side === "long" ? b.h >= target : b.l <= target)) { exit = side === "long" ? Math.max(b.o, target) : Math.min(b.o, target); reason = "objectif"; mfe = Math.max(mfe, s * (exit - entry) / risk); break; }
+      const hitT = !trailing && target != null && (side === "long" ? b.h >= target : b.l <= target);
+      const hitC = tpPx != null && (side === "long" ? b.h >= tpPx : b.l <= tpPx);
+      if (hitT || hitC) { // le plus proche des deux objectifs touchés
+        const useC = hitC && (!hitT || s * (tpPx! - target!) < 0), lvl = useC ? tpPx! : target!;
+        exit = side === "long" ? Math.max(b.o, lvl) : Math.min(b.o, lvl); reason = useC ? "tp_col" : "objectif"; mfe = Math.max(mfe, s * (exit - entry) / risk); break;
+      }
       const ext = side === "long" ? b.h : b.l;
       mfe = Math.max(mfe, s * (ext - entry) / risk); peak = side === "long" ? Math.max(peak, ext) : Math.min(peak, ext);
       // 2) prises de bénéfices touchées pendant la bougie (le réel les juge chaque minute)
@@ -127,6 +152,7 @@ export function replayPlan(plan: ReplayPlan, c: Candle[], o: ReplayOpts, v: Vari
       if (trailing && (o.partialTp ?? true) && (o.half ?? true) && hp.half && !halfDone && s * (ext - entry) >= hAt * risk) {
         halfDone = true; half = { px: entry + s * hAt * risk, frac: hFrac }; stop = beStop(side, stop, entry, o.feePct);
       }
+      if (!locked && s * (ext - entry) >= entry * X!.lockAtCol! / lev) { locked = true; stop = keepStop(side, stop, entry * (1 + s * X!.lockCol! / lev)); } // actif dès la bougie suivante
       // 3) à la clôture : stop suiveur / sortie de la famille / durée maximale ; exécution à l'ouverture suivante
       const w = winAt(k), a = atr(w, 14).at(-1)!;
       let soft: string | null = null;
@@ -150,7 +176,8 @@ export function replayPlan(plan: ReplayPlan, c: Candle[], o: ReplayOpts, v: Vari
       if (soft) { if (k + 1 < c.length) { exit = c[k + 1]!.o; reason = soft; k++; } break; }
     }
     if (exit == null) break; // position encore ouverte à la fin des bougies : non comptée
-    out.push({ t: c[j]!.t, asset: plan.asset, family: plan.family, side, r: netR(side, entry, risk, exit, o.feePct, half), mfeR: Math.round(mfe * 1000) / 1000, reason, variant: v.id, entry, exit });
+    out.push({ t: c[j]!.t, asset: plan.asset, family: plan.family, side, r: netR(side, entry, risk, exit, o.feePct, half), rExit: s * (exit - entry) / risk, mfeR: Math.round(mfe * 1000) / 1000, reason, variant: v.id, entry, exit,
+      ...(plan.since != null ? { oos: c[j]!.t >= plan.since } : {}) });
     i = Math.max(k, i + 1); // une position à la fois : prochaine décision après la sortie
   }
   return out;
@@ -166,4 +193,64 @@ export function summarizeReplay(trades: ReplayTrade[]): FamilySummary[] {
     const sum = xs.reduce((s, x) => s + x.r, 0);
     return { family, variant, n: xs.length, pf: loss > 0 ? Math.round((win / loss) * 100) / 100 : win > 0 ? null : 0, avgR: Math.round((sum / xs.length) * 1000) / 1000, sumR: Math.round(sum * 100) / 100, winRate: Math.round((xs.filter((x) => x.r > 0).length / xs.length) * 100) };
   }).sort((a, b) => a.family.localeCompare(b.family) || a.variant.localeCompare(b.variant));
+}
+
+// ---------------------------------------------------------------------------------------------------
+// 13/12 v2 : CALAGE du rejeu sur les trades réels. Tant que le rejeu ne retrouve pas le réel, aucune variante n'est fiable.
+// ---------------------------------------------------------------------------------------------------
+/** Trade réel du bot 2 (diag : trades « close », detail.sorties). r = R au prix de sortie (r_atteint), sans frais. */
+export interface RealTrade { t: number; asset: string; family: string; side: Side; r: number | null; entry?: number; risk?: number; qui?: "bot" | "main"; reason?: string; iv?: Interval }
+export interface CalageRow { real: RealTrade; rep: ReplayTrade | null; dt?: number; entryGapR?: number }
+export interface CalagePart { id: "rejeu_seul" | "reels_absents" | "entree" | "sorties_bot" | "main"; label: string; r: number; n: number }
+export interface Calage { n: number; found: number; doublons: number; rows: CalageRow[]; realFound: number; repFound: number; gap: number; parts: CalagePart[]; cause: CalagePart }
+export const CALAGE_LABELS: Record<CalagePart["id"], string> = {
+  rejeu_seul: "trades pris par le rejeu mais pas par le bot (filtres et places du bot réel, plans validés après coup sur ces bougies)",
+  reels_absents: "trades réels absents du rejeu (plans différents ou retirés)",
+  entree: "prix d'entrée (exécution et glissement)",
+  sorties_bot: "sorties du bot sur les mêmes trades (stops, règles, frais)",
+  main: "fermetures à la main",
+};
+
+/**
+ * Retrouve chaque trade réel dans le rejeu de base (même actif, famille et sens, entrée à une bougie près), puis décompose
+ * l'écart total « R du rejeu − R réel » (R au prix de sortie, sans frais, des deux côtés) sur la fenêtre [from, to] :
+ * rejeu seul + réels absents + prix d'entrée + sorties du bot + fermetures à la main. La plus grande part = cause principale.
+ * Plusieurs plans d'un même marché et d'une même famille donnent parfois le même trade : un seul est gardé (doublons).
+ */
+export function calage(reels: RealTrade[], reps: ReplayTrade[], opts: { from?: number; to?: number } = {}): Calage {
+  const real = [...reels].sort((a, b) => a.t - b.t), bar = (x: RealTrade) => INTERVAL_MS[x.iv ?? "1h"];
+  const from = opts.from ?? (real.length ? real[0]!.t - bar(real[0]!) : -Infinity), to = opts.to ?? Infinity;
+  const seen = new Set<string>(), pool: ReplayTrade[] = [];
+  let doublons = 0;
+  for (const x of reps) {
+    if (x.variant !== "base" || x.t < from || x.t > to) continue;
+    const key = `${x.asset}|${x.family}|${x.side}|${x.t}`;
+    if (seen.has(key)) { doublons++; continue; }
+    seen.add(key); pool.push(x);
+  }
+  const used = new Set<ReplayTrade>(), rows: CalageRow[] = [];
+  for (const r of real) {
+    let best: ReplayTrade | null = null;
+    for (const x of pool) if (!used.has(x) && x.asset === r.asset && x.family === r.family && x.side === r.side && Math.abs(x.t - r.t) <= bar(r) && (!best || Math.abs(x.t - r.t) < Math.abs(best.t - r.t))) best = x;
+    if (best) used.add(best);
+    const s = r.side === "long" ? 1 : -1;
+    rows.push(best ? { real: r, rep: best, dt: best.t - r.t, entryGapR: r.entry != null && r.risk != null && r.risk > 0 ? (s * (r.entry - best.entry)) / r.risk : 0 } : { real: r, rep: null });
+  }
+  const P = (id: CalagePart["id"]): CalagePart => ({ id, label: CALAGE_LABELS[id], r: 0, n: 0 });
+  const parts = { rejeu_seul: P("rejeu_seul"), reels_absents: P("reels_absents"), entree: P("entree"), sorties_bot: P("sorties_bot"), main: P("main") };
+  const blind = new Set(rows.filter((x) => x.rep && x.real.r == null).map((x) => x.rep!)); // R réel inconnu : hors comparaison
+  for (const x of pool) if (!used.has(x)) { parts.rejeu_seul.r += x.rExit; parts.rejeu_seul.n++; }
+  let realFound = 0, repFound = 0, realAll = 0;
+  for (const w of rows) {
+    if (w.real.r == null) continue;
+    realAll += w.real.r;
+    if (!w.rep) { parts.reels_absents.r -= w.real.r; parts.reels_absents.n++; continue; }
+    realFound += w.real.r; repFound += w.rep.rExit;
+    parts.entree.r += w.entryGapR!; parts.entree.n++;
+    const q = w.real.qui === "main" ? parts.main : parts.sorties_bot;
+    q.r += w.rep.rExit - w.real.r - w.entryGapR!; q.n++;
+  }
+  const gap = pool.filter((x) => !blind.has(x)).reduce((a, x) => a + x.rExit, 0) - realAll;
+  const list = Object.values(parts), cause = list.reduce((a, b) => (Math.abs(b.r) > Math.abs(a.r) ? b : a));
+  return { n: real.length, found: rows.filter((x) => x.rep).length, doublons, rows, realFound, repFound, gap, parts: list, cause };
 }
