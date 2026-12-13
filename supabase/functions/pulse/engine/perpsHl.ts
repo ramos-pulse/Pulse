@@ -6,6 +6,7 @@
 //  - minimum 10 $ de TAILLE (et non 10 $ de collatéral) : plusieurs petites positions possibles avec peu de capital.
 // Marge ISOLÉE : chaque position a sa propre marge ; levier plafonné pour que la liquidation reste 3 fois plus loin que le stop.
 import { liveRegimeOf, regimeFitLabel } from "./math.ts";
+import { diversify } from "./trader.ts";
 import { hlMakerEntry, hlPlaceTakeProfit, hlOrderStatus, roundSize } from "./hyperliquid.ts";
 import type { BotState, Store } from "../store.ts";
 import { isBenched, learn, mindset, newBrain, riskPerTrade } from "./brain.ts";
@@ -113,6 +114,14 @@ export const HL_RESEARCH_FEE = 0.0007;
 export const PERPS_PAPER_ONLY: readonly string[] = ["squeeze"];
 export const paperOnlyPerps = (family: string | null | undefined): boolean => !!family && PERPS_PAPER_ONLY.includes(family);
 /** Repli « extra souple » : jamais une grille, ni une famille perps sur papier (sinon elle reviendrait par ce chemin). */
+/** 11/12 (T-A) : choix des marchés du pilote. Les familles papier (squeeze) passaient dans le même classement que les autres :
+ *  une place « squeeze » bloquait le marché (une stratégie par marché) sans jamais passer d'ordre réel. Désormais les
+ *  familles réelles prennent les places d'abord ; les familles papier ne complètent que les places restées libres. */
+export function livePlansFirst<T>(ranked: T[], max: number, keyOf: (x: T) => string, familyOf: (x: T) => string, already: T[] = []): T[] {
+  const live = (x: T) => !paperOnlyPerps(familyOf(x));
+  const filled = diversify(ranked.filter(live), max, keyOf, familyOf, already.filter(live));
+  return diversify(ranked.filter((x) => !live(x)), max, keyOf, familyOf, filled);
+}
 export const softFallbackOk = (kind: "spot" | "perps", family: string): boolean => family !== "grille" && !(kind === "perps" && paperOnlyPerps(family));
 export const PAPER_SIGNALS = { max: 100 };
 export function pushPaper<T>(list: T[] | undefined, rec: T, max = PAPER_SIGNALS.max): T[] { return [...(list ?? []), rec].slice(-max); }

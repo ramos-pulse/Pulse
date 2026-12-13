@@ -8,7 +8,7 @@ import { riskPerTrade } from "./engine/brain.ts";
 import { candles as getCandles, hourlyCandles } from "./engine/candles.ts";
 import { env, listTokenAccounts, rpc, SOL_RESERVE as SOL_KEEP, token2022Danger } from "./engine/solana.ts";
 import { currentPerpsValue, getPerpsWalletAddress, liquidatePerps, runPerpsTick } from "./engine/perps.ts";
-import { currentHlValue, getHlAddress, HL_RESEARCH_FEE, liquidateHl, runHlTick, softFallbackOk } from "./engine/perpsHl.ts";
+import { currentHlValue, getHlAddress, HL_RESEARCH_FEE, liquidateHl, livePlansFirst, runHlTick, softFallbackOk } from "./engine/perpsHl.ts";
 import { hlAccount, hlAgents, hlCredentials, hlMarkets, hlMids, hlOpenOrders, hlSpotBalances } from "./engine/hyperliquid.ts";
 import { currentValue, getWalletAddress, liquidate, runTick } from "./engine/spot.ts";
 import { SOL_MINT, USDC_MINT, tradable, formOf, FORM, PLAN_RISK, AGGR_LEVELS, perpsConfigNote, AGGRESSIVE, BREAKER_STEPS, dayKey, effectiveAggr, LEVERAGES, marketFilter, type Candle, migratePositions, NERVE_LEVELS, PARTIAL, VAULT_STEPS, backtest, backtestRsi, loadConfig, loadMemory, loadPerpsConfig, PERPS_ASSETS, PERPS_RULES, PRESETS, RISK, RULES, sanitizeRsi, sanitizeTrend, STRATEGY, TOKENS, researchSide, EXTRA_SOFT, allTokens, setExtraTokens, perpsMarkets, setPerpsMarkets, PERPS_PLANS_MAX, type PerpsMarket, type TokenInfo, type Memory, type Interval, type Params, type PerpsPlan, type RsiParams, type SpotPlan } from "./engine/strategy.ts";
@@ -766,7 +766,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
     const plans: PerpsPlan[] = fresh ? [] : perpsRows.filter( /* 28/11 : toute la liste qualifiée */(r) => perpsCfg.plans.some((p) => p.source === `chercheur #${r.id} · ${r.market}`) && !outclassed(r, perpsRows)).map(toPerpsPlan);
     { // 30/11 agent trader : une stratégie par marché, et au plus 40 % des places pour une même famille
       const max = onHl() ? PERPS_PLANS_MAX : perpsCfg.maxPositions; /* Hyperliquid : plus de marchés surveillés que de positions possibles */
-      const filled = diversify(perpsRows.map(toPerpsPlan), max, (p) => p.asset, (p) => p.family ?? "tendance", plans);
+      const filled = livePlansFirst(perpsRows.map(toPerpsPlan), max, (p) => p.asset, (p) => p.family ?? "tendance", plans); // 11/12 (T-A) : familles papier en dernier
       plans.splice(0, plans.length, ...filled);
     }
     plans.splice(0, plans.length, ...plans.map((p) => ({ ...p, ...planRisk(p.source) })));
