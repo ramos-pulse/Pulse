@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { addressOf, l1Digest, recoverAddress } from "../supabase/functions/pulse/engine/evm.ts";
 import { floatToWire, roundPrice, roundSize } from "../supabase/functions/pulse/engine/hyperliquid.ts";
+import { livePlansFirst } from "../supabase/functions/pulse/engine/perpsHl.ts";
 import { hlSafeLeverage, hlSizing, openRisk, paperOnlyPerps, pushPaper, PAPER_SIGNALS, softFallbackOk, resumeStopDist, runHlTick, stopAtr, HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
 const MERCREDI = Date.UTC(2026, 11, 2, 12); // mercredi 2/12/2026, 12 h UTC
 import { beStop, conviction, setPerpsMarkets, type Candle } from "../supabase/functions/pulse/engine/strategy.ts";
@@ -529,4 +530,20 @@ test("E-L simulé : bougie de confirmation sous le prix du signal → aucune ent
     assert.equal(verdict, "refuse"); assert.notEqual(r2, "open"); assert.ok(!hl.pos.SOL, "pas d'entrée");
     assert.ok(!mem.elPending?.SOL || mem.elPending.SOL.candle > pend.candle, "ancien signal consommé");
   } finally { EL.on = false; hl.solTrend = 0; }
+});
+
+test("T-A (11/12) : squeeze (papier) ne prend plus la place d'une stratégie réelle sur le même marché", () => {
+  const P = (asset: string, family: string) => ({ asset, family });
+  const key = (p: { asset: string }) => p.asset, fam = (p: { family: string }) => p.family;
+  // classement : squeeze BTC devant tendance BTC ; places : 3
+  const ranked = [P("BTC", "squeeze"), P("BTC", "tendance"), P("ETH", "volume"), P("SOL", "squeeze"), P("LIT", "tendance")];
+  const out = livePlansFirst(ranked, 3, key, fam);
+  assert.deepEqual(out.map((p) => `${p.asset}:${p.family}`), ["BTC:tendance", "ETH:volume", "LIT:tendance"], "les places vont d'abord aux familles réelles");
+  // places en trop : squeeze les prend, sur des marchés libres seulement (papier)
+  const big = livePlansFirst(ranked, 5, key, fam);
+  assert.deepEqual(big.map((p) => `${p.asset}:${p.family}`), ["BTC:tendance", "ETH:volume", "LIT:tendance", "SOL:squeeze"]);
+  // une ancienne place squeeze gardée ne bloque plus le marché
+  const kept = livePlansFirst(ranked, 3, key, fam, [P("BTC", "squeeze")]);
+  assert.ok(kept.some((p) => p.asset === "BTC" && p.family === "tendance") && !kept.some((p) => p.family === "squeeze"));
+  assert.ok(out.length <= 3 && kept.length <= 3, "jamais plus de places qu'avant");
 });
