@@ -14,7 +14,7 @@ import type { BacktestResult, Candle } from "./strategy.ts";
 export const MULTI = {
   size: 6,            // marchés par panier (le marché étudié + les plus échangés du jour)
   min: 5, max: 10,    // bornes demandées par Ramos
-  bucketMs: 3_600_000, // « même heure »
+  bucketMs: 3_600_000, // fenêtre de regroupement : 1 h après le premier trade du groupe
   // Hyperliquid : 1 200 de poids par minute et par adresse IP, partagés avec le bot. candleSnapshot = 20 + 1 par tranche de
   // 60 bougies (4 800 bougies 1h ≈ 100). Les marchés du panier sont chargés dans la limite de ce poids par cycle (toutes les
   // 5 min), sans l'historique du financement (≈ 450 de poids par marché) : les réglages qui en ont besoin restent jugés seuls.
@@ -41,25 +41,27 @@ export function basketOf<T extends { asset: string }>(list: readonly T[], main: 
 }
 
 /**
- * Regroupe les trades de plusieurs marchés : ceux ouverts dans la même heure et du même côté sur des marchés différents
- * deviennent UN trade (gain moyen). Deux trades d'un même marché ne sont jamais fusionnés entre eux.
+ * Regroupe les trades de plusieurs marchés : ceux du même côté, ouverts sur des marchés différents moins de `windowMs`
+ * après le PREMIER trade du groupe, deviennent UN trade (gain moyen). Fenêtre glissante, pas l'heure d'horloge : en 15m,
+ * 10:45 et 11:00 sont le même mouvement (S1 du directeur, 13/12 nuit). Pas de chaîne : la fenêtre ne s'allonge jamais.
+ * Deux trades d'un même marché ne sont jamais fusionnés entre eux.
  */
-export function dedupLog(logs: Log[], bucketMs: number = MULTI.bucketMs): Log {
-  const groups = new Map<string, Log>();
-  for (const log of logs) {
-    const seen = new Map<string, number>();
-    for (const tr of log) {
-      const base = `${Math.floor((tr.t0 ?? tr.t) / bucketMs)}|${tr.side}`, k = seen.get(base) ?? 0;
-      seen.set(base, k + 1);
-      const key = `${base}|${k}`;
-      const g = groups.get(key); if (g) g.push(tr); else groups.set(key, [tr]);
+export function dedupLog(logs: Log[], windowMs: number = MULTI.bucketMs): Log {
+  const all = logs.flatMap((log, m) => log.map((tr, i) => ({ tr, m, i, t0: tr.t0 ?? tr.t })))
+    .sort((a, b) => a.t0 - b.t0 || a.m - b.m || a.i - b.i);
+  const groups: { start: number; side: string; markets: Set<number>; trades: Log }[] = [];
+  let from = 0; // groupes plus vieux que la fenêtre : fermés
+  for (const x of all) {
+    while (from < groups.length && x.t0 - groups[from]!.start >= windowMs) from++;
+    let g = null;
+    for (let j = from; j < groups.length; j++) {
+      const c = groups[j]!;
+      if (c.side === x.tr.side && x.t0 - c.start < windowMs && !c.markets.has(x.m)) { g = c; break; }
     }
+    if (g) { g.markets.add(x.m); g.trades.push(x.tr); }
+    else groups.push({ start: x.t0, side: x.tr.side, markets: new Set([x.m]), trades: [x.tr] });
   }
-  const out: Log = [];
-  for (const g of groups.values()) {
-    const first = g.reduce((a, x) => ((x.t0 ?? x.t) < (a.t0 ?? a.t) ? x : a));
-    out.push({ ...first, pnlPct: g.reduce((a, x) => a + x.pnlPct, 0) / g.length });
-  }
+  const out: Log = groups.map((g) => ({ ...g.trades[0]!, pnlPct: g.trades.reduce((a, x) => a + x.pnlPct, 0) / g.trades.length }));
   return out.sort((a, b) => a.t - b.t || (a.t0 ?? a.t) - (b.t0 ?? b.t));
 }
 

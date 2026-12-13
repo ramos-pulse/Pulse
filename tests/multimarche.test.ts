@@ -148,3 +148,20 @@ test("poids Hyperliquid : le panier tient dans le budget par cycle (1h 4 800 et 
   assert.ok(affordable(others, 4800).length * candleWeight(4800) <= MULTI.weightPerCycle && MULTI.weightPerCycle <= 1200 / 2, "au plus la moitié de la limite par minute");
   assert.equal(affordable(others, 4800, 150).length, 1);
 });
+
+// 13/12 nuit (S1 du directeur) : fenêtre glissante d'1 h depuis le premier trade du groupe, pas l'heure d'horloge.
+test("dédoublonnage : signaux à 10:45 et 11:00 sur deux marchés, même côté = un seul trade", () => {
+  const out = dedupLog([[T("long", 10 * H + 45 * 60_000, 2)], [T("long", 11 * H, 4)]]);
+  assert.equal(out.length, 1, "15 min d'écart, de part et d'autre de 11:00");
+  assert.equal(out[0]!.pnlPct, 3);
+  assert.equal(out[0]!.t0, 10 * H + 45 * 60_000, "le trade gardé est le premier du groupe");
+});
+
+test("dédoublonnage : la fenêtre part du premier trade du groupe (60 min pile = nouveau groupe, pas de chaîne)", () => {
+  assert.equal(dedupLog([[T("long", 10 * H, 1)], [T("long", 11 * H, 1)]]).length, 2, "60 min pile : deux trades");
+  // 10:00, 10:50, 11:40 sur trois marchés : le 3e est à 100 min du premier → nouveau groupe, même s'il est à 50 min du 2e.
+  const out = dedupLog([[T("long", 10 * H, 1)], [T("long", 10 * H + 50 * 60_000, 1)], [T("long", 11 * H + 40 * 60_000, 1)]]);
+  assert.equal(out.length, 2);
+  assert.equal(dedupLog([[T("long", 10 * H + 45 * 60_000, 1)], [T("short", 11 * H, 1)]]).length, 2, "côtés opposés jamais regroupés");
+  assert.equal(dedupLog([[T("long", 10 * H, 1), T("long", 10 * H + 30 * 60_000, 1)]]).length, 2, "même marché jamais fusionné");
+});
