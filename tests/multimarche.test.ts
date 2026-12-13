@@ -2,7 +2,7 @@
 // Prix et marchés inventés.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MULTI, affordable, candleWeight, worthMulti, basketOf, dedupLog, evaluateMulti, multiAssets, multiKey, paperMulti, type MultiSet } from "../supabase/functions/pulse/engine/multimarche.ts";
+import { MULTI, affordable, candleWeight, cyclePlan, cycleWeight, fundingWeight, fundingPoints, basketCount, multiBlocked, multiMark, worthMulti, basketOf, dedupLog, evaluateMulti, multiAssets, multiKey, paperMulti, type MultiSet } from "../supabase/functions/pulse/engine/multimarche.ts";
 import { candidateKey, evaluate, randomCandidate, seeded, type Candidate, type Market } from "../supabase/functions/pulse/engine/research.ts";
 import { GATE } from "../supabase/functions/pulse/engine/selection.ts";
 import type { Candle } from "../supabase/functions/pulse/engine/strategy.ts";
@@ -147,4 +147,64 @@ test("poids Hyperliquid : le panier tient dans le budget par cycle (1h 4 800 et 
   assert.equal(affordable(others, 5000).length, 5);
   assert.ok(affordable(others, 4800).length * candleWeight(4800) <= MULTI.weightPerCycle && MULTI.weightPerCycle <= 1200 / 2, "au plus la moitié de la limite par minute");
   assert.equal(affordable(others, 4800, 150).length, 1);
+});
+
+// 13/12 nuit (S1 du directeur) : fenêtre glissante d'1 h depuis le premier trade du groupe, pas l'heure d'horloge.
+test("dédoublonnage : signaux à 10:45 et 11:00 sur deux marchés, même côté = un seul trade", () => {
+  const out = dedupLog([[T("long", 10 * H + 45 * 60_000, 2)], [T("long", 11 * H, 4)]]);
+  assert.equal(out.length, 1, "15 min d'écart, de part et d'autre de 11:00");
+  assert.equal(out[0]!.pnlPct, 3);
+  assert.equal(out[0]!.t0, 10 * H + 45 * 60_000, "le trade gardé est le premier du groupe");
+});
+
+test("dédoublonnage : la fenêtre part du premier trade du groupe (60 min pile = nouveau groupe, pas de chaîne)", () => {
+  assert.equal(dedupLog([[T("long", 10 * H, 1)], [T("long", 11 * H, 1)]]).length, 2, "60 min pile : deux trades");
+  // 10:00, 10:50, 11:40 sur trois marchés : le 3e est à 100 min du premier → nouveau groupe, même s'il est à 50 min du 2e.
+  const out = dedupLog([[T("long", 10 * H, 1)], [T("long", 10 * H + 50 * 60_000, 1)], [T("long", 11 * H + 40 * 60_000, 1)]]);
+  assert.equal(out.length, 2);
+  assert.equal(dedupLog([[T("long", 10 * H + 45 * 60_000, 1)], [T("short", 11 * H, 1)]]).length, 2, "côtés opposés jamais regroupés");
+  assert.equal(dedupLog([[T("long", 10 * H, 1), T("long", 10 * H + 30 * 60_000, 1)]]).length, 2, "même marché jamais fusionné");
+});
+
+// 13/12 tour 2 (correction 3 du directeur) : débit Hyperliquid d'un cycle perps complet.
+test("débit : un cycle perps complet (bougies + financement + panier) pèse au plus 600, en 1h comme en 15m", () => {
+  for (const iv of ["1h", "15m"] as const) {
+    const count = iv === "1h" ? 4800 : 5760;
+    for (let cycle = 0; cycle < 12; cycle++) {
+      const p = cyclePlan(cycle, count);
+      const loaded = affordable([...Array(MULTI.size + 1)], basketCount(count), p.basketBudget).length;
+      const w = candleWeight(count) + (p.funding ? fundingWeight(fundingPoints(count, iv)) : 0) + loaded * candleWeight(basketCount(count));
+      assert.equal(w, cycleWeight(cycle, count, iv));
+      assert.ok(w <= 600, `${iv}, cycle ${cycle} : poids ${w}`);
+      assert.ok(!(p.funding && loaded > 0), "jamais financement ET panier dans le même cycle");
+      if (!p.funding) assert.ok(loaded + 1 >= MULTI.min, `${iv} : le panier tient toujours dans le budget (${loaded + 1} marchés)`);
+    }
+  }
+  // ancien cycle (bougies + financement + panier à 550) : au-dessus de 600 → la correction est nécessaire
+  assert.ok(candleWeight(4800) + fundingWeight(fundingPoints(4800, "1h")) + 5 * candleWeight(4800) > 600);
+  assert.equal(candleWeight(5760), 40 + 84, "15m : 2 demandes (la 2e revient vide mais coûte 20)");
+  assert.equal(candleWeight(basketCount(5760)), 104, "panier 15m : plus de demande vide");
+  assert.ok(Array.from({ length: 8 }, (_, c) => cyclePlan(c, 4800).funding).filter(Boolean).length >= 2, "les familles funding gardent des cycles");
+});
+
+// 13/12 tour 2 (correction 2) : un plan multi n'ouvre pas 2 positions du même côté dans l'heure, quel que soit le marché.
+test("plan multi : 3 signaux du même côté dans la même heure → 1 position ; plan simple inchangé", () => {
+  const multi = { multi: 1 as const, source: "chercheur #7 · Perps AAA" }, simple = { source: "chercheur #8 · Perps AAA" };
+  let log: Record<string, number> | undefined;
+  const now = 10 * H;
+  let opened = 0;
+  for (const [i, dt] of [0, 0, 40 * 60_000].entries()) { // même passage (2 signaux), puis 40 min après, sur 3 marchés
+    void i;
+    if (multiBlocked(log, multi, "long", now + dt)) continue;
+    opened++; log = multiMark(log, multi, "long", now + dt);
+  }
+  assert.equal(opened, 1);
+  assert.equal(multiBlocked(log, multi, "short", now + 10 * 60_000), false, "l'autre côté reste libre");
+  assert.equal(multiBlocked(log, multi, "long", now + 60 * 60_000), false, "60 min après : de nouveau permis");
+  assert.equal(multiBlocked(log, { ...multi, source: "chercheur #9 · Perps BBB" }, "long", now), false, "un autre plan n'est pas bloqué");
+  let n = 0, slog: Record<string, number> | undefined;
+  for (let k = 0; k < 3; k++) { if (multiBlocked(slog, simple, "long", now)) continue; n++; slog = multiMark(slog, simple, "long", now); }
+  assert.equal(n, 3, "plan simple : jamais bloqué");
+  assert.equal(slog, undefined, "plan simple : rien noté");
+  assert.deepEqual(Object.keys(multiMark({ "#7|long": now - 2 * H }, multi, "short", now)!), ["#7|short"], "vieilles traces retirées");
 });

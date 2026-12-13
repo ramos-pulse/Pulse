@@ -20,6 +20,7 @@ import {
 } from "./hyperliquid.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, EDGE_FAMILIES, FAMILY_NAMES, expectedMove, needsFunding, runnerStop, keepStop, RUNNER, type FundingParams } from "./setups.ts";
 import { planIdOf } from "./selection.ts";
+import { multiBlocked, multiMark } from "./multimarche.ts";
 import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, snapPush, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, reculR, reculSignal, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
 
 type Admin = Store;
@@ -535,6 +536,8 @@ export async function runHlTick(admin: Admin): Promise<string> {
       }
       const elD = el ? elDist(el, price) : null;
       if (el && elD == null) { notes.push(`${plan.asset} : long confirmé, mais le prix est déjà au stop du signal : pas d'entrée`); continue; }
+      // 13/12 tour 2 (correction 2) : un plan multi n'ouvre pas 2 positions du même côté dans l'heure (même mouvement, marchés corrélés)
+      if (multiBlocked(mem.multiOpen, plan, sig.side, now)) { notes.push(`${plan.asset} : signal ${sig.side} ignoré, ce plan multi-marché a déjà ouvert une position ${sideTxt === "longues" ? "longue" : "courte"} il y a moins d'1 h`); continue; }
       const asset = await hlAsset(plan.asset);
       const dist = elD ?? Math.abs(sig.price - sig.stop); // E-L : stop au prix de stop du signal
       const stop = sig.side === "long" ? price - dist : price + dist;
@@ -568,6 +571,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
         admin.alert?.(`Bot perps : entrée ${plan.asset} interrompue (${(e as Error).message.slice(0, 80)}), mais la position est ouverte chez Hyperliquid : stop de la stratégie posé sur la taille réelle.`);
         return { size: got.size, avgPx: got.entryPx, oid: 0, makerSize: 0 };
       });
+      mem.multiOpen = multiMark(mem.multiOpen, plan, sig.side, now); // position ouverte (même si le stop échoue ensuite) : compte pour l'heure
       const fillStop = sig.side === "long" ? fill.avgPx - dist : fill.avgPx + dist;
       const source = plan.source || "réglages de l'app";
       const pos: Position = {

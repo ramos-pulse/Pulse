@@ -100,7 +100,7 @@ interface FakePos { szi: number; entryPx: number; lev: number }
 const hl = {
   cash: 50, mids: { BTC: 60000, ETH: 3000, SOL: 70 } as Record<string, number>, pos: {} as Record<string, FakePos>, orders: [] as { oid: number; coin: string; trig: number; isBuy: boolean; sz: number }[],
   fills: [] as { coin: string; px: string; sz: string; side: string; time: number; closedPnl: string; fee: string; oid: number; dir: string }[],
-  ledger: [] as { time: number; delta: { type: string; usdc: string } }[], oid: 100, signers: new Set<string>(), solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "" as string, calm: false, lostReply: "" as string,
+  ledger: [] as { time: number; delta: { type: string; usdc: string } }[], oid: 100, signers: new Set<string>(), solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "" as string, calm: false, lostReply: "" as string, multiCoins: false,
 };
 /** Bougies 1 h de SOL : tendance haussière régulière, la dernière casse franchement le plus haut. */
 function solCandles(start: number, end: number): Candle[] {
@@ -145,7 +145,7 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
       case "clearinghouseState": return ok({ marginSummary: { accountValue: String(value()) }, withdrawable: String(hl.cash), assetPositions: Object.entries(hl.pos).map(([coin, p]) => ({ position: {
         coin, szi: String(p.szi), entryPx: String(p.entryPx), positionValue: String(Math.abs(p.szi) * hl.mids[coin]!), unrealizedPnl: String(p.szi * (hl.mids[coin]! - p.entryPx)), marginUsed: String(Math.abs(p.szi) * p.entryPx / p.lev), leverage: { value: p.lev }, liquidationPx: null } })) });
       case "spotClearinghouseState": return ok({ balances: [] });
-      case "candleSnapshot": return ok(body.req.coin === "SOL" ? solCandles(body.req.startTime, body.req.endTime).map((c) => ({ t: c.t, o: String(c.o), h: String(c.h), l: String(c.l), c: String(c.c), v: String(c.v) })) : []);
+      case "candleSnapshot": return ok(body.req.coin === "SOL" || (hl.multiCoins && hl.mids[body.req.coin] != null) ? solCandles(body.req.startTime, body.req.endTime).map((c) => { const k = body.req.coin === "SOL" ? 1 : (hl.mids[body.req.coin]! / hl.mids.SOL!); return { t: c.t, o: String(c.o * k), h: String(c.h * k), l: String(c.l * k), c: String(c.c * k), v: String(c.v) }; }) : []);
       case "userFillsByTime": return ok(hl.fills.filter((f) => f.time >= body.startTime));
       case "userNonFundingLedgerUpdates": return ok(hl.ledger.filter((l) => l.time >= body.startTime));
       case "frontendOpenOrders": return ok(hl.orders.map((o) => ({ coin: o.coin, oid: o.oid, isTrigger: true, triggerPx: String(o.trig), reduceOnly: true, side: o.isBuy ? "B" : "A", sz: String(o.sz), orderType: "Stop Market" })));
@@ -235,7 +235,7 @@ test("simulation : ouverture, stop chez Hyperliquid, stop suiveur, stop déclenc
 });
 
 function reset() {
-  Object.assign(hl, { cash: 50, pos: {}, orders: [], fills: [], ledger: [], solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "", calm: false, lostReply: "" });
+  Object.assign(hl, { cash: 50, pos: {}, orders: [], fills: [], ledger: [], solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "", calm: false, lostReply: "", multiCoins: false });
   hl.signers.clear();
 }
 const PLAN = { asset: "SOL", params: { breakout: 8, minTrend: 0.3, trailAtr: 2.5 }, interval: "1h", source: "chercheur #1 · Perps SOL", score: 2, confidence: "nouvelle" };
@@ -618,4 +618,21 @@ test("ligne rouge : un dépôt relève le seuil d'autant", async () => {
   const r = await runHlTick(s as never);
   assert.equal((b.price_history as { redLineAdj?: number }).redLineAdj, 20);
   assert.equal(r, "red_line", "capital sous seuil + dépôt");
+});
+
+// 13/12 tour 2 (correction 2 du directeur) : un plan multi-marché n'ouvre qu'une position du même côté par heure, même passage compris.
+test("plan multi : 3 signaux short du même plan dans la même heure → 1 position ; 3 plans simples → plusieurs", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
+  const run = async (multi: boolean) => {
+    reset(); hl.dir = -1; hl.multiCoins = true; hl.mids = { BTC: 60000, ETH: 3000, SOL: 70 }; hl.mids.SOL = lastSol(); hl.mids.ETH = hl.mids.SOL * 3000 / 70; hl.mids.BTC = hl.mids.SOL * 60000 / 70; hl.cash = 500;
+    const plans = ["SOL", "ETH", "BTC"].map((asset) => ({ ...PLAN, asset, ...(multi ? { multi: 1 } : {}) }));
+    const { b, s } = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans, maxPositions: 3 });
+    for (let k = 0; k < 3; k++) { await runHlTick(s as never); t.mock.timers.tick(60_000); } // 3 passages, même bougie (un passage ouvre au plus 1 position)
+    return { n: Object.keys(hl.pos).length, msg: String(b.last_message) };
+  };
+  const m = await run(true);
+  assert.equal(m.n, 1, m.msg);
+  const sp = await run(false);
+  assert.ok(sp.n >= 2, `plans simples : comportement inchangé (${sp.n} positions) — ${sp.msg}`);
+  hl.multiCoins = false; hl.mids = { BTC: 60000, ETH: 3000, SOL: 70 };
 });

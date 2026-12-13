@@ -8,25 +8,76 @@
 // Sinon le seuil baisserait sans qu'on ait plus d'information.
 
 import { candidateKey, judge, segment, simulate, splitsOf, type Candidate, type EvalContext, type Evaluation, type Market } from "./research.ts";
-import { GATE, paperOf, type Paper } from "./selection.ts";
+import { GATE, HL_MAX_CANDLES, paperOf, planIdOf, type Paper } from "./selection.ts";
 import type { BacktestResult, Candle } from "./strategy.ts";
 
 export const MULTI = {
   size: 6,            // marchés par panier (le marché étudié + les plus échangés du jour)
   min: 5, max: 10,    // bornes demandées par Ramos
-  bucketMs: 3_600_000, // « même heure »
+  bucketMs: 3_600_000, // fenêtre de regroupement : 1 h après le premier trade du groupe
   // Hyperliquid : 1 200 de poids par minute et par adresse IP, partagés avec le bot. candleSnapshot = 20 + 1 par tranche de
   // 60 bougies (4 800 bougies 1h ≈ 100). Les marchés du panier sont chargés dans la limite de ce poids par cycle (toutes les
   // 5 min), sans l'historique du financement (≈ 450 de poids par marché) : les réglages qui en ont besoin restent jugés seuls.
-  weightPerCycle: 550,
+  weightPerCycle: 550, // (ancien budget du panier, gardé pour mémoire ; voir cycleMax)
+  // 13/12 tour 2 (correction 3 du directeur) : un cycle perps COMPLET (bougies du marché étudié + financement + panier) pèse au
+  // plus cycleMax. Un cycle qui charge le panier ne charge pas le financement (familles funding sautées ce cycle-là) ; un cycle
+  // sur fundingEvery charge le financement sans panier, pour que les familles funding restent étudiées et revalidées.
+  cycleMax: 600,
+  fundingEvery: 4,
+  // 13/12 tour 2 (correction 2) : un plan multi n'ouvre pas de 2e position du même côté moins de gapMs après sa dernière ouverture
+  gapMs: 3_600_000,
 };
 
-/** Poids Hyperliquid estimé d'une demande de bougies (doc « Rate limits »). */
-export const candleWeight = (count: number): number => 20 + Math.ceil(count / 60);
-/** Marchés du panier qu'on peut charger ce cycle sans dépasser MULTI.weightPerCycle (le marché étudié est déjà chargé). */
+/**
+ * Poids Hyperliquid d'une lecture de bougies (doc « Rate limits » : 20 par demande + 1 par tranche de 60 bougies reçues).
+ * hlCandles fait une demande par tranche de 5 000 bougies, mais Hyperliquid ne sert que les 5 000 dernières : au-delà, la
+ * demande revient vide et coûte quand même 20.
+ */
+export const candleWeight = (count: number): number =>
+  20 * Math.max(1, Math.ceil(count / HL_MAX_CANDLES)) + Math.ceil(Math.min(count, HL_MAX_CANDLES) / 60);
+/** Poids de fundingHistory : pages de 500 points (20 chacune, + une dernière page vide ou presque) + 1 par tranche de 20 points. */
+export const fundingWeight = (points: number): number => 20 * (Math.ceil(points / 500) + 1) + Math.ceil(points / 20);
+/** Points de financement (1 par heure) lus pour un historique de `count` bougies de l'intervalle, plus un jour avant. */
+export const fundingPoints = (count: number, iv: "1h" | "15m"): number => Math.ceil(count / (iv === "15m" ? 4 : 1)) + 24;
+/** Bougies demandées par marché du panier : jamais plus que ce que Hyperliquid sert (pas de demande vide payée). */
+export const basketCount = (count: number): number => Math.min(count, HL_MAX_CANDLES);
+
+/** Plan d'un cycle perps du chercheur : financement OU panier, et budget du panier = cycleMax − poids déjà dépensé. */
+export function cyclePlan(cycle: number, count: number): { funding: boolean; basketBudget: number } {
+  if (cycle % MULTI.fundingEvery === 0) return { funding: true, basketBudget: 0 };
+  return { funding: false, basketBudget: Math.max(0, MULTI.cycleMax - candleWeight(count)) };
+}
+/** Poids total d'un cycle perps (bougies du marché étudié + financement + panier chargé dans son budget). */
+export function cycleWeight(cycle: number, count: number, iv: "1h" | "15m", others: number = MULTI.size + 1): number {
+  const p = cyclePlan(cycle, count), bc = basketCount(count);
+  const loaded = affordable([...Array(others)], bc, p.basketBudget).length;
+  return candleWeight(count) + (p.funding ? fundingWeight(fundingPoints(count, iv)) : 0) + loaded * candleWeight(bc);
+}
+/** Marchés du panier qu'on peut charger avec ce budget (le marché étudié est déjà chargé). */
 export function affordable<T>(others: readonly T[], count: number, budget: number = MULTI.weightPerCycle): T[] {
   const n = Math.floor(budget / candleWeight(count));
   return others.slice(0, Math.max(0, n));
+}
+
+/**
+ * 13/12 tour 2 (correction 2) : un plan multi trade le même mouvement sur plusieurs marchés corrélés. Il n'ouvre pas de nouvelle
+ * position du même côté moins de MULTI.gapMs après sa dernière ouverture, quel que soit le marché, y compris dans le même passage.
+ * Un plan simple (sans `multi`) n'est jamais bloqué. Clé : id du plan du chercheur (sinon sa source) + côté.
+ */
+export type MultiOpen = Record<string, number>;
+const openKey = (plan: { source?: string }, side: string) => { const id = planIdOf(plan.source); return `${id != null ? `#${id}` : plan.source ?? ""}|${side}`; };
+export function multiBlocked(log: MultiOpen | undefined, plan: { multi?: 1; source?: string }, side: string, now: number): boolean {
+  if (plan.multi !== 1) return false;
+  const t = log?.[openKey(plan, side)];
+  return t != null && now - t < MULTI.gapMs && now >= t;
+}
+/** Note l'ouverture (plans multi seulement) et retire les traces de plus de gapMs. */
+export function multiMark(log: MultiOpen | undefined, plan: { multi?: 1; source?: string }, side: string, now: number): MultiOpen | undefined {
+  if (plan.multi !== 1) return log;
+  const out: MultiOpen = {};
+  for (const [k, t] of Object.entries(log ?? {})) if (now - t < MULTI.gapMs) out[k] = t;
+  out[openKey(plan, side)] = now;
+  return out;
 }
 
 type Log = BacktestResult["log"];
@@ -41,25 +92,27 @@ export function basketOf<T extends { asset: string }>(list: readonly T[], main: 
 }
 
 /**
- * Regroupe les trades de plusieurs marchés : ceux ouverts dans la même heure et du même côté sur des marchés différents
- * deviennent UN trade (gain moyen). Deux trades d'un même marché ne sont jamais fusionnés entre eux.
+ * Regroupe les trades de plusieurs marchés : ceux du même côté, ouverts sur des marchés différents moins de `windowMs`
+ * après le PREMIER trade du groupe, deviennent UN trade (gain moyen). Fenêtre glissante, pas l'heure d'horloge : en 15m,
+ * 10:45 et 11:00 sont le même mouvement (S1 du directeur, 13/12 nuit). Pas de chaîne : la fenêtre ne s'allonge jamais.
+ * Deux trades d'un même marché ne sont jamais fusionnés entre eux.
  */
-export function dedupLog(logs: Log[], bucketMs: number = MULTI.bucketMs): Log {
-  const groups = new Map<string, Log>();
-  for (const log of logs) {
-    const seen = new Map<string, number>();
-    for (const tr of log) {
-      const base = `${Math.floor((tr.t0 ?? tr.t) / bucketMs)}|${tr.side}`, k = seen.get(base) ?? 0;
-      seen.set(base, k + 1);
-      const key = `${base}|${k}`;
-      const g = groups.get(key); if (g) g.push(tr); else groups.set(key, [tr]);
+export function dedupLog(logs: Log[], windowMs: number = MULTI.bucketMs): Log {
+  const all = logs.flatMap((log, m) => log.map((tr, i) => ({ tr, m, i, t0: tr.t0 ?? tr.t })))
+    .sort((a, b) => a.t0 - b.t0 || a.m - b.m || a.i - b.i);
+  const groups: { start: number; side: string; markets: Set<number>; trades: Log }[] = [];
+  let from = 0; // groupes plus vieux que la fenêtre : fermés
+  for (const x of all) {
+    while (from < groups.length && x.t0 - groups[from]!.start >= windowMs) from++;
+    let g = null;
+    for (let j = from; j < groups.length; j++) {
+      const c = groups[j]!;
+      if (c.side === x.tr.side && x.t0 - c.start < windowMs && !c.markets.has(x.m)) { g = c; break; }
     }
+    if (g) { g.markets.add(x.m); g.trades.push(x.tr); }
+    else groups.push({ start: x.t0, side: x.tr.side, markets: new Set([x.m]), trades: [x.tr] });
   }
-  const out: Log = [];
-  for (const g of groups.values()) {
-    const first = g.reduce((a, x) => ((x.t0 ?? x.t) < (a.t0 ?? a.t) ? x : a));
-    out.push({ ...first, pnlPct: g.reduce((a, x) => a + x.pnlPct, 0) / g.length });
-  }
+  const out: Log = groups.map((g) => ({ ...g.trades[0]!, pnlPct: g.trades.reduce((a, x) => a + x.pnlPct, 0) / g.trades.length }));
   return out.sort((a, b) => a.t - b.t || (a.t0 ?? a.t) - (b.t0 ?? b.t));
 }
 

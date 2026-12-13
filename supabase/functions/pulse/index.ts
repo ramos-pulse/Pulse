@@ -18,7 +18,7 @@ import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffo
 import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webpush.ts";
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
-import { MULTI, affordable, basketOf, evaluateMulti, multiAssets, multiKey, paperMulti, worthMulti, type MultiSet } from "./engine/multimarche.ts";
+import { MULTI, affordable, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, worthMulti, type MultiSet } from "./engine/multimarche.ts";
 import { GATE, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
@@ -476,13 +476,14 @@ async function saveResearchStats(st: ResearchStats) {
  * jour, même intervalle, même historique, sans l'historique du financement (trop lourd pour la limite Hyperliquid : les réglages
  * qui en ont besoin restent jugés seuls). Un marché indisponible est sauté ; moins de MULTI.min marchés → null (marché seul, comme avant).
  */
-async function loadBasket(m: Market, candles: Candle[], ctx: { extra?: Extra }): Promise<MultiSet[] | null> {
+async function loadBasket(m: Market, candles: Candle[], ctx: { extra?: Extra }, budget: number): Promise<MultiSet[] | null> {
   const basket = basketOf(perpsMarkets(), m.symbol, MULTI.size + 2); // 2 de réserve si un historique manque
   if (!basket) return null;
-  const all = perpsResearchMarkets().filter((x) => x.interval === m.interval), count = historyOf("perps", m.interval);
+  // 13/12 tour 2 (correction 3) : jamais plus de bougies que Hyperliquid n'en sert (pas de demande vide payée), budget = 600 − déjà dépensé
+  const all = perpsResearchMarkets().filter((x) => x.interval === m.interval), count = basketCount(historyOf("perps", m.interval));
   // l'un après l'autre et dans la limite de poids Hyperliquid du cycle (le bot partage la limite par adresse IP)
   const sets: MultiSet[] = [{ m, candles, ctx: { ...ctx } }];
-  for (const a of affordable(basket.slice(1), count)) {
+  for (const a of affordable(basket.slice(1), count, budget)) {
     if (sets.length >= MULTI.size) break;
     const mm = all.find((x) => x.symbol === a.asset); if (!mm) continue;
     const c = await getCandles(mm.product, mm.interval, count).catch(() => null);
@@ -516,11 +517,16 @@ async function runResearch() {
   // contexte identique au réel : filtre BTC (spot) et taux de financement (perps)
   const ctx: { blockedAt?: (t: number) => boolean; extra?: Extra } = {};
   if (m.kind === "spot") { const btc = await getCandles("BTC-USD", "1h", Math.ceil(historyOf("spot", m.interval) * (m.interval === "15m" ? 0.25 : 1)) + 240).catch(() => null); if (btc?.length) ctx.blockedAt = btcFilterSeries(btc); }
-  else { const f = await fundingHistory(m.symbol, candles[0]!.t - 86_400_000).catch(() => null); if (f && f.length > 100) ctx.extra = { funding: f }; }
+  // 13/12 tour 2 (correction 3 du directeur) : un cycle perps pèse au plus MULTI.cycleMax (600) chez Hyperliquid. Il charge
+  // SOIT le financement du marché étudié (1 cycle sur MULTI.fundingEvery, sans panier), SOIT le panier (familles funding sautées).
+  const cp = m.kind === "perps" ? cyclePlan(cycle, historyOf("perps", m.interval)) : null;
+  if (cp?.funding) { const f = await fundingHistory(m.symbol, candles[0]!.t - 86_400_000).catch(() => null); if (f && f.length > 100) ctx.extra = { funding: f }; }
   // 13/12 MULTI-MARCHÉ (go de Ramos 13:20) : en perps, chaque réglage est jugé sur un panier de 5 à 10 marchés liquides (le marché
   // étudié + les plus échangés du jour). Chargés l'un après l'autre, dans la limite de poids Hyperliquid du cycle, hors budget de calcul.
   const tLoad = performance.now();
-  const sets = m.kind === "perps" ? await loadBasket(m, candles, ctx).catch(() => null) : null;
+  const sets = cp && !cp.funding ? await loadBasket(m, candles, ctx, cp.basketBudget).catch(() => null) : null;
+  // sans historique du financement ce cycle : aucun réglage qui en a besoin n'est jugé (il serait jugé à tort sans signal)
+  const noFunding = (c: { family: string; params: unknown }) => needsFunding(c.family as never, c.params as never) && !ctx.extra?.funding;
   const loadMs = Math.round(performance.now() - tLoad);
   const [{ data: known }, { data: best }] = await Promise.all([
     db.from("research").select("key").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval).limit(20000),
@@ -560,7 +566,7 @@ async function runResearch() {
     const variants = [{ c: pr.candidate, why: pr.rationale }, ...[...Array(MATH_GRID)].map(() => ({ c: mutate(mrnd, pr.candidate, fast), why: `variante proche (un réglage voisin) de : ${pr.rationale}` }))];
     for (const v of variants) {
       if (left() < RESEARCH_BUDGET_MS * (1 - mathShare(stats, m.kind, m.interval))) break outer; // part du mathématicien : 15 à 50 % selon sa réussite
-      if (seen.has(candidateKey(v.c)) || seen.has(multiKey(v.c))) continue;
+      if (seen.has(candidateKey(v.c)) || seen.has(multiKey(v.c)) || noFunding(v.c)) continue;
       const got = assess(v.c); if (!got) break outer; // 13/12 : budget épuisé au milieu du panier → rien d'écrit, repris plus tard
       const { key, e } = got;
       seen.add(key); proposed++;
@@ -594,7 +600,7 @@ async function runResearch() {
     tries++;
     // moitié améliorations des meilleures, moitié idées nouvelles
     const c = parents.length && rnd() < 0.5 ? mutate(rnd, parents[Math.floor(rnd() * parents.length)]!, fast) : randomCandidate(rnd, m, fast, !!ctx.extra?.funding, weights);
-    if (seen.has(candidateKey(c)) || seen.has(multiKey(c))) continue;
+    if (seen.has(candidateKey(c)) || seen.has(multiKey(c)) || noFunding(c)) continue;
     const got = assess(c); if (!got) break; // 13/12 : budget épuisé au milieu du panier
     const { key, e } = got;
     seen.add(key);
@@ -638,6 +644,7 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
   for (const r of rows) {
     if (!more()) break;
     const c: Candidate = { market: r.market, product: r.product, symbol: m.symbol, kind: r.kind, interval: m.interval, family: r.family, params: r.params };
+    if (needsFunding(c.family, c.params) && !ctx.extra?.funding) continue; // 13/12 tour 2 : financement non chargé ce cycle → rejugée plus tard, jamais « périmée » à tort
     // 13/12 (multi-marché) : une ligne multi-marché est rejugée sur les marchés de son panier encore chargés (au moins MULTI.min)
     const own = (r.test as unknown as { multi?: { markets?: string[] } }).multi?.markets, rs = own && sets ? sets.filter((x) => own.includes(x.m.symbol)) : null;
     if (own && (!rs || rs.length < MULTI.min)) continue; // panier incomplet ce cycle : rejugée plus tard
@@ -759,7 +766,7 @@ const toSpotPlan = (r: ResearchRow): SpotPlan => ({ symbol: symbolOfRow(r), fami
   interval: r.interval === "15m" ? "15m" : "1h", source: `chercheur #${r.id} · ${r.market}`, score: effScore(r), confidence: confidenceOf(r), ...(riskForm(r) !== 1 ? { form: riskForm(r) } : {}) });
 const toPerpsPlan = (r: ResearchRow): PerpsPlan => ({ asset: symbolOfRow(r), ...(isSetup(r.family) ? { family: r.family, params: sanitizeSetup(r.family, r.params as SetupParams)! } : { params: sanitizeTrend(r.params) as Params }), interval: r.interval === "15m" ? "15m" : "1h", source: `chercheur #${r.id} · ${r.market}`, score: effScore(r), confidence: confidenceOf(r), ...(riskForm(r) !== 1 ? { form: riskForm(r) } : {}) });
 /** 13/12 (multi-marché) : un plan du panier trade sur chacun de ses marchés encore listés, avec les règles actuelles (taille, positions max, ligne rouge). */
-const toPerpsPlans = (r: ResearchRow): PerpsPlan[] => multiAssets({ symbol: symbolOfRow(r), test: r.test }, perpsMarkets()).map((asset) => ({ ...toPerpsPlan(r), asset }));
+const toPerpsPlans = (r: ResearchRow): PerpsPlan[] => multiAssets({ symbol: symbolOfRow(r), test: r.test }, perpsMarkets()).map((asset) => ({ ...toPerpsPlan(r), asset, ...((r.test as { multi?: unknown }).multi ? { multi: 1 as const } : {}) })); // 13/12 tour 2 : multi = 1 position du même côté par heure
 
 /** Choisit tout seul les tokens et stratégies des bots dont le pilote est activé. Renvoie un résumé des changements. */
 async function autopilot(fresh = false): Promise<string> { // fresh : refaire le choix de zéro (après un changement de réglages)

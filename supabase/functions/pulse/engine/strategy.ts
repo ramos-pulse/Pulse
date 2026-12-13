@@ -67,7 +67,7 @@ export const asInterval = (v: unknown): Interval => (v === "15m" ? "15m" : "1h")
 export type Confidence = "nouvelle" | "confirmée";
 export type SpotFamily = "tendance" | "rsi" | Exclude<SetupFamily, "range" | "funding">;
 export interface SpotPlan { symbol: string; family: SpotFamily; params: Params | RsiParams | SetupParams; interval: Interval; source: string; score: number; confidence: Confidence; form?: number; strict?: 1; floor?: number }
-export interface PerpsPlan { asset: string; family?: "tendance" | SetupFamily; params: Params | SetupParams; interval: Interval; source: string; score: number; confidence: Confidence; form?: number; strict?: 1; floor?: number }
+export interface PerpsPlan { asset: string; family?: "tendance" | SetupFamily; params: Params | SetupParams; interval: Interval; source: string; score: number; confidence: Confidence; form?: number; strict?: 1; floor?: number; multi?: 1 /* 13/12 : plan multi-marché */ }
 /**
  * 30/11 RISQUE MIS LÀ OÙ LA STRATÉGIE EST BONNE :
  *  - strict : la stratégie passe les critères NORMAUX → l'extra souple ne divise pas son risque par 2 (seulement celles qui
@@ -543,7 +543,7 @@ export function sanitizePerpsPlan(raw: unknown): PerpsPlan | null {
   const fam = isSetup(x.family) ? x.family : isRange(x.params) ? "range" : null;
   const params = fam ? sanitizeSetup(fam, x.params) : sanitizeTrend(x.params);
   if (!params) return null;
-  return { asset: String(x.asset), ...(fam ? { family: fam } : {}), params, interval: asInterval(x.interval), source: String(x.source ?? "").slice(0, 120), score: Number(x.score) || 0, confidence: asConfidence(x.confidence), ...asForm(x.form), ...asPlanRisk(x) };
+  return { asset: String(x.asset), ...(fam ? { family: fam } : {}), params, interval: asInterval(x.interval), source: String(x.source ?? "").slice(0, 120), score: Number(x.score) || 0, confidence: asConfidence(x.confidence), ...asForm(x.form), ...asPlanRisk(x), ...(Number((x as { multi?: unknown }).multi) === 1 ? { multi: 1 as const } : {}) };
 }
 
 /** Part de la taille normale accordée à un côté (1 = 100 %, 0 = côté désactivé). Le côté favorisé garde 100 %. */
@@ -649,6 +649,7 @@ export interface Memory {
   jitoMissAt?: number;
   hlLedgerAt?: number;       // Hyperliquid : dernier dépôt / retrait déjà pris en compte
   hlOrphanAt?: number;       // Hyperliquid : dernier nettoyage des stops orphelins
+  multiOpen?: Record<string, number>; // 13/12 tour 2 : dernière ouverture d'un plan multi, par plan et par côté (multimarche.ts)
   venue?: "jupiter" | "hyperliquid"; // plateforme du bot perps lors du dernier tick (changement = compteurs remis à zéro)
   fresh?: Record<string, string>; // agent nouveaux tokens : tokens déjà achetés (mint → jour), jamais rachetés       // dernier envoi privé (Jito) non exécuté : voie normale pendant 15 min
   errStreak?: number;        // erreurs consécutives (chien de garde)
