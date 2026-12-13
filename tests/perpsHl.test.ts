@@ -579,3 +579,43 @@ test("T-A (11/12) : squeeze (papier) ne prend plus la place d'une stratégie ré
   assert.ok(kept.some((p) => p.asset === "BTC" && p.family === "tendance") && !kept.some((p) => p.family === "squeeze"));
   assert.ok(out.length <= 3 && kept.length <= 3, "jamais plus de places qu'avant");
 });
+
+// 13/12 (go de Ramos 09:10, consigne 2 du défi) : ligne rouge du bot 2, dans le simulateur. Montants inventés.
+test("ligne rouge (c) : capital ≤ seuil → tout fermé (reduceOnly), stops annulés, bot arrêté, alerte — même en pause", async () => {
+  reset(); hl.mids.SOL = 70;
+  hl.pos.SOL = { szi: 1, entryPx: 70, lev: 5 }; hl.cash = 11; // valeur du compte sous le seuil par défaut
+  hl.orders.push({ oid: 7, coin: "SOL", trig: 66, isBuy: false, sz: 1 });
+  const { s, b, alerts, trades } = store({ autopilot: true, plans: [] });
+  b.status = "paused";
+  b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now(), positions: { SOL: { key: "SOL", symbol: "SOL", side: "long", entry: 70, stop: 66, best: 70, initialRisk: 4, openedAt: Date.now() - 3_600_000, coinSize: 1, stopOid: 7 } } };
+  const r = await runHlTick(s as never);
+  assert.equal(r, "red_line", String(b.last_message));
+  assert.equal(Object.keys(hl.pos).length, 0, "position fermée chez Hyperliquid");
+  assert.equal(hl.orders.length, 0, "stop annulé");
+  assert.equal(b.status, "stopped");
+  assert.match(alerts.join(" "), /Ligne rouge/);
+  assert.match(String(b.last_message), /Ligne rouge/);
+  assert.ok(trades.some((x) => x.action === "close" && x.reason === "stopped"));
+});
+
+test("ligne rouge (a) : entrée refusée quand le risque ×1,5 ferait passer le capital sous le seuil", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
+  reset(); hl.dir = -1; hl.mids.SOL = lastSol(); // un short (pas d'attente E-L)
+  const { s, b } = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans: [PLAN], maxPositions: 3, redLineUsd: 49.9 });
+  b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now() };
+  const r = await runHlTick(s as never);
+  assert.equal(r, "hold", String(b.last_message));
+  assert.equal(Object.keys(hl.pos).length, 0, "aucune position ouverte");
+  assert.match(String(b.last_message), /ligne rouge/);
+  assert.equal(b.status, "running", "capital au-dessus du seuil : le bot n'est pas arrêté");
+});
+
+test("ligne rouge : un dépôt relève le seuil d'autant", async () => {
+  reset(); hl.mids.SOL = 1; hl.cash = 45;
+  const { s, b } = store({ autopilot: true, plans: [] });
+  b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now() - 1000 };
+  hl.ledger.push({ time: Date.now(), delta: { type: "deposit", usdc: "20" } });
+  const r = await runHlTick(s as never);
+  assert.equal((b.price_history as { redLineAdj?: number }).redLineAdj, 20);
+  assert.equal(r, "red_line", "capital sous seuil + dépôt");
+});

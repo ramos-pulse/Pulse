@@ -15,6 +15,7 @@
 // que les pertes. Peu de trades (quelques-uns par semaine). VALIDER AVEC LE BACKTEST AVANT DE METTRE DE L'ARGENT.
 
 import { isSetup, PERPS_ONLY, sanitizeSetup, type SetupFamily, type SetupParams } from "./setups.ts";
+import { redLineUsdOf } from "./ligneRouge.ts";
 
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
@@ -485,7 +486,7 @@ export type PerpsMode = "normal" | "agressif";
 export interface PerpsConfig { mode: PerpsMode; aggr: number; maxLev: number; pilotAggressive: boolean; bias: number; trend: Params | null; source?: string; autopilot: boolean;
   plans: PerpsPlan[]; plan: PerpsPlan | null; // plans : une stratégie par marché (SOL, ETH, BTC) ; plan = la première (compatibilité)
   maxPositions: number; vaultPct: number; partialTp: boolean; extraSoft: boolean; dailyStop: boolean; carousel: boolean; half: boolean; lossPause: boolean;
-  recul: ReculParams } // 8/12 (P7) : recul depuis le meilleur, en réel // bias : -100 = shorts seulement, 0 = équilibré, +100 = longs seulement
+  recul: ReculParams; redLineUsd: number } // 13/12 : ligne rouge (ligneRouge.ts) ; 8/12 (P7) : recul depuis le meilleur, en réel // bias : -100 = shorts seulement, 0 = équilibré, +100 = longs seulement
 
 /** Mode agressif : risque doublé (plafond 3 %), levier jusqu'à x5, perte max 8 %/jour, trade même sans réglage validé. */
 export const AGGRESSIVE = { riskMult: 2, maxRisk: 0.03, maxLeverage: 5, dailyLoss: 0.08 };
@@ -524,7 +525,7 @@ export function loadPerpsConfig(raw: unknown): PerpsConfig {
   return { mode: aggr >= AGGR_AGGRESSIVE ? "agressif" : "normal", aggr, maxLev, pilotAggressive: o.pilotAggressive === true,
     bias: Number.isFinite(bias) ? Math.round(Math.min(100, Math.max(-100, bias))) : 0,
     trend: sanitizeTrend(o.trend), ...(typeof o.source === "string" ? { source: o.source.slice(0, 120) } : {}),
-    autopilot: o.autopilot === true, extraSoft: o.extraSoft === true, dailyStop: o.dailyStop === true, lossPause: o.lossPause !== false, carousel: o.carousel !== false, half: o.half !== false, recul: reculOf(o.recul), ...plansOf(o), ...protections(o) };
+    autopilot: o.autopilot === true, extraSoft: o.extraSoft === true, dailyStop: o.dailyStop === true, lossPause: o.lossPause !== false, carousel: o.carousel !== false, half: o.half !== false, recul: reculOf(o.recul), redLineUsd: redLineUsdOf(o.redLineUsd), ...plansOf(o), ...protections(o) };
 }
 
 /** Une stratégie par marché, PERPS_PLANS_MAX au maximum. Reprend l'ancien champ `plan` s'il n'y a pas encore de liste. */
@@ -653,6 +654,9 @@ export interface Memory {
   errStreak?: number;        // erreurs consécutives (chien de garde)
   paperSignals?: { t: number; candle: number; asset: string; family: string; side: Side; price: number; stop: number; source: string }[]; // 10/12 (C2) : signaux perps notés sur papier
   elPending?: Record<string, import("./entreeLong.ts").ElPending>; // 10/12 (P1, E-L) : longs en attente de confirmation
+  redLineAdj?: number; // 13/12 : dépôts − retraits depuis l'installation de la ligne rouge (décalent son seuil)
+  redLineWatch?: number; // 13/12 : passages de suite avec un capital lu à 0 (ligne rouge)
+  redLineAlertAt?: number; // 13/12 : dernière alerte « ligne rouge » (une toutes les 30 min si la fermeture échoue)
   elLog?: import("./entreeLong.ts").ElLog[]; // 10/12 (P1) : journal du garde-fou E-L (signal, confirmé, refusé, expiré)
 }
 
