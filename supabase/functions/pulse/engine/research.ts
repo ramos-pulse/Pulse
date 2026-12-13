@@ -27,7 +27,7 @@ export interface Candidate {
 
 export interface SegmentStats { trades: number; winRate: number; profitFactor: number; returnPct: number; maxDrawdownPct: number; meanPct?: number; sdPct?: number; luck?: number;
   movePct?: number; // 30/11 : mouvement moyen du PRIX par trade, dans le sens du trade, en % (même unité que les frais)
-  periodsWon?: number; gate?: number; paper?: { trades: number; meanPct: number; since: string; ok: boolean } } // 13/12 : version de la porte et papier (selection.ts) // 28/11 : nombre de tiers de l'historique gagnés (sur 3, le dernier = période jamais vue)
+  periodsWon?: number; gate?: number; paper?: { trades: number; meanPct: number; since: string; ok: boolean }; multi?: { markets: string[]; raw: number } } // 13/12 : version de la porte et papier (selection.ts) // 28/11 : nombre de tiers de l'historique gagnés (sur 3, le dernier = période jamais vue)
 export interface Evaluation { train: SegmentStats; valid: SegmentStats; test: SegmentStats; score: number; verdict: "prometteuse" | "à surveiller" | "rejetée"; why: string }
 
 const pick = <T>(rnd: () => number, list: readonly T[]): T => list[Math.floor(rnd() * list.length)]!;
@@ -268,7 +268,7 @@ export function candidateKey(c: Candidate): string {
   return `${c.product}|${c.kind}|${c.interval}|${c.family}|` + Object.keys(p).sort().filter((k) => k !== "riskPct" && k !== "naive").map((k) => `${k}=${p[k]}`).join(",");
 }
 
-function segment(log: BacktestResult["log"]): SegmentStats {
+export function segment(log: BacktestResult["log"]): SegmentStats {
   let eq = 1, peak = 1, dd = 0;
   for (const t of log) { eq *= 1 + t.pnlPct / 100; peak = Math.max(peak, eq); dd = Math.max(dd, 1 - eq / peak); }
   const wins = log.filter((t) => t.pnlPct > 0);
@@ -312,11 +312,13 @@ export const VALID = { minTestTrades: GATE.minTestTrades, periodMinTrades: 3, pe
  */
 export function evaluate(c: Candidate, candles: Candle[], m: Market, ctx: EvalContext = {}): Evaluation {
   const r = simulate(c, candles, m, ctx);
-  const third = candles[Math.floor(candles.length / 3)]?.t ?? -Infinity;
-  const split = candles[Math.floor(candles.length * 2 / 3)]?.t ?? Infinity;
-  const train = segment(r.log.filter((t) => t.t < third));
-  const valid = segment(r.log.filter((t) => t.t >= third && t.t < split));
-  const test = segment(r.log.filter((t) => t.t >= split));
+  const { third, split } = splitsOf(candles);
+  return judge(segment(r.log.filter((t) => t.t < third)), segment(r.log.filter((t) => t.t >= third && t.t < split)), segment(r.log.filter((t) => t.t >= split)), ctx.trials ?? 1);
+}
+/** Bornes des trois périodes (entraînement, validation, test), prises sur les bougies du marché. */
+export const splitsOf = (candles: Candle[]) => ({ third: candles[Math.floor(candles.length / 3)]?.t ?? -Infinity, split: candles[Math.floor(candles.length * 2 / 3)]?.t ?? Infinity });
+/** 13/12 (multi-marché) : verdict commun à un marché seul et à un panier de marchés (mêmes règles, même porte). */
+export function judge(train: SegmentStats, valid: SegmentStats, test: SegmentStats, trials: number): Evaluation {
   const won = (g: SegmentStats) => g.trades >= VALID.periodMinTrades && g.profitFactor >= VALID.periodMinPF;
   const periodsWon = [train, valid, test].filter(won).length;
   test.periodsWon = periodsWon; test.gate = GATE.v;
@@ -329,7 +331,7 @@ export function evaluate(c: Candidate, candles: Candle[], m: Market, ctx: EvalCo
     const confidence = Math.min(1, valid.trades / 8);
     score = (valid.returnPct / Math.max(valid.maxDrawdownPct, 2)) * confidence + Math.min(train.profitFactor, 3) * 0.2;
     // verdict : le test, lu une fois
-    const g = testGate(test, valid, ctx.trials ?? 1);
+    const g = testGate(test, valid, trials);
     if (g.luck != null) test.luck = g.luck;
     if (test.trades >= GATE.minTestTrades && test.profitFactor < 1) { verdict = "rejetée"; why = `perd sur le test (${test.trades} trades, PF ${Math.round(test.profitFactor * 100) / 100})`; }
     else if (g.ok) { verdict = "prometteuse"; why = g.why; }

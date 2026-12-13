@@ -1,0 +1,150 @@
+// 13/12 (go de Ramos 13:20, choix A de 15:07) : multi-marché — un même réglage jugé sur 5 à 10 marchés liquides à la fois.
+// Prix et marchés inventés.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { MULTI, affordable, candleWeight, worthMulti, basketOf, dedupLog, evaluateMulti, multiAssets, multiKey, paperMulti, type MultiSet } from "../supabase/functions/pulse/engine/multimarche.ts";
+import { candidateKey, evaluate, randomCandidate, seeded, type Candidate, type Market } from "../supabase/functions/pulse/engine/research.ts";
+import { GATE } from "../supabase/functions/pulse/engine/selection.ts";
+import type { Candle } from "../supabase/functions/pulse/engine/strategy.ts";
+
+const H = 3_600_000;
+const mk = (sym: string, iv: "1h" | "15m" = "1h"): Market => ({ name: `Perps ${sym}`, product: `hl:${sym}`, symbol: sym, kind: "perps", interval: iv, feePct: 0.0012, hourlyCost: 0.00002, cap: 3 });
+function series(seed: number, n: number, step = H): Candle[] {
+  const rnd = seeded(seed), c: Candle[] = []; let p = 100;
+  for (let i = 0; i < n; i++) { const x = p * Math.exp(Math.sin(i / 120) * 0.004 + (rnd() - 0.5) * 0.016);
+    c.push({ t: i * step, o: p, h: Math.max(p, x) * 1.003, l: Math.min(p, x) * 0.997, c: x, v: 1 }); p = x; }
+  return c;
+}
+const T = (side: "long" | "short", t0: number, pnlPct: number) => ({ side, entry: 1.02, exit: 0.99, pnlPct, reason: "x", t: t0 + 5 * H, t0 });
+
+test("dédoublonnage : même heure et même côté sur deux marchés = un seul trade (gain moyen)", () => {
+  const out = dedupLog([[T("long", 10 * H, 2), T("short", 30 * H, -1)], [T("long", 10 * H + 20 * 60_000, 4), T("short", 10 * H, 1)]]);
+  assert.equal(out.length, 3, "long 10 h (×2 → 1), short 10 h, short 30 h");
+  const lg = out.find((x) => x.side === "long")!;
+  assert.equal(lg.pnlPct, 3);
+  assert.deepEqual(out.map((x) => x.t), [...out.map((x) => x.t)].sort((a, b) => a - b), "trié par date");
+});
+
+test("panier : marché principal d'abord, distinct, 5 à 10 marchés ; trop peu de marchés → null", () => {
+  const list = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH", "III", "JJJ", "KKK", "LLL"].map((a) => ({ asset: a, candles: `hl:${a}` }));
+  const b = basketOf(list, "DDD")!;
+  assert.equal(b[0]!.asset, "DDD");
+  assert.equal(b.length, MULTI.size);
+  assert.equal(new Set(b.map((x) => x.asset)).size, b.length);
+  assert.ok(MULTI.size >= MULTI.min && MULTI.size <= MULTI.max && MULTI.min >= 5 && MULTI.max <= 10);
+  assert.equal(basketOf(list.slice(0, 4), "AAA"), null);
+  assert.equal(basketOf(list, "ZZZ"), null, "marché principal absent de la liste");
+});
+
+test("6 copies du MÊME marché = le marché seul (le dédoublonnage n'ajoute aucun trade)", () => {
+  const c0 = series(11, 2400), rnd = seeded(4);
+  let compared = 0;
+  for (let i = 0; i < 8; i++) {
+    const cand = randomCandidate(rnd, mk("AAA"));
+    const one = evaluate(cand, c0, mk("AAA"), { trials: 40 });
+    const sets: MultiSet[] = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"].map((s) => ({ m: mk(s), candles: c0 }));
+    const multi = evaluateMulti(cand, sets, 40)!;
+    assert.equal(multi.test.trades, one.test.trades);
+    assert.equal(multi.train.trades, one.train.trades);
+    if (one.test.trades) { assert.ok(Math.abs(multi.test.profitFactor - one.test.profitFactor) < 1e-9); compared++; }
+    assert.equal(multi.verdict, one.verdict);
+  }
+  assert.ok(compared > 0);
+});
+
+test("marchés indépendants : plus de trades de test qu'un marché seul, même porte (50 trades, PF, chance)", () => {
+  const rnd = seeded(9); let more = 0, n = 0;
+  const sets: MultiSet[] = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"].map((s, i) => ({ m: mk(s), candles: series(100 + i, 2400) }));
+  for (let i = 0; i < 10; i++) {
+    const cand = randomCandidate(rnd, mk("AAA"));
+    const one = evaluate(cand, sets[0]!.candles, mk("AAA"), { trials: 40 });
+    const multi = evaluateMulti(cand, sets, 40)!;
+    if (one.test.trades > 0) { n++; if (multi.test.trades > one.test.trades) more++; }
+    assert.equal(multi.test.multi?.markets.join(","), "AAA,BBB,CCC,DDD,EEE,FFF");
+    assert.ok((multi.test.multi?.raw ?? 0) >= multi.test.trades, "brut ≥ dédoublonné");
+    if (multi.verdict === "prometteuse") assert.ok(multi.test.trades >= GATE.minTestTrades && (multi.test.luck ?? 1) <= GATE.maxLuck && multi.test.profitFactor >= GATE.minTestPF);
+    if (multi.test.trades < GATE.minTestTrades) assert.notEqual(multi.verdict, "prometteuse");
+  }
+  assert.ok(n > 0 && more / n >= 0.8, `${more}/${n}`);
+});
+
+test("multi-marché : chaque marché est simulé avec ses propres bougies (le réglage, pas le marché, est commun)", () => {
+  const cand = randomCandidate(seeded(1), mk("AAA"));
+  const a = evaluateMulti(cand, ["AAA", "BBB", "CCC", "DDD", "EEE"].map((s, i) => ({ m: mk(s), candles: series(200 + i, 2400) })), 10)!;
+  const b = evaluateMulti(cand, ["AAA", "BBB", "CCC", "DDD", "EEE"].map((s) => ({ m: mk(s), candles: series(200, 2400) })), 10)!;
+  assert.ok(a.test.multi!.raw !== b.test.multi!.raw || a.test.trades !== b.test.trades);
+});
+
+test("budget : arrêt entre deux marchés quand le temps manque → null (rien d'écrit)", () => {
+  const cand = randomCandidate(seeded(2), mk("AAA"));
+  let calls = 0;
+  const r = evaluateMulti(cand, ["AAA", "BBB", "CCC", "DDD", "EEE"].map((s, i) => ({ m: mk(s), candles: series(300 + i, 1200) })), 10, () => ++calls < 3);
+  assert.equal(r, null);
+});
+
+test("papier multi-marché : 15 trades après la découverte, tous marchés ensemble, frais ×2, même dédoublonnage", () => {
+  const c0 = series(21, 2400), since = c0[1800]!.t;
+  const cand = randomCandidate(seeded(6), mk("AAA"));
+  const same = paperMulti(cand, ["AAA", "BBB", "CCC", "DDD", "EEE"].map((s) => ({ m: mk(s), candles: c0 })), since);
+  const one = paperMulti(cand, [{ m: mk("AAA"), candles: c0 }], since);
+  assert.equal(same.trades, one.trades, "copies identiques : aucun trade en plus");
+  const many = paperMulti(cand, ["AAA", "BBB", "CCC", "DDD", "EEE"].map((s, i) => ({ m: mk(s), candles: series(400 + i, 2400) })), since);
+  assert.equal(many.ok, many.trades >= GATE.paperTrades && many.meanPct > 0);
+});
+
+test("réel : un plan multi-marché trade sur ses marchés encore listés ; une ligne simple garde son marché", () => {
+  const listed = ["AAA", "BBB", "DDD"].map((a) => ({ asset: a, candles: `hl:${a}` }));
+  assert.deepEqual(multiAssets({ symbol: "AAA", test: { multi: { markets: ["AAA", "BBB", "CCC", "DDD"], raw: 1 } } }, listed), ["AAA", "BBB", "DDD"]);
+  assert.deepEqual(multiAssets({ symbol: "AAA", test: {} }, listed), ["AAA"]);
+});
+
+test("clé multi-marché distincte de la clé d'un marché seul (pas de collision avec les anciennes lignes)", () => {
+  const cand: Candidate = randomCandidate(seeded(3), mk("AAA"));
+  assert.notEqual(multiKey(cand), candidateKey(cand));
+  assert.ok(multiKey(cand).startsWith("multi|"));
+});
+
+test("15m redevient possible : sur 6 marchés indépendants, 3 fois plus de trades de test qu'un seul, et 50 atteignables", () => {
+  const rnd = seeded(12), one: number[] = [], six: number[] = [];
+  const sets: MultiSet[] = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"].map((s, i) => ({ m: mk(s, "15m"), candles: series(500 + i, 5000, 900_000) }));
+  for (let i = 0; i < 16; i++) { const c = randomCandidate(rnd, mk("AAA", "15m"), true); one.push(evaluate(c, sets[0]!.candles, mk("AAA", "15m")).test.trades); six.push(evaluateMulti(c, sets, 40)!.test.trades); }
+  const med = (a: number[]) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)]!;
+  console.log(`   15m : médiane ${med(one)} trades de test sur un marché, ${med(six)} sur 6 ; meilleur ${Math.max(...six)}`);
+  assert.ok(med(six) >= 3 * Math.max(1, med(one)));
+  assert.ok(Math.max(...six) >= GATE.minTestTrades);
+});
+
+test("temps de calcul : 6 marchés × 4 800 bougies 1h, cycle arrêté par le budget, sous la limite Supabase de 2 s", () => {
+  const BUDGET = 1100, LIMIT = 2000;
+  const sets: MultiSet[] = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"].map((s, i) => ({ m: mk(s), candles: series(600 + i, 4800) }));
+  const r2 = seeded(5), t0 = performance.now(); let n = 0, worstMarket = 0, full = 0;
+  const left = () => BUDGET - (performance.now() - t0);
+  while (left() > 0) {
+    const a = performance.now();
+    const e = evaluateMulti(randomCandidate(r2, mk("AAA")), sets, 40, () => left() > 0, (ms) => { worstMarket = Math.max(worstMarket, ms); });
+    if (e) full++; n++;
+    if (performance.now() - a > 0 && !e) break;
+  }
+  const total = performance.now() - t0;
+  console.log(`   multi : ${full} réglage(s) complet(s) en ${total.toFixed(0)} ms, pire marché ${worstMarket.toFixed(0)} ms`);
+  assert.ok(total < LIMIT && BUDGET + worstMarket < LIMIT, "dépassement borné à un seul marché");
+  assert.ok(full >= 1);
+});
+
+test("pré-filtre : un réglage qui perd déjà sur l'entraînement ou la validation du marché étudié n'est pas rejugé sur le panier", () => {
+  const seg = (trades: number, profitFactor: number) => ({ trades, profitFactor, winRate: 0, returnPct: 0, maxDrawdownPct: 0 });
+  assert.equal(worthMulti({ train: seg(10, 1.3), valid: seg(5, 1.1) }), true);
+  assert.equal(worthMulti({ train: seg(10, 0.9), valid: seg(5, 1.1) }), false);
+  assert.equal(worthMulti({ train: seg(10, 1.3), valid: seg(5, 0.8) }), false);
+  assert.equal(worthMulti({ train: seg(2, 0.2), valid: seg(1, 0.1) }), true, "trop peu de trades sur un marché : le panier décide");
+});
+
+test("poids Hyperliquid : le panier tient dans le budget par cycle (1h 4 800 et 15m 5 000 bougies → 5 marchés en plus)", () => {
+  assert.equal(candleWeight(4800), 100);
+  assert.equal(candleWeight(5000), 104);
+  const others = ["B", "C", "D", "E", "F", "G", "H"];
+  assert.equal(affordable(others, 4800).length, 5);
+  assert.equal(affordable(others, 5000).length, 5);
+  assert.ok(affordable(others, 4800).length * candleWeight(4800) <= MULTI.weightPerCycle && MULTI.weightPerCycle <= 1200 / 2, "au plus la moitié de la limite par minute");
+  assert.equal(affordable(others, 4800, 150).length, 1);
+});
