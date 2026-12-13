@@ -34,7 +34,8 @@ test("agent trader : diversification — au plus 40 % d'une famille, un par marc
   assert.deepEqual(out2.map((p) => p.asset), ["K", "L", "M", "N", "O", "P", "Q"], "plans gardés conservés, doublon ignoré, autre famille d'abord");
 });
 
-import { equityFilter, mergeEq, sqnLabel, sqnOf, sqnOfList, sqnRank, sqnRisk, strategySqn, weakIsolated } from "../supabase/functions/pulse/engine/trader.ts";
+import { equityFilter, mergeEq, sqnLabel, sqnOf, sqnOfList, sqnRank, sqnRisk, strategySqn, weakIsolated, weakIsolatedVeto } from "../supabase/functions/pulse/engine/trader.ts";
+import { GATE } from "../supabase/functions/pulse/engine/selection.ts";
 
 test("qualité (SQN de Van Tharp) : calcul, source réel/test, échelle, classement et taille", () => {
   assert.equal(sqnOf(1, 2, 4), null, "moins de 5 trades : inconnue");
@@ -88,4 +89,14 @@ test("30/11 soir : stratégie faible ET isolée écartée, faible avec voisines 
   assert.equal(weakIsolated(good, [weak, good]), false);
   const twin = mk(3, "Perps AAA", 4);
   assert.equal(weakIsolated(weak, [weak, twin]), false, "une variante voisine tient : gardée (à demi-mise)");
+});
+
+// 13/12 (relecture du directeur, tour 2, correction 3) : la nouvelle porte n'est pas court-circuitée par weakIsolated.
+test("13/12 — plan de la nouvelle porte, isolé, 10 trades réels, SQN réel 0,4 : gardé (seul demoted le retire)", () => {
+  const row = (id: number, gate?: number) => ({ id, market: "Perps AAA", kind: "perps" as const, family: "tendance", verdict: "prometteuse",
+    test: { trades: 60, meanPct: 1, sdPct: 2, ...(gate != null ? { gate } : {}) }, live: { trades: 10, sqn: 0.4 } });
+  const neu = row(1, GATE.v), old = row(2);
+  assert.equal(weakIsolated(neu, [neu]), true, "la règle seule l'aurait écarté");
+  assert.equal(weakIsolatedVeto(neu, [neu]), false, "nouvelle porte : gardé");
+  assert.equal(weakIsolatedVeto(old, [old]), true, "ancienne ligne : la règle s'applique toujours");
 });

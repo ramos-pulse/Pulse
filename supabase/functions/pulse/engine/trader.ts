@@ -1,3 +1,4 @@
+import { GATE } from "./selection.ts"; // 13/12 : weakIsolatedVeto
 // AGENT TRADER (30/11) — remplace le classement du pilote automatique par le raisonnement d'un trader professionnel.
 //
 // Il choisit, parmi les stratégies déjà qualifiées (rodage, critères, garde-fous inchangés), celles que les bots tradent.
@@ -119,6 +120,12 @@ export const WEAK = { halfSqn: 1.5, halfRisk: 0.5, isolatedSqn: 1.6 };
 export function weakIsolated(r: TraderRow, all: TraderRow[]): boolean {
   const q = strategySqn(r).sqn;
   return q != null && q < WEAK.isolatedSqn && neighbors(r, all) === 0;
+}
+/** 13/12 (relecture du directeur, tour 2, correction 3) : une ligne jugée par la nouvelle porte (test.gate === GATE.v) n'est jamais
+ *  écartée par weakIsolated : à 10 trades réels, le SQN réel d'un vrai plan (PF 1,3) vaut environ 0,4 et la ferait sauter avant le
+ *  déclassement. Seul `demoted` (selection.ts) la retire. Les anciennes lignes gardent la règle. */
+export function weakIsolatedVeto(r: TraderRow, all: TraderRow[]): boolean {
+  return r.test?.gate !== GATE.v && weakIsolated(r, all);
 }
 /** Taille du risque selon la qualité (Tharp : meilleur système = plus de place pour la taille) : ×0,75 à ×1,25. */
 export function sqnRisk(s: number | null): number {

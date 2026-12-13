@@ -32,7 +32,7 @@ import { addToLab, labBias, labView, loadLab, loadRetro, manualView, retroRecord
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
 import { NEWS, newsBlock, newsText, nextEvents, parseCalendar, type EcoEvent } from "./engine/calendar.ts";
 import { researchFee, summarizeTca, type TcaFill, type TcaSummary } from "./engine/tca.ts";
-import { diversify, equityFilter, EQ, mergeEq, SQN, sqnOfList, sqnRisk, strategySqn, traderView, TRADER, weakIsolated, demotedTwin, type TwinRow, type EqFilter } from "./engine/trader.ts";
+import { diversify, equityFilter, EQ, mergeEq, SQN, sqnOfList, sqnRisk, strategySqn, traderView, TRADER, weakIsolated, weakIsolatedVeto, demotedTwin, type TwinRow, type EqFilter } from "./engine/trader.ts";
 import { familyFactor, FIG, FIG_STD, merge as mergeFig, studyEvents, summarize as summarizeFig, type FigSummary } from "./engine/figstats.ts";
 import { backtestFundingCarousel, backtestTokenCarousel, CAROUSEL, CAROUSEL_RUN_MS, carouselValid, loadCarouselState, shuffledGrid, stepPaper, stepTrack, TOKEN_CAROUSEL, type CarouselMarket, type CarouselResult, type CarouselState, type FundingCarousel, type TokenCarousel, type TokenSeries } from "./engine/carousel.ts";
 
@@ -745,7 +745,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   // 6/12 (P1) : jumeaux « déçue en réel » lus à part (pas dans la liste des 300) ; un marché déclassé ne revient pas avant 14 jours
   const tw = await db.from("research").select("id, market, kind, family, interval, verdict, live").eq("verdict", "déçue en réel").limit(1000);
   const twins = (tw.error ? [] : tw.data ?? []) as TwinRow[], nowP = Date.now(), noTwin = (r: ResearchRow) => demotedTwin(r, twins, nowP) == null;
-  let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r) && noTwin(r) && !weakIsolated(r, rows) /* 30/11 soir : faible ET isolée → écartée */).sort(pilotRank(A0, await liveRegimes(), (r) => tv(r).total));
+  let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r) && noTwin(r) && !weakIsolatedVeto(r, rows) /* 30/11 soir : faible ET isolée → écartée ; 13/12 : jamais pour la nouvelle porte (seul demoted la retire) */).sort(pilotRank(A0, await liveRegimes(), (r) => tv(r).total));
   // 13/12 : plus de repli « extra souple » quand un bot n'a aucune stratégie validée : il attend
   const changes: string[] = [];
   if (spotCfg.autopilot) {
