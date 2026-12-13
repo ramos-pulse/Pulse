@@ -1,7 +1,7 @@
 // Notifications push : chiffrement vérifié avec l'exemple officiel du RFC 8291 (section 5), jeton VAPID vérifiable.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { b64u, encrypt, newVapid, vapidAuth } from "../supabase/functions/pulse/engine/webpush.ts";
+import { b64u, encrypt, newVapid, pushHeaders, vapidAuth } from "../supabase/functions/pulse/engine/webpush.ts";
 
 test("chiffrement Web Push identique à l'exemple du RFC 8291", async () => {
   const asPublic = b64u.decode("BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8");
@@ -20,4 +20,17 @@ test("jeton VAPID : signature ES256 valide pour le service de push", async () =>
   assert.equal(payload.aud, "https://fcm.googleapis.com");
   const pub = await crypto.subtle.importKey("raw", b64u.decode(m[4]!), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
   assert.ok(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pub, b64u.decode(m[3]!), new TextEncoder().encode(`${m[1]}.${m[2]}`)));
+});
+
+// 13/12 nuit : une alerte de prix (copilote) ne doit pas arriver des heures plus tard (RFC 8030 §5.2 à 5.4).
+test("en-têtes push : copilote = durée de vie courte + sujet par marché ; le reste inchangé (24 h)", () => {
+  const c = pushHeaders("Copilote : BTC long à +1,2 R. À toi de voir si tu prends le bénéfice ; sinon le bot garde son stop et sa sortie.");
+  assert.equal(c.ttl, "1800", "30 min au plus : passé ce délai, le prix a changé");
+  assert.equal(c.urgency, "high");
+  assert.equal(c.topic, "copilote-BTC");
+  assert.match(c.topic!, /^[A-Za-z0-9_-]{1,32}$/, "alphabet base64url, 32 caractères au plus");
+  assert.equal(pushHeaders("Copilote : kPEPE/USD:x short à +1,0 R.").topic, "copilote-kPEPEUSDx", "caractères hors alphabet retirés");
+  assert.equal(pushHeaders("Copilote : " + "A".repeat(60) + " long à +1,0 R.").topic!.length, 32);
+  const o = pushHeaders("Fermeture refusée sur ETH");
+  assert.deepEqual(o, { ttl: "86400", urgency: "high" }, "autres alertes inchangées");
 });

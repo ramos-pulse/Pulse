@@ -60,12 +60,24 @@ export async function vapidAuth(endpoint: string, v: Vapid, now = Date.now()): P
   return `vapid t=${head}.${body}.${b64u.encode(sig)}, k=${v.publicKey}`;
 }
 
+/**
+ * En-têtes de durée de vie (RFC 8030 §5.2 à 5.4). Par défaut : gardée 24 h si le téléphone est hors ligne.
+ * Copilote (alerte de prix, 13/12) : 30 min au plus, sinon elle peut arriver des heures après sur un prix périmé ;
+ * sujet par marché (base64url, ≤ 32 caractères) : une alerte encore en attente est remplacée par la plus récente.
+ */
+export function pushHeaders(text: string): { ttl: string; urgency: string; topic?: string } {
+  const m = /^Copilote : (\S+)/.exec(text);
+  if (!m) return { ttl: "86400", urgency: "high" };
+  return { ttl: "1800", urgency: "high", topic: `copilote-${m[1]!.replace(/[^A-Za-z0-9_-]/g, "")}`.slice(0, 32) };
+}
+
 /** Envoie une notification. Renvoie le code HTTP (404/410 = abonnement expiré, à supprimer). */
 export async function sendPush(sub: Subscription, v: Vapid, payload: { title: string; body: string; tag?: string; url?: string }): Promise<number> {
   const data = await encrypt(sub, enc.encode(JSON.stringify(payload)));
+  const h = pushHeaders(payload.body);
   const res = await fetch(sub.endpoint, {
     method: "POST", signal: AbortSignal.timeout(10_000),
-    headers: { authorization: await vapidAuth(sub.endpoint, v), ttl: "86400", urgency: "high", "content-encoding": "aes128gcm", "content-type": "application/octet-stream" },
+    headers: { authorization: await vapidAuth(sub.endpoint, v), ttl: h.ttl, urgency: h.urgency, ...(h.topic ? { topic: h.topic } : {}), "content-encoding": "aes128gcm", "content-type": "application/octet-stream" },
     body: data as BufferSource,
   });
   return res.status;
