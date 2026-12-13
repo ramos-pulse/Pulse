@@ -13,6 +13,7 @@ import { isBenched, learn, mindset, newBrain, riskPerTrade } from "./brain.ts";
 import { candles as getCandles, lastClosedCandle } from "./candles.ts";
 import { fundingHistory } from "./funding.ts";
 import { EL, elDist, elVerdict, pushElLog, type ElPending } from "./entreeLong.ts";
+import { LIGNE_ROUGE, liqBeyondStop, redLineFloor, redLineHit, redLineRoom } from "./ligneRouge.ts";
 import {
   hlAccount, hlAsset, hlCancel, hlCredentials, hlFills, hlMarketOrder, hlMids, hlOpenOrders, hlPlaceStop, hlSetLeverage, hlTransfers, HL_RULES,
   type HlAccount, type HlAsset, type HlPosition,
@@ -260,6 +261,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
     for (const t of moves ?? []) {
       if (bot.start_value_usd != null) patch.start_value_usd = Math.max(0.01, Number(patch.start_value_usd ?? bot.start_value_usd) + t.usd);
       applyTransfer(mem, t.usd, t.time);
+      mem.redLineAdj = (mem.redLineAdj ?? 0) + t.usd; // 13/12 : ligne rouge décalée d'autant (ni gain ni perte)
       admin.addTrade("perps", { action: t.usd > 0 ? "deposit" : "withdraw", asset: "USDC", collateral_usd: Math.abs(t.usd), reason: t.kind,
         detail: { pourquoi: `${t.usd > 0 ? "Dépôt" : "Retrait"} de ${Math.abs(t.usd).toFixed(2)} $ sur Hyperliquid : point de départ, perte du jour et courbe ajustés, ce n'est ni un gain ni une perte.` } });
       message = `${t.usd > 0 ? "Dépôt" : "Retrait"} de ${Math.abs(t.usd).toFixed(2)} $ détecté : compteurs ajustés (ni gain ni perte).`;
@@ -291,6 +293,18 @@ export async function runHlTick(admin: Admin): Promise<string> {
   }
   for (const p of Object.values(mine)) { const o = realOf(p.key); if (o) { p.lastValueUsd = o.valueUsd; p.sizeUsd = o.size * (mids[o.coin] ?? o.entryPx); p.collateralUsd = o.marginUsd > 0 ? o.marginUsd : p.collateralUsd; if (o.entryPx > 0) p.entry = o.entryPx; } } // 28/11 : marge et prix d'entrée réels (ex. après un doublon)
   sampleCurve(mem, value, now);
+
+  // 3 bis. 13/12 LIGNE ROUGE (c) (go de Ramos, consigne 2 du défi) : capital ≤ seuil → tout fermer et arrêter le bot, MÊME EN PAUSE.
+  const redFloor = redLineFloor(cfg.redLineUsd, mem.redLineAdj);
+  const red = redLineHit(value, redFloor, mem.redLineWatch ?? 0);
+  mem.redLineWatch = red === "watch" ? (mem.redLineWatch ?? 0) + 1 : 0;
+  if (red === "close") {
+    const why = `Ligne rouge : capital ${value.toFixed(2)} $ ≤ ${redFloor.toFixed(2)} $. Toutes les positions sont fermées et le bot est arrêté.`;
+    if (!(now - (mem.redLineAlertAt ?? 0) < LIGNE_ROUGE.alertMs)) { mem.redLineAlertAt = now; admin.alert?.(`⚠ Bot perps : ${why}`); }
+    await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value });
+    await liquidateHl(admin, { ...bot, ...patch, price_history: mem } as PerpsRow, "stopped", why); // échec d'une fermeture → reste « running », nouvel essai au passage suivant
+    return "red_line";
+  }
 
   // 4. Fin de mission (objectif, date limite, plancher).
   const end = missionEnd({ now, endAt: RULES.destroyAtDeadline && bot.end_at ? Date.parse(bot.end_at) : Infinity,
@@ -528,11 +542,16 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const vol = volScale(c);
       const wanted = Math.min(L.maxRisk, Math.min(L.maxRisk, riskPerTrade({ ...brain, riskMult: brainMult(brain.riskMult, plan) }) * L.riskMult * conv) /* 30/11 : plancher du cerveau pour une bonne stratégie */ * mult * confidence * vol) * dayLock(mem.dayStartValue, value) * ss.mult; // 29/11 : × cliquet de journée × 3e position du même sens (moitié) // 29/11 : la forme ne dépasse jamais le plafond par trade
       const room = L.maxRisk * TOTAL_RISK.perpsMult - openRisk(held, value);
-      const risk = Math.min(wanted, room);
-      if (risk < 0.002) { notes.push(`${plan.asset} : risque total des positions déjà au plafond`); continue; }
       const T = tradable(value, acct.withdrawable, mem.vault);
-      const size = hlSizing(T.equity, T.usdc, price, stop, risk, asset.maxLeverage, Math.min(L.maxRisk, room), asset.szDecimals); // levier adapté au stop, jusqu'au maximum du marché
-      if (!size) { notes.push(`${plan.asset} : signal ${sig.side} refusé — la position minimale de Hyperliquid (10 $) dépasserait ton plafond de risque, ou pas assez d'USDC disponibles`); continue; }
+      // 13/12 LIGNE ROUGE (a) : capital − 1,5 × risque ouvert − 1,5 × risque de la nouvelle position ≥ seuil (taille réduite ou refus)
+      const redRoom = redLineRoom({ value, equity: T.equity, openRiskUsd: openRisk(held, value) * value, floor: redFloor });
+      if (redRoom < 0.002) { notes.push(`${plan.asset} : signal ${sig.side} refusé — ligne rouge (${redFloor.toFixed(2)} $) trop proche avec le risque déjà ouvert`); continue; }
+      const risk = Math.min(wanted, room, redRoom);
+      if (risk < 0.002) { notes.push(`${plan.asset} : risque total des positions déjà au plafond`); continue; }
+      const size = hlSizing(T.equity, T.usdc, price, stop, risk, asset.maxLeverage, Math.min(L.maxRisk, room, redRoom), asset.szDecimals); // levier adapté au stop, jusqu'au maximum du marché
+      if (!size) { notes.push(`${plan.asset} : signal ${sig.side} refusé — la position minimale de Hyperliquid (10 $) dépasserait ton plafond de risque${redRoom < L.maxRisk ? " ou la ligne rouge" : ""}, ou pas assez d'USDC disponibles`); continue; }
+      // 13/12 LIGNE ROUGE (b) : liquidation estimée au-delà du stop (× 1,5), sinon refus (aucun ordre envoyé)
+      if (!liqBeyondStop(dist / price, size.leverage, asset.maxLeverage)) { notes.push(`${plan.asset} : signal ${sig.side} refusé — ligne rouge : la liquidation à x${size.leverage} serait avant le stop`); continue; }
       // levier (marge isolée), ordre au marché, puis stop chez Hyperliquid ; si le stop ne peut pas être posé, on referme aussitôt
       const lev = await hlSetLeverage(creds.key, asset, size.leverage);
       // 28/11 : aucun vieux stop ne doit traîner sur ce marché avant d'entrer (il pourrait fermer la nouvelle position)
