@@ -1,0 +1,80 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { evaluate, randomCandidate, seeded, type Market } from "../supabase/functions/pulse/engine/research.ts";
+import { GATE, demoted, luckOf, paperOf, paperOk, planIdOf, requiredT, rOfTrade, testGate } from "../supabase/functions/pulse/engine/selection.ts";
+import type { Candle } from "../supabase/functions/pulse/engine/strategy.ts";
+
+const perps: Market = { name: "Perps SOL", product: "SOL-USD", symbol: "SOL", kind: "perps", interval: "1h", feePct: 0.0012, hourlyCost: 0.00008, cap: 3 };
+function walk(seed: number, n: number, p0 = 100, drift = 0.002): Candle[] {
+  const rnd = seeded(seed); const c: Candle[] = []; let p = p0;
+  for (let i = 0; i < n; i++) { const x = p * Math.exp(Math.sin(i / 250) * drift + (rnd() - 0.5) * 0.014);
+    c.push({ t: i * 3_600_000, o: p, h: Math.max(p, x) * 1.003, l: Math.min(p, x) * 0.997, c: x }); p = x; }
+  return c;
+}
+/** Même passé (2 premiers tiers), dernier tiers différent. */
+function twin(seed: number): [Candle[], Candle[]] {
+  const a = walk(seed, 2160), cut = Math.floor(2160 * 2 / 3);
+  const tail = walk(seed + 1000, 2160 - cut, a[cut - 1]!.c, -0.004).map((k, i) => ({ ...k, t: (cut + i) * 3_600_000 }));
+  return [a, [...a.slice(0, cut), ...tail]];
+}
+
+test("sélection (13/12) : le score qui classe les variantes ne lit jamais le test (dernier tiers)", () => {
+  const rnd = seeded(4); let compared = 0;
+  for (let s = 1; s <= 3; s++) {
+    const [a, b] = twin(s * 13);
+    for (let i = 0; i < 5; i++) {
+      const c = randomCandidate(rnd, perps), ea = evaluate(c, a, perps), eb = evaluate(c, b, perps);
+      if (ea.verdict === "rejetée" && /trop peu/.test(ea.why)) continue;
+      assert.equal(ea.score, eb.score, `même passé → même score (${ea.why} / ${eb.why})`); compared++;
+    }
+  }
+  assert.ok(compared >= 3, `au moins 3 comparaisons (${compared})`);
+});
+test("sélection (13/12) : trois périodes, validation exposée, porte écrite sur le test", () => {
+  const e = evaluate(randomCandidate(seeded(7), perps), walk(5, 2160), perps, { trials: 500 });
+  assert.ok(e.valid && typeof e.valid.trades === "number", "segment de validation présent");
+  assert.equal(e.test.gate, GATE.v);
+});
+test("sélection (13/12) : jamais « prometteuse » sous 50 trades de test", () => {
+  const rnd = seeded(11);
+  for (let s = 1; s <= 4; s++) { const c = walk(s * 31, 2160, 100, 0.004);
+    for (let i = 0; i < 8; i++) { const e = evaluate(randomCandidate(rnd, perps), c, perps, { trials: 10 });
+      if (e.test.trades < GATE.minTestTrades) assert.notEqual(e.verdict, "prometteuse", e.why); } }
+});
+test("sélection (13/12) : seuil relevé avec le nombre d'essais", () => {
+  assert.ok(requiredT(20) < requiredT(500) && requiredT(500) < requiredT(6419), `${requiredT(20)} ${requiredT(500)} ${requiredT(6419)}`);
+  const s = { trades: 60, meanPct: 0.3, sdPct: 1.2 }; // t ≈ 1,94
+  assert.ok((luckOf(s, 20) ?? 1) <= GATE.maxLuck, "un seul essai : passe");
+  assert.ok((luckOf(s, 6419) ?? 0) > GATE.maxLuck, "6 419 essais : probablement de la chance");
+  assert.equal(testGate({ ...s, profitFactor: 1.6 }, { trades: 50, profitFactor: 1.3 }, 6419).ok, false);
+  assert.equal(testGate({ ...s, profitFactor: 1.6 }, { trades: 50, profitFactor: 1.3 }, 20).ok, true);
+  assert.match(testGate({ trades: 16, profitFactor: 3.9, meanPct: 1, sdPct: 1 }, { trades: 20, profitFactor: 2 }, 20).why, /pas assez de trades/);
+});
+test("sélection (13/12) : papier = trades entrés après la découverte, 30 au moins, gain moyen > 0", () => {
+  const since = 1_000_000;
+  const log = Array.from({ length: 40 }, (_, i) => ({ t0: since - 10 * 3_600_000 + i * 3_600_000, t: since + i * 3_600_000, pnlPct: i % 2 ? 0.4 : -0.3 }));
+  const p = paperOf(log, since);
+  assert.equal(p.trades, 30); assert.ok(p.ok && paperOk(p));
+  assert.equal(paperOf(log.slice(0, 35), since).ok, false, "25 trades après la découverte : pas encore");
+  assert.equal(paperOf(log.map((x) => ({ ...x, pnlPct: x.pnlPct - 0.1 })), since).ok, false, "gain moyen négatif");
+  assert.equal(paperOk(null), false);
+});
+test("sélection (13/12) : déclassement après 10 trades réels (PF < 0,8 ou R cumulé < −3 R)", () => {
+  assert.equal(demoted([-1, -1, -1, -1, -1, -1, -1, -1, -1], Array(9).fill(-1)), false, "9 trades : trop tôt");
+  assert.equal(demoted([2, -1, 2, -1, 2, -1, 2, -1, 2, -1], Array(10).fill(null)), false, "PF 2");
+  assert.equal(demoted([1, -1, 1, -1, 1, -1, -1, -1, 1, -1], Array(10).fill(null)), true, "PF 0,67");
+  assert.equal(demoted([3, -1, -1, -1, -1, -1, 3, -1, 0.5, 0.2], [3, -1, -1, -1, -1, -1, 0.5, -1, -1, -1]), true, "PF ≥ 0,8 mais R cumulé −4,5");
+  assert.equal(rOfTrade({ sorties: { r_atteint: -1.02 } }), -1.02); assert.equal(rOfTrade(null), null);
+  assert.equal(planIdOf("chercheur #123 · Perps SOL"), 123); assert.equal(planIdOf("réglages de l'app"), null);
+});
+test("sélection (13/12) : le pilote n'accepte que la porte complète (nouvelle porte, 50 trades, chance, papier, pas déclassé)", async () => {
+  const { gatePassed } = await import("../supabase/functions/pulse/engine/selection.ts");
+  const ok = { verdict: "prometteuse", test: { gate: GATE.v, trades: 60, luck: 0.05, paper: { trades: 31, meanPct: 0.1 } }, live: null };
+  assert.equal(gatePassed(ok), true);
+  assert.equal(gatePassed({ ...ok, test: { ...ok.test, gate: undefined } }), false, "jugée avec l'ancienne porte : rejugée d'abord");
+  assert.equal(gatePassed({ ...ok, test: { ...ok.test, trades: 16 } }), false, "16 trades de test");
+  assert.equal(gatePassed({ ...ok, test: { ...ok.test, luck: 0.4 } }), false, "chance");
+  assert.equal(gatePassed({ ...ok, test: { ...ok.test, paper: { trades: 12, meanPct: 0.5 } } }), false, "papier pas fini");
+  assert.equal(gatePassed({ ...ok, verdict: "à surveiller" }), false);
+  assert.equal(gatePassed({ ...ok, live: { demoted: true } }), false, "déclassée");
+});

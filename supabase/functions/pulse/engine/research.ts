@@ -7,6 +7,7 @@
 // Les meilleures servent de parents : le chercheur les fait muter légèrement pour trouver mieux.
 import { backtest, backtestRsi, type BacktestResult, type Candle, type Interval, type Params, type RsiParams, type SimOpts, SPOT_COOLDOWN_MS, REBOND_COOLDOWN_MS, HALF } from "./strategy.ts";
 import { backtestGrid, describeGrid, type GridParams } from "./grid.ts";
+import { GATE, testGate } from "./selection.ts";
 import { backtestSetup, describeSetup, EDGE, EDGE_FAMILIES, exitText, isSetup, type Extra, type SetupFamily, type SetupParams } from "./setups.ts";
 
 export type Family = "tendance" | "rsi" | SetupFamily | "grille"; // grille (29/11) : bot 2, testée et suivie à blanc seulement
@@ -26,8 +27,8 @@ export interface Candidate {
 
 export interface SegmentStats { trades: number; winRate: number; profitFactor: number; returnPct: number; maxDrawdownPct: number; meanPct?: number; sdPct?: number; luck?: number;
   movePct?: number; // 30/11 : mouvement moyen du PRIX par trade, dans le sens du trade, en % (même unité que les frais)
-  periodsWon?: number } // 28/11 : nombre de tiers de l'historique gagnés (sur 3, le dernier = période jamais vue)
-export interface Evaluation { train: SegmentStats; test: SegmentStats; score: number; verdict: "prometteuse" | "à surveiller" | "rejetée"; why: string }
+  periodsWon?: number; gate?: number; paper?: { trades: number; meanPct: number; since: string; ok: boolean } } // 13/12 : version de la porte et papier (selection.ts) // 28/11 : nombre de tiers de l'historique gagnés (sur 3, le dernier = période jamais vue)
+export interface Evaluation { train: SegmentStats; valid: SegmentStats; test: SegmentStats; score: number; verdict: "prometteuse" | "à surveiller" | "rejetée"; why: string }
 
 const pick = <T>(rnd: () => number, list: readonly T[]): T => list[Math.floor(rnd() * list.length)]!;
 
@@ -288,7 +289,7 @@ function segment(log: BacktestResult["log"]): SegmentStats {
  * Contexte de simulation, pour rejouer EXACTEMENT ce que fait le bot réel : spot = moitié vendue à +1,5 R et filtre BTC ;
  * perps = stop au prix d'entrée à +1,5 R ; pause après perte et taille selon la volatilité pour les deux.
  */
-export interface EvalContext { blockedAt?: (t: number) => boolean; extra?: Extra }
+export interface EvalContext { blockedAt?: (t: number) => boolean; extra?: Extra; trials?: number } // trials (13/12) : nombre de variantes déjà essayées sur ce marché
 export function simulate(c: Candidate, candles: Candle[], m: Market, ctx: EvalContext = {}): BacktestResult {
   if (c.family === "grille") return backtestGrid(candles, c.params as GridParams, { feePct: m.feePct, hourlyCost: m.hourlyCost, barHours: m.interval === "15m" ? 0.25 : 1 }); // 29/11
   const o: SimOpts = { allowShort: m.kind === "perps", feePct: m.feePct, hourlyCost: m.hourlyCost, leverageCap: m.cap,
@@ -302,32 +303,39 @@ export function simulate(c: Candidate, candles: Candle[], m: Market, ctx: EvalCo
       : EDGE_FAMILIES.includes(c.family) ? { minEdge: EDGE.mult * 2 * m.feePct } : {}) }); // bot 2 : filtre de frais pour le rebond seulement (frais bien plus bas)
   return backtest(candles, { ...o, params: c.params as Params });
 }
-/** Exigences de validation (28/11) : 8 trades sur la période jamais vue pour « prometteuse », et 2 tiers gagnés sur 3. */
-export const VALID = { minTestTrades: 8, periodMinTrades: 3, periodMinPF: 1.1 };
+/** Exigences de validation (28/11) : 2 tiers gagnés sur 3 ; 13/12 : la porte du test est dans selection.ts (GATE). */
+export const VALID = { minTestTrades: GATE.minTestTrades, periodMinTrades: 3, periodMinPF: 1.1 };
+/**
+ * 13/12 (sélection sans hasard, go de Ramos) : trois périodes. Entraînement = 1er tiers, validation = 2e tiers (le score qui
+ * classe les variantes et choisit les parents ne lit QUE ces deux tiers), test = dernier tiers, lu une seule fois pour le
+ * verdict « prometteuse » (au moins 50 trades, seuil relevé selon le nombre d'essais `ctx.trials`).
+ */
 export function evaluate(c: Candidate, candles: Candle[], m: Market, ctx: EvalContext = {}): Evaluation {
   const r = simulate(c, candles, m, ctx);
-  const split = candles[Math.floor(candles.length * 2 / 3)]?.t ?? Infinity;
-  const train = segment(r.log.filter((t) => t.t < split));
-  const test = segment(r.log.filter((t) => t.t >= split));
-  // 28/11 : validation sur 3 périodes. Un tiers « gagné » = au moins 3 trades et PF ≥ 1,1 : une stratégie doit gagner
-  // la période jamais vue ET au moins un des deux tiers de l'entraînement (sinon son passé repose sur un seul coup)
   const third = candles[Math.floor(candles.length / 3)]?.t ?? -Infinity;
+  const split = candles[Math.floor(candles.length * 2 / 3)]?.t ?? Infinity;
+  const train = segment(r.log.filter((t) => t.t < third));
+  const valid = segment(r.log.filter((t) => t.t >= third && t.t < split));
+  const test = segment(r.log.filter((t) => t.t >= split));
   const won = (g: SegmentStats) => g.trades >= VALID.periodMinTrades && g.profitFactor >= VALID.periodMinPF;
-  const periodsWon = [segment(r.log.filter((t) => t.t < third)), segment(r.log.filter((t) => t.t >= third && t.t < split)), test].filter(won).length;
-  test.periodsWon = periodsWon;
+  const periodsWon = [train, valid, test].filter(won).length;
+  test.periodsWon = periodsWon; test.gate = GATE.v;
   let verdict: Evaluation["verdict"] = "rejetée", why: string, score: number;
-  if (train.trades < 3 || test.trades < 2) { why = "trop peu de trades pour juger"; score = -100; }
+  // choix : entraînement + validation seulement
+  if (train.trades < 3 || valid.trades < 2) { why = "trop peu de trades pour juger"; score = -100; }
   else if (train.profitFactor < 1.05) { why = "perd déjà sur l'entraînement"; score = -50 + train.profitFactor; }
-  else if (test.profitFactor < 1) { why = "gagne sur le passé mais perd sur la période jamais vue (sur-optimisation)"; score = -20 + test.profitFactor; }
+  else if (valid.profitFactor < 1) { why = "gagne sur l'entraînement mais perd sur la validation (sur-optimisation)"; score = -20 + valid.profitFactor; }
   else {
-    // récompense le gain sur la période jamais vue, pénalise les grosses baisses et les résultats fondés sur 2-3 trades
-    const confidence = Math.min(1, test.trades / 8);
-    score = (test.returnPct / Math.max(test.maxDrawdownPct, 2)) * confidence + Math.min(train.profitFactor, 3) * 0.2;
-    if (test.profitFactor >= 1.3 && train.profitFactor >= 1.15 && test.trades >= VALID.minTestTrades && won(test) && periodsWon >= 2) { verdict = "prometteuse"; why = `gagne sur le passé ET sur la période jamais vue (${periodsWon}/3 périodes gagnées)`; }
-    else { verdict = "à surveiller"; why = test.trades < VALID.minTestTrades ? `positive mais encore fragile (${test.trades} trades sur la période jamais vue, ${VALID.minTestTrades} exigés)`
-      : periodsWon < 2 ? "positive mais fragile : ne gagne que sur une seule des 3 périodes" : "positive mais encore fragile (marge faible)"; }
+    const confidence = Math.min(1, valid.trades / 8);
+    score = (valid.returnPct / Math.max(valid.maxDrawdownPct, 2)) * confidence + Math.min(train.profitFactor, 3) * 0.2;
+    // verdict : le test, lu une fois
+    const g = testGate(test, valid, ctx.trials ?? 1);
+    if (g.luck != null) test.luck = g.luck;
+    if (test.trades >= GATE.minTestTrades && test.profitFactor < 1) { verdict = "rejetée"; why = `perd sur le test (${test.trades} trades, PF ${Math.round(test.profitFactor * 100) / 100})`; }
+    else if (g.ok) { verdict = "prometteuse"; why = g.why; }
+    else { verdict = "à surveiller"; why = g.why; }
   }
-  return { train, test, score: Math.round(score * 1000) / 1000, verdict, why };
+  return { train, valid, test, score: Math.round(score * 1000) / 1000, verdict, why };
 }
 
 /** Résumé lisible des réglages d'une stratégie. */

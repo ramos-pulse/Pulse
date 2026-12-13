@@ -19,6 +19,7 @@ import {
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, EDGE_FAMILIES, FAMILY_NAMES, expectedMove, needsFunding, runnerStop, keepStop, RUNNER, type FundingParams } from "./setups.ts";
+import { planIdOf } from "./selection.ts";
 import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, snapPush, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, reculR, reculSignal, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
 
 type Admin = Store;
@@ -584,7 +585,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
         if (closeErr) { // 1/12 (directeur + technicien) : l'échec de la fermeture de secours n'est plus avalé en silence
           mine[plan.asset] = pos; // la position reste SUIVIE : stop retenté et sorties logicielles à chaque passage
           admin.addTrade("perps", { action: "open", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: fill.avgPx, reason: sig.reason, source,
-            detail: { pourquoi: pos.why, stop: fillStop, strategie: source, levier: lev, plateforme: "Hyperliquid", alerte: "stop et fermeture de secours refusés" } });
+            detail: { pourquoi: pos.why, stop: fillStop, ...(planIdOf(source) != null ? { plan_id: planIdOf(source) } : {}) /* 13/12 : id du plan du chercheur */, strategie: source, levier: lev, plateforme: "Hyperliquid", alerte: "stop et fermeture de secours refusés" } });
           admin.alert?.(`⚠ Bot perps : ${plan.asset} ouvert, stop refusé (${(e as Error).message.slice(0, 80)}) ET fermeture de secours refusée (${closeErr.slice(0, 80)}). Position suivie, stop retenté à chaque passage : vérifie-la sur Hyperliquid.`);
           message = `⚠ ${plan.asset} : stop et fermeture de secours refusés par Hyperliquid, position suivie, stop retenté à chaque passage.`;
           await save(admin, mem, { ...patch, ...mirror(mine), last_message: message });
@@ -596,7 +597,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       }
       mine[plan.asset] = pos;
       admin.addTrade("perps", { action: "open", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: fill.avgPx, reason: sig.reason, source,
-        detail: { pourquoi: pos.why, stop: fillStop, ...((): { stop_atr?: number } => { const k = stopAtr(fill.avgPx, fillStop, sig.atr); return k != null ? { stop_atr: k } : {}; })() /* 6/12 (accord n° 5) */, strategie: source, levier: lev, plateforme: "Hyperliquid", entree_faiseur_pct: Math.round((fill.makerSize / fill.size) * 100),
+        detail: { pourquoi: pos.why, stop: fillStop, ...(planIdOf(source) != null ? { plan_id: planIdOf(source) } : {}) /* 13/12 : id du plan du chercheur */, ...((): { stop_atr?: number } => { const k = stopAtr(fill.avgPx, fillStop, sig.atr); return k != null ? { stop_atr: k } : {}; })() /* 6/12 (accord n° 5) */, strategie: source, levier: lev, plateforme: "Hyperliquid", entree_faiseur_pct: Math.round((fill.makerSize / fill.size) * 100),
           arrivee: price, signal_px: sig.price, ...(el ? { el: { px_signal: el.px, stop_signal: el.stop, attente_min: Math.round((now - el.t) / 60_000) } } : {}) /* 10/12 (P1) : garde-fou E-L */, /* 30/11 analyste des coûts : prix du marché à la décision, et clôture de la bougie du signal */ } });
       mem.signal = `${plan.asset} : ${sig.reason}`;
       await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value,
@@ -624,7 +625,7 @@ function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, 
   const pnlPct = value > 0 ? (pnl / value) * 100 : 0;
   mem.vault = addToVault(mem.vault, pnl, cfg.vaultPct);
   admin.addTrade("perps", { action: "close", asset: coin, side: p?.side, collateral_usd: (p?.collateralUsd ?? 0) + pnl, price: px, pnl_usd: pnl, reason, source: p?.source,
-    detail: { pourquoi: label(reason), entree: p?.entry, stop: p?.stop, strategie: p?.source, duree_h: p?.openedAt ? Math.round((Date.now() - p.openedAt) / 360_000) / 10 : null, entree_pourquoi: p?.why, coffre: mem.vault, plateforme: "Hyperliquid", note: "résultat hors financement horaire (funding), qui s'ajoute ou se retire du compte à part",
+    detail: { pourquoi: label(reason), entree: p?.entry, stop: p?.stop, strategie: p?.source, ...(planIdOf(p?.source) != null ? { plan_id: planIdOf(p?.source) } : {}) /* 13/12 */, duree_h: p?.openedAt ? Math.round((Date.now() - p.openedAt) / 360_000) / 10 : null, entree_pourquoi: p?.why, coffre: mem.vault, plateforme: "Hyperliquid", note: "résultat hors financement horaire (funding), qui s'ajoute ou se retire du compte à part",
       ...(pnlUsd == null ? { estimation: "résultat estimé (exécutions Hyperliquid illisibles)" } : {}),
       ...(p?.regimeFit ? { regime: p.regime, regime_accord: p.regimeFit } : {}), ...exitRecord(p, px), ...(p?.iaP != null ? { ia_p: p.iaP } : {}) } });
   learn(mem.brain ?? newBrain(value), coin, value > 0 ? (whole / value) * 100 : pnlPct, value, Date.now(), stopProtects(p) && /stop/.test(String(reason ?? "")));

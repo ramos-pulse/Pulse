@@ -18,6 +18,7 @@ import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffo
 import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webpush.ts";
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
+import { GATE, demoted, gatePassed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
 import { BOT1, bot1Agent, tickKinds } from "./engine/bot1.ts";
@@ -346,7 +347,7 @@ async function backtestMarket(i: number) {
 }
 
 // ------------------------------------------------------------------ agent chercheur
-type LiveStats = { trades: number; wins: number; pnlUsd: number; profitFactor: number; confirmed: boolean; failed: boolean; lastAt: string; sqn?: number }; // sqn (30/11) : qualité en réel (Van Tharp)
+type LiveStats = { trades: number; wins: number; pnlUsd: number; profitFactor: number; confirmed: boolean; failed: boolean; lastAt: string; sqn?: number; demoted?: boolean }; // demoted (13/12) : déclassé (10 trades, PF < 0,8 ou R cumulé < −3 R) // sqn (30/11) : qualité en réel (Van Tharp)
 type ResearchRow = { id: number; created_at: string; market: string; product: string; symbol?: string | null; interval?: string | null; kind: "spot" | "perps"; family: Candidate["family"]; params: Candidate["params"]; train: Record<string, number>; test: Record<string, number>; score: number; verdict: string; why: string; live?: LiveStats | null; origin?: string | null; rationale?: string | null; validated_at?: string | null };
 
 // ------------------------------------------------------------------ apprentissage croisé : le chercheur apprend des vrais trades des bots
@@ -361,14 +362,14 @@ const byRank = (a: ResearchRow, b: ResearchRow) => tier(b) - tier(a) || effScore
 async function learnFromBots(): Promise<string[]> {
   const since = new Date(Date.now() - LIVE.days * 86_400_000).toISOString();
   const { data } = await db.from("trades").select("*").gt("created_at", since).limit(5000);
-  const by = new Map<number, { pnl: number[]; lastAt: string }>();
+  const by = new Map<number, { pnl: number[]; rs: (number | null)[]; lastAt: string }>();
   // 30/11 : dans l'ordre chronologique (qualité SQN et filtre de courbe de capital sur papier en dépendent)
   for (const t of mergePartials((data ?? []) as TradeRow[]).sort((a, b) => a.created_at.localeCompare(b.created_at))) {
-    const m = /chercheur #(\d+)/.exec(t.source ?? "");
-    if (!m || typeof t.pnl_usd !== "number") continue; // seuls les trades clôturés comptent
-    const e = by.get(+m[1]!) ?? { pnl: [], lastAt: t.created_at };
-    e.pnl.push(t.pnl_usd); if (t.created_at > e.lastAt) e.lastAt = t.created_at;
-    by.set(+m[1]!, e);
+    const id = planIdOf(t.source);
+    if (id == null || typeof t.pnl_usd !== "number") continue; // seuls les trades clôturés comptent
+    const e = by.get(id) ?? { pnl: [], rs: [], lastAt: t.created_at };
+    e.pnl.push(t.pnl_usd); e.rs.push(rOfTrade((t as { detail?: unknown }).detail)); if (t.created_at > e.lastAt) e.lastAt = t.created_at;
+    by.set(id, e);
   }
   const news: string[] = [], eqs: EqFilter[] = [];
   for (const [id, e] of by) {
@@ -376,7 +377,8 @@ async function learnFromBots(): Promise<string[]> {
     const wins = e.pnl.filter((x) => x > 0), gw = wins.reduce((a, x) => a + x, 0), gl = -e.pnl.filter((x) => x <= 0).reduce((a, x) => a + x, 0);
     const pf = gl > 0 ? gw / gl : gw > 0 ? 99 : 0;
     const live: LiveStats = { trades: e.pnl.length, wins: wins.length, pnlUsd: Math.round((gw - gl) * 100) / 100, profitFactor: Math.round(pf * 100) / 100,
-      confirmed: e.pnl.length >= LIVE.minTrades && pf >= LIVE.confirmPF, failed: (e.pnl.length >= LIVE.minTrades && pf < LIVE.failPF) || (e.pnl.length >= LIVE.earlyTrades && pf < LIVE.earlyFailPF), lastAt: e.lastAt, ...(sq != null ? { sqn: sq } : {}) };
+      confirmed: e.pnl.length >= LIVE.minTrades && pf >= LIVE.confirmPF, failed: (e.pnl.length >= LIVE.minTrades && pf < LIVE.failPF) || (e.pnl.length >= LIVE.earlyTrades && pf < LIVE.earlyFailPF), lastAt: e.lastAt, ...(sq != null ? { sqn: sq } : {}), ...(demoted(e.pnl, e.rs) ? { demoted: true } : {}) };
+    if (live.demoted) { live.failed = true; live.confirmed = false; } // 13/12 : déclassé → retiré du réel (une variante proche repasse par le papier)
     const { data: rows } = await db.from("research").select("*").eq("id", id).limit(1);
     const row = rows?.[0] as ResearchRow | undefined;
     if (!row) continue;
@@ -499,6 +501,8 @@ async function runResearch() {
     db.from("research").select("*").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval).order("score", { ascending: false }).limit(6),
   ]);
   const seen = new Set<string>((known ?? []).map((r: { key: string }) => r.key));
+  // 13/12 (sélection sans hasard) : nombre de variantes déjà essayées sur ce marché ; le seuil du test monte avec lui
+  const trialsOf = () => Math.max(seen.size, stats.market[marketKey(m)]?.n ?? 0);
   const parents: Candidate[] = (best ?? []).filter((r: { score: number }) => r.score > 0)
     .map((r: ResearchRow) => ({ market: r.market, product: r.product, symbol: m.symbol, kind: r.kind, interval: m.interval, family: r.family, params: r.params }));
   const rnd = seeded(cycle * 7919 + Date.now() % 1000);
@@ -521,9 +525,9 @@ async function runResearch() {
       const key = candidateKey(v.c);
       if (seen.has(key)) continue;
       seen.add(key); proposed++;
-      const e = evaluate(v.c, candles, m, ctx);
+      const e = evaluate(v.c, candles, m, { ...ctx, trials: trialsOf() });
       ideas.push({ idea: pr.idea, verdict: e.verdict });
-      rows.push({ key, market: v.c.market, product: v.c.product, symbol: v.c.symbol, interval: v.c.interval, kind: v.c.kind, family: v.c.family, params: v.c.params, train: e.train, test: e.test, score: e.score, verdict: e.verdict, why: e.why, origin: "mathématicien", rationale: v.why });
+      rows.push({ key, market: v.c.market, product: v.c.product, symbol: v.c.symbol, interval: v.c.interval, kind: v.c.kind, family: v.c.family, params: v.c.params, train: e.train, test: { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor }, score: e.score, verdict: e.verdict, why: e.why, origin: "mathématicien", rationale: v.why });
     }
   }
   await db.from("math_insights").upsert({ key: `${m.product}|${m.kind}|${m.interval}`, updated_at: new Date().toISOString(), market: m.name, kind: m.kind, interval: m.interval, regime: insight.regime, hurst: insight.hurst, ac1: insight.ac1, half_life: insight.halfLife, significant: insight.significant, vr: insight.vr, note: insight.note, proposed,
@@ -547,7 +551,7 @@ async function runResearch() {
   // RE-VALIDATION (au lieu d'expirer au bout de 14 jours) : les stratégies retenues de ce marché sont rejouées chaque semaine sur
   // l'historique le plus récent ; celles qui ne tiennent plus sont « périmées », les autres (dont les confirmées en réel) restent.
   // Elle passe avant les idées nouvelles : garder les bonnes stratégies à jour compte plus.
-  const revalidated = await revalidate(m, candles, ctx, () => left() > RESEARCH_BUDGET_MS * 0.25).catch(() => [] as string[]);
+  const revalidated = await revalidate(m, candles, { ...ctx, trials: trialsOf() }, () => left() > RESEARCH_BUDGET_MS * 0.25).catch(() => [] as string[]);
   while (rows.length < RESEARCH_MAX && left() > 0 && tries < RESEARCH_MAX * 5) {
     tries++;
     // moitié améliorations des meilleures, moitié idées nouvelles
@@ -555,11 +559,11 @@ async function runResearch() {
     const key = candidateKey(c);
     if (seen.has(key)) continue;
     seen.add(key);
-    const e = evaluate(c, candles, m, ctx);
-    rows.push({ key, market: c.market, product: c.product, symbol: c.symbol, interval: c.interval, kind: c.kind, family: c.family, params: c.params, train: e.train, test: e.test, score: e.score, verdict: e.verdict, why: e.why, origin: "chercheur", rationale: null });
+    const e = evaluate(c, candles, m, { ...ctx, trials: trialsOf() });
+    rows.push({ key, market: c.market, product: c.product, symbol: c.symbol, interval: c.interval, kind: c.kind, family: c.family, params: c.params, train: e.train, test: { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor }, score: e.score, verdict: e.verdict, why: e.why, origin: "chercheur", rationale: null });
   }
   // chance ou talent : probabilité que le résultat sur la période jamais vue soit dû au hasard
-  for (const r of rows) { const luck = luckProbability(r.test, seen.size); if (luck != null) r.test = { ...r.test, luck }; }
+  for (const r of rows) { const luck = luckOf(r.test as { trades: number; meanPct?: number; sdPct?: number }, trialsOf()); if (luck != null) r.test = { ...r.test, luck }; } // 13/12 : essais cumulés du marché
   if (rows.length) {
     const { error } = await db.from("research").upsert(rows, { onConflict: "key", ignoreDuplicates: true });
     if (error) throw new Error(`recherche : ${error.message}`);
@@ -575,23 +579,32 @@ async function runResearch() {
   return { market: m.name, tested: rows.length, revalidated, promising: rows.filter((r) => r.verdict === "prometteuse").length, math: { regime: insight.regime, proposed: math.length, promising: math.filter((r) => r.verdict === "prometteuse").length }, learned, pilot };
 }
 
-async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: number) => boolean; extra?: Extra }, more: () => boolean): Promise<string[]> {
+async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: number) => boolean; extra?: Extra; trials?: number }, more: () => boolean): Promise<string[]> {
   const before = new Date(Date.now() - REVALIDATE.everyDays * 86_400_000).toISOString();
   const { data } = await db.from("research").select("*").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval)
     .neq("verdict", "rejetée").or(`validated_at.is.null,validated_at.lt.${before}`).order("score", { ascending: false }).limit(40);
   const paperBefore = new Date(Date.now() - PAPER.days * 86_400_000).toISOString(); // une stratégie au papier est revérifiée dès 3 jours
   const { data: paper } = await db.from("research").select("*").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval)
     .in("verdict", ["prometteuse", "à surveiller"]).is("validated_at", null).lt("created_at", paperBefore).order("score", { ascending: false }).limit(40);
-  const onPaper = ((paper ?? []) as ResearchRow[]).filter(doubtful).slice(0, REVALIDATE.perCycle); // 30/11 : tout réglage douteux en rodage, pas seulement « rebond »
+  const onPaper0 = ((paper ?? []) as ResearchRow[]).filter(doubtful).slice(0, REVALIDATE.perCycle); // 30/11 : tout réglage douteux en rodage, pas seulement « rebond »
+  // 13/12 (sélection sans hasard) : d'abord les lignes jugées avec l'ancienne porte (transition : les plans réels actuels sont
+  // rejugés), puis les « prometteuses » dont le papier n'est pas encore validé (revues tous les PAPER.days jours)
+  const { data: gate } = await db.from("research").select("*").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval)
+    .in("verdict", ["prometteuse", "à surveiller"]).order("score", { ascending: false }).limit(60);
+  const regate = ((gate ?? []) as ResearchRow[]).filter((r) => r.test.gate !== GATE.v || (r.verdict === "prometteuse" && !paperOk(paperOfRow(r)) && (r.validated_at ?? r.created_at) < paperBefore))
+    .sort((a, b) => Number(a.test.gate === GATE.v) - Number(b.test.gate === GATE.v) || Number(!!b.live?.trades) - Number(!!a.live?.trades)).slice(0, REVALIDATE.perCycle);
+  const onPaper = [...regate, ...onPaper0.filter((r) => !regate.some((x) => x.id === r.id))].slice(0, REVALIDATE.perCycle);
   const rows = [...onPaper, ...((data ?? []) as ResearchRow[]).filter((r) => !onPaper.some((x) => x.id === r.id))].filter((r) => r.verdict === "prometteuse" || r.verdict === "à surveiller")
-    .filter((r) => (r.validated_at ?? r.created_at) < (doubtful(r) && !r.validated_at ? paperBefore : before)).slice(0, REVALIDATE.perCycle);
+    .filter((r) => regate.some((x) => x.id === r.id) || (r.validated_at ?? r.created_at) < (doubtful(r) && !r.validated_at ? paperBefore : before)).slice(0, REVALIDATE.perCycle);
   const out: string[] = [];
   for (const r of rows) {
     if (!more()) break;
     const c: Candidate = { market: r.market, product: r.product, symbol: m.symbol, kind: r.kind, interval: m.interval, family: r.family, params: r.params };
     const e = evaluate(c, candles, m, ctx);
     const keep = e.verdict !== "rejetée" || (r.live?.confirmed && e.test.profitFactor >= 1);
-    const patch: Record<string, unknown> = { validated_at: new Date().toISOString(), train: e.train, test: { ...e.test, ...(r.test.luck != null ? { luck: r.test.luck } : {}) }, score: e.score };
+    // 13/12 : papier = trades entrés après la découverte du plan, rejoués avec les frais comptés deux fois (GATE.feeMult)
+    const paper = paperOf(simulate(c, candles, { ...m, feePct: m.feePct * GATE.feeMult }, ctx).log, Date.parse(r.created_at));
+    const patch: Record<string, unknown> = { validated_at: new Date().toISOString(), train: e.train, test: { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, paper, ...(e.test.luck == null && r.test.luck != null ? { luck: r.test.luck } : {}) }, score: e.score };
     if (keep) patch.verdict = e.verdict === "rejetée" ? r.verdict : e.verdict;
     else { patch.verdict = "périmée"; patch.why = `ne tient plus sur les données récentes (${e.why})`; out.push(`#${r.id} ${r.market} périmée`); }
     await db.from("research").update(patch).eq("id", r.id);
@@ -634,21 +647,25 @@ const QUALIFY = { minTestTrades: 5, minTestPF: 1.3, maxTestDD: 10, maxAgeDays: R
 const QUALIFY_AGGR = { minTestTrades: 4, minTestPF: 1.15, maxTestDD: 20, minTrainPF: 1.0, maxAgeDays: REVALIDATE.maxAgeDays };
 interface AgentSettings { aggressive: boolean; nerve: number; perps?: number; soft?: boolean }
 const agentSettings = (spotConfig: unknown): AgentSettings => { const c = loadConfig(spotConfig); return { aggressive: c.researchAggressive, nerve: c.nerve, perps: c.researchPerps, soft: c.extraSoft }; };
+/** 13/12 : papier d'une ligne du chercheur (écrit par la revalidation dans test.paper). */
+const paperOfRow = (r: ResearchRow) => (r.test as unknown as { paper?: { trades?: number; meanPct?: number } }).paper ?? null;
+/**
+ * 13/12 (SÉLECTION SANS HASARD, go de Ramos 13:20) : seule une ligne jugée avec la nouvelle porte (test ≥ 50 trades, seuil selon
+ * le nombre d'essais), passée sur papier (30 trades après sa découverte, frais ×2, gain moyen > 0) et non déclassée en réel
+ * peut piloter un bot. Extra souple et mode agressif n'assouplissent plus rien ; « V encadré » ne saute plus le papier.
+ */
 function qualifies(r: ResearchRow, a: AgentSettings = { aggressive: false, nerve: 1 }): boolean {
   if (r.family === "grille") return false; // 29/11 : la grille est suivie à blanc, jamais tradée en réel pour l'instant
   if (r.kind === "spot" && r.symbol && tooExpensive(r.symbol)) return false; // 29/11 : token trop cher à trader (aller-retour mesuré > 0,5 %)
   // « fraîche » = créée ou re-validée sur des données récentes depuis moins de 10 jours (re-validation chaque semaine)
   const young = Date.now() - Date.parse(r.validated_at ?? r.created_at) < QUALIFY.maxAgeDays * 86_400_000;
   if (!young || r.verdict === "déçue en réel" || r.verdict === "périmée" || r.live?.failed) return false;
+  if (!gatePassed(r)) return false; // 13/12 : sélection sans hasard (remplace extra souple, mode agressif et « V encadré »)
   if (!paperPassed(r) && !vFastTrack(r)) return false; // 28/11 rebond, 30/11 tout réglage douteux : d'abord revérifié sur des données nouvelles avant l'argent réel (sauf « V encadré »)
   if ((r.params as { hours?: string } | null)?.hours === "actives") return false;
   if (r.family === "orb" && (r.params as { session?: string } | null)?.session !== "utc") return false; // ORB Europe / Wall Street : muette le week-end // 24 h/24 demandé : pas de stratégie qui s'arrête la nuit et le week-end
   const luck = r.test.luck;
-  if (a.soft) { // mode extra souple : presque tout ce qui est positif sur la période jamais vue (risque divisé par 2 dans les bots)
-    const t0 = tempo(r); if (a.nerve === 0 && t0 > 1) return false; if (a.nerve === 3 && t0 < 2) return false;
-    return (r.test.trades ?? 0) >= EXTRA_SOFT.minTestTrades && (r.test.profitFactor ?? 0) >= EXTRA_SOFT.minTestPF && (r.test.maxDrawdownPct ?? 99) <= EXTRA_SOFT.maxTestDD
-      && (r.kind === "spot" || (r.train.profitFactor ?? 0) >= EXTRA_SOFT.minTrainPF); // perps : jamais une stratégie qui perd sur l'entraînement ; spot : contrôle retiré à la demande de Ramos (27/11)
-  }
+  // 13/12 : mode extra souple coupé (sélection sans hasard) : plus aucun critère assoupli
   if (luck != null && luck > (a.aggressive ? LUCK.rejectAggressive : LUCK.reject)) return false; // probablement de la chance
   const t = tempo(r);
   if (a.nerve === 0 && t > 1) return false;          // calme : pas de stratégie nerveuse
@@ -705,8 +722,9 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   if (!spotCfg.autopilot && !perpsCfg.autopilot) return "désactivé";
   // extra souple réglé bot par bot : chaque bot qualifie les stratégies avec SON réglage
   const A0 = agentSettings(bots.spot.config);
-  const AK = { spot: { ...A0, soft: spotCfg.extraSoft }, perps: { ...A0, soft: perpsCfg.extraSoft } };
-  const A = { ...A0, soft: spotCfg.extraSoft || perpsCfg.extraSoft };
+  // 13/12 (sélection sans hasard) : extra souple coupé, plus de repli sur une stratégie non validée
+  const AK = { spot: { ...A0, soft: false }, perps: { ...A0, soft: false } };
+  const A = { ...A0, soft: false };
   const { data } = A.soft ? await db.from("research").select("*").order("score", { ascending: false }).limit(600)
     : await db.from("research").select("*").neq("verdict", "rejetée").order("score", { ascending: false }).limit(300);
   const rows = (data ?? []) as ResearchRow[];
@@ -728,13 +746,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   const tw = await db.from("research").select("id, market, kind, family, interval, verdict, live").eq("verdict", "déçue en réel").limit(1000);
   const twins = (tw.error ? [] : tw.data ?? []) as TwinRow[], nowP = Date.now(), noTwin = (r: ResearchRow) => demotedTwin(r, twins, nowP) == null;
   let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r) && noTwin(r) && !weakIsolated(r, rows) /* 30/11 soir : faible ET isolée → écartée */).sort(pilotRank(A0, await liveRegimes(), (r) => tv(r).total));
-  if (A.soft) { // extra souple : si un bot n'a rien, il prend quand même la meilleure stratégie positive sur la période jamais vue
-    for (const kind of ["spot", "perps"] as const) {
-      if (!AK[kind].soft || good.some((r) => r.kind === kind)) continue;
-      const fallback = rows.filter((r) => r.kind === kind && (kind !== "spot" || !SPOT_SCALPING || r.interval === "15m") && softFallbackOk(kind, r.family) /* 10/12 (C2) : ni grille ni squeeze perps */ && r.verdict !== "déçue en réel" && r.verdict !== "périmée" && !r.live?.failed && noTwin(r) /* 6/12 (P1) */ && paperPassed(r) /* 30/11 : le rodage vaut aussi en extra souple */ && (r.test.returnPct ?? 0) > 0 && (r.test.trades ?? 0) >= 2 && (kind === "spot" || (r.train.profitFactor ?? 0) >= EXTRA_SOFT.minTrainPF)).slice(0, 3);
-      good = [...good, ...fallback];
-    }
-  }
+  // 13/12 : plus de repli « extra souple » quand un bot n'a aucune stratégie validée : il attend
   const changes: string[] = [];
   if (spotCfg.autopilot) {
     const spotRows = good.filter((r) => r.kind === "spot" && (!SPOT_SCALPING || r.interval === "15m")); // 30/11 soir : bot 1 dédié au scalping (15 min seulement)

@@ -1,0 +1,95 @@
+// SÉLECTION SANS HASARD (13/12, go de Ramos 13:20) — logique pure, testable.
+//
+// Constat (directeur, RECH 4) : 20 plans en réel annonçaient un PF de test médian de 3,9 ; en réel, PF ~0,1 à 0,3.
+// Cause : le dernier tiers (« jamais vu ») servait à la fois à CLASSER les variantes et à les JUGER, sur des milliers
+// d'essais, avec 8 trades (3 en extra souple). Les gagnants l'étaient souvent par hasard.
+//
+// Nouvelle porte :
+//  1. trois périodes : entraînement (1er tiers), validation (2e tiers : on classe et on choisit), test (3e tiers : verdict) ;
+//  2. test d'au moins GATE.minTestTrades trades, sinon « pas assez de trades », jamais « prometteuse » ;
+//  3. seuil relevé selon le nombre d'essais : probabilité de chance (meilleur de N essais) ≤ GATE.maxLuck ;
+//  4. extra souple coupé (index.ts) ;
+//  5. papier d'abord : GATE.paperTrades trades APRÈS la découverte du plan, frais comptés deux fois, gain moyen > 0 ;
+//  6. déclassement : dès GATE.demoteTrades trades réels, PF < GATE.demotePF ou R cumulé < GATE.demoteR → retiré du réel.
+
+export const GATE = {
+  v: 2,                 // version de la porte écrite dans test.gate : une ligne jugée avant (gate absent) est rejugée
+  minTestTrades: 50,    // trades exigés sur le test
+  minTestPF: 1.2,       // PF minimal sur le test (en plus de la chance)
+  minValidPF: 1.15,     // PF minimal sur la validation (période de choix)
+  maxLuck: 0.1,         // probabilité maximale que le meilleur de N essais fasse aussi bien par hasard
+  correlated: 20,       // essais voisins comptés comme un seul (même convention que LUCK.correlated)
+  paperTrades: 30,      // trades sur papier après la découverte
+  feeMult: 2,           // frais comptés deux fois sur papier
+  demoteTrades: 10, demotePF: 0.8, demoteR: -3,
+};
+
+/** Loi normale centrée réduite (Abramowitz-Stegun 7.1.26, erreur < 1,5e-7). */
+export function phi(x: number): number {
+  const z = Math.abs(x) / Math.SQRT2, t = 1 / (1 + 0.3275911 * z);
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-z * z);
+  return x >= 0 ? (1 + y) / 2 : (1 - y) / 2;
+}
+/** Nombre d'essais indépendants équivalents. */
+export const effTrials = (trials: number) => Math.max(1, trials / GATE.correlated);
+/** Probabilité que le meilleur de N essais sans aucun avantage atteigne ce t-stat : 1 − Φ(t)^N. */
+export function luckOf(s: { trades: number; meanPct?: number; sdPct?: number }, trials: number): number | null {
+  if (s.meanPct == null || s.sdPct == null || s.trades < 2) return null;
+  if (s.meanPct <= 0) return 1;
+  const t = s.sdPct > 0 ? s.meanPct / (s.sdPct / Math.sqrt(s.trades)) : 10;
+  return Math.round((1 - Math.pow(phi(t), effTrials(trials))) * 1000) / 1000;
+}
+/** t-stat exigé sur le test pour N essais (bissection) : il monte avec le nombre de variantes testées. */
+export function requiredT(trials: number): number {
+  const target = Math.pow(1 - GATE.maxLuck, 1 / effTrials(trials));
+  let lo = 0, hi = 10;
+  for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (phi(mid) >= target) hi = mid; else lo = mid; }
+  return Math.round(hi * 100) / 100;
+}
+
+export interface Seg { trades: number; profitFactor: number; meanPct?: number; sdPct?: number }
+/** Verdict du test, lu une seule fois : jamais utilisé pour classer. */
+export function testGate(test: Seg, valid: Seg, trials: number): { ok: boolean; why: string; luck: number | null } {
+  const luck = luckOf(test, trials);
+  if (test.trades < GATE.minTestTrades) return { ok: false, luck, why: `pas assez de trades sur le test (${test.trades}/${GATE.minTestTrades})` };
+  if (valid.profitFactor < GATE.minValidPF) return { ok: false, luck, why: `validation trop faible (PF ${round2(valid.profitFactor)} < ${GATE.minValidPF})` };
+  if (test.profitFactor < GATE.minTestPF) return { ok: false, luck, why: `test trop faible (PF ${round2(test.profitFactor)} < ${GATE.minTestPF})` };
+  if (luck == null || luck > GATE.maxLuck) return { ok: false, luck, why: `probablement de la chance (${luck ?? "?"} > ${GATE.maxLuck} pour ${Math.round(trials)} essais, t exigé ${requiredT(trials)})` };
+  return { ok: true, luck, why: `tient sur le test (${test.trades} trades, PF ${round2(test.profitFactor)}, chance ${luck} pour ${Math.round(trials)} essais)` };
+}
+const round2 = (x: number) => Math.round(x * 100) / 100;
+
+/** Papier : trades entrés APRÈS `sinceT` (données que le plan n'avait pas vues), simulés avec frais ×2. */
+export interface Paper { trades: number; meanPct: number; since: string; ok: boolean }
+export function paperOf(log: { t: number; t0?: number; pnlPct: number }[], sinceT: number): Paper {
+  const xs = log.filter((x) => (x.t0 ?? x.t) >= sinceT);
+  const mean = xs.length ? xs.reduce((a, x) => a + x.pnlPct, 0) / xs.length : 0;
+  return { trades: xs.length, meanPct: Math.round(mean * 10000) / 10000, since: new Date(sinceT).toISOString(), ok: xs.length >= GATE.paperTrades && mean > 0 };
+}
+export const paperOk = (p: { trades?: number; meanPct?: number } | null | undefined) => !!p && (p.trades ?? 0) >= GATE.paperTrades && (p.meanPct ?? 0) > 0;
+
+/** Porte complète d'une ligne du chercheur (pilote) : nouvelle porte, test ≥ 50 trades, chance ≤ seuil, papier validé, pas déclassée. */
+export function gatePassed(r: { verdict: string; test: Record<string, unknown>; live?: { failed?: boolean; demoted?: boolean } | null }): boolean {
+  const t = r.test as { gate?: number; trades?: number; luck?: number; paper?: { trades?: number; meanPct?: number } };
+  return r.verdict === "prometteuse" && t.gate === GATE.v && (t.trades ?? 0) >= GATE.minTestTrades && (t.luck ?? 1) <= GATE.maxLuck
+    && paperOk(t.paper) && !r.live?.failed && !r.live?.demoted;
+}
+/** Déclassement en réel : dès 10 trades, PF < 0,8 ou R cumulé < −3 R. `rs` = R de chaque trade quand il est connu. */
+export function demoted(pnl: number[], rs: (number | null)[]): boolean {
+  if (pnl.length < GATE.demoteTrades) return false;
+  const gw = pnl.filter((x) => x > 0).reduce((a, x) => a + x, 0), gl = -pnl.filter((x) => x <= 0).reduce((a, x) => a + x, 0);
+  const pf = gl > 0 ? gw / gl : gw > 0 ? 99 : 0;
+  const known = rs.filter((x): x is number => typeof x === "number" && Number.isFinite(x));
+  const rSum = known.reduce((a, x) => a + x, 0);
+  return pf < GATE.demotePF || (known.length >= GATE.demoteTrades && rSum < GATE.demoteR);
+}
+/** R d'un trade fermé, lu dans son détail (`sorties.r_atteint`), sinon null. */
+export function rOfTrade(detail: unknown): number | null {
+  const r = (detail as { sorties?: { r_atteint?: unknown } } | null)?.sorties?.r_atteint;
+  return typeof r === "number" && Number.isFinite(r) ? r : null;
+}
+/** Id du plan du chercheur dans la source d'un trade (« chercheur #123 · Perps SOL »). */
+export function planIdOf(source: string | null | undefined): number | null {
+  const m = /chercheur #(\d+)/.exec(source ?? "");
+  return m ? Number(m[1]) : null;
+}

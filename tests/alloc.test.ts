@@ -36,8 +36,8 @@ test("répartition : le mathématicien garde entre 15 et 50 % du temps", () => {
   assert.equal(mathShare(emptyStats(), "perps", "1h"), 0.5);
 });
 
-test("validation : 8 trades sur la période jamais vue pour « prometteuse »", () => {
-  assert.equal(VALID.minTestTrades, 8);
+test("validation : 50 trades sur le test pour « prometteuse » (13/12, sélection sans hasard ; 8 avant)", () => {
+  assert.equal(VALID.minTestTrades, 50);
 });
 
 test("mathématicien : en régime « hasard », seulement les idées valables partout (compression, ORB de minuit)", async () => {
