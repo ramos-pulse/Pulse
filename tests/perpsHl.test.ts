@@ -231,7 +231,11 @@ test("simulation : ouverture, stop chez Hyperliquid, stop suiveur, stop déclenc
   hl.ledger.push({ time: Date.now() + 1, delta: { type: "deposit", usdc: "20" } }); hl.cash += 20;
   await runHlTick(s as never);
   assert.equal(Number(b.start_value_usd), start + 20);
-  assert.equal(alerts.length, 0, alerts.join(" | "));
+  // 13/12 (copilote) : la seule alerte permise est celle du copilote, une seule fois pour ce trade monté au-delà de +1 R
+  const cop = alerts.filter((a) => a.startsWith("Copilote"));
+  assert.equal(cop.length, 1, cop.join(" | "));
+  assert.equal(alerts.length - cop.length, 0, alerts.join(" | "));
+  assert.ok((close.detail as { copilote?: { r: number } } | undefined)?.copilote?.r != null, "trace du copilote dans le détail de la fermeture");
 });
 
 function reset() {

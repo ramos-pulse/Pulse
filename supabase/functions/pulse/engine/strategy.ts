@@ -593,6 +593,7 @@ export interface Position {
   closeFails?: number;       // 6/12 (T1) : nombre de fermetures refusées
   snaps?: [number, number][]; // 6/12 (accord 9) : instantanés [heure, prix], toutes les 15 min, 48 au plus (observation)
   iaP?: number;              // 29/11 : avis de l'IA prédictive à l'entrée (probabilité, sur papier)
+  copilote?: { at: number; r: number }; // 13/12 : alerte « copilote » envoyée (heure, R atteint), une seule par trade
   peak?: number;             // 29/11 : meilleur prix atteint depuis l'entrée (apprentissage des sorties)
   recul?: { pic_R: number; r_sortie: number }; // 8/12 (P7) : noté à la fermeture « recul » (pic et R au moment de la décision)
   trough?: number;           // 29/11 : pire prix atteint depuis l'entrée (relevé à chaque passage)
