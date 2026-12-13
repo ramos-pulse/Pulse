@@ -15,9 +15,9 @@
 /**
  * RÉGLAGE DE RAMOS — nombre de trades sur papier exigés avant le réel (13/12). Un plan validé par la porte doit faire ce
  * nombre de trades APRÈS sa découverte, frais comptés deux fois, avec un gain moyen positif. Plus bas = réel plus tôt mais
- * plus de hasard ; plus haut = plus sûr mais plus lent (~6 semaines à 30 au rythme médian de 22 trades par mois).
+ * plus de hasard ; plus haut = plus sûr mais plus lent (~3 semaines à 15 au rythme médian de 22 trades par mois).
  */
-export const PAPER_TRADES = 30;
+export const PAPER_TRADES = 15; // 13/12 15:06 : choix de Ramos (30 avant)
 
 export const GATE = {
   v: 2,                 // version de la porte écrite dans test.gate : une ligne jugée avant (gate absent) est rejugée

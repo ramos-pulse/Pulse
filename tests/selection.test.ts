@@ -50,12 +50,12 @@ test("sélection (13/12) : seuil relevé avec le nombre d'essais", () => {
   assert.equal(testGate({ ...s, profitFactor: 1.6 }, { trades: 50, profitFactor: 1.3 }, 20).ok, true);
   assert.match(testGate({ trades: 16, profitFactor: 3.9, meanPct: 1, sdPct: 1 }, { trades: 20, profitFactor: 2 }, 20).why, /pas assez de trades/);
 });
-test("sélection (13/12) : papier = trades entrés après la découverte, 30 au moins, gain moyen > 0", () => {
+test("sélection (13/12) : papier = trades entrés après la découverte, PAPER_TRADES au moins, gain moyen > 0", () => {
   const since = 1_000_000;
   const log = Array.from({ length: 40 }, (_, i) => ({ t0: since - 10 * 3_600_000 + i * 3_600_000, t: since + i * 3_600_000, pnlPct: i % 2 ? 0.4 : -0.3 }));
   const p = paperOf(log, since);
   assert.equal(p.trades, 30); assert.ok(p.ok && paperOk(p));
-  assert.equal(paperOf(log.slice(0, 35), since).ok, false, "25 trades après la découverte : pas encore");
+  assert.equal(paperOf(log.slice(0, 10 + PAPER_TRADES - 1), since).ok, false, "PAPER_TRADES − 1 trades après la découverte : pas encore");
   assert.equal(paperOf(log.map((x) => ({ ...x, pnlPct: x.pnlPct - 0.1 })), since).ok, false, "gain moyen négatif");
   assert.equal(paperOk(null), false);
 });
@@ -108,7 +108,7 @@ test("déclassement (13/12) : sur 30 trades, un vrai plan (PF 1,3) est gardé bi
   assert.ok(bad > 0.7, `plan perdant abandonné ${Math.round(bad * 100)} %`);
 });
 test("papier (13/12, tour 2) : le nombre de trades de papier est une constante visible et réglable (PAPER_TRADES)", () => {
-  assert.equal(PAPER_TRADES, 30);
+  assert.equal(PAPER_TRADES, 15, "choix de Ramos du 13/12 (15:06)");
   assert.equal(GATE.paperTrades, PAPER_TRADES, "la porte lit la constante");
   const since = 1_000, log = Array.from({ length: PAPER_TRADES }, (_, i) => ({ t: since + i, pnlPct: 0.2 }));
   assert.equal(paperOf(log.slice(1), since).ok, false, "PAPER_TRADES − 1 : pas encore");
