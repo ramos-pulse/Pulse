@@ -20,7 +20,7 @@ import { fundingHistory } from "../supabase/functions/pulse/engine/funding.ts";
 import { HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
 import { isSetup, needsFunding, sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
 import { INTERVAL_MS, RECUL, type Candle, type Interval } from "../supabase/functions/pulse/engine/strategy.ts";
-import { calage, REJEU, replayPlan, summarizeReplay, variantOf, VARIANTS, type RealTrade, type ReplayPlan, type ReplayTrade } from "../supabase/functions/pulse/engine/rejeu.ts";
+import { calage, parTranche, REJEU, replayPlan, summarizeReplay, variantOf, VARIANTS, type RealTrade, type ReplayPlan, type ReplayTrade } from "../supabase/functions/pulse/engine/rejeu.ts";
 
 const arg = (k: string) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
 const flag = (k: string) => process.argv.includes(k);
@@ -114,6 +114,8 @@ async function main() {
     const b = [...S, ...tot].find((x) => x.family === s.family && x.variant === "base");
     if (b) console.log(`${s.family} | ${s.variant} | n ${s.n - b.n >= 0 ? "+" : ""}${s.n - b.n} | somme R ${fmtR(s.sumR - b.sumR)} | PF ${b.pf ?? "∞"} → ${s.pf ?? "∞"}`);
   }
+  console.log("--- par tranche horaire (UTC, heure d'entrée ; « après » = hors échantillon) ---\ntranche | variante | n | PF | R moyen | somme R | % gagnants");
+  for (const s of parTranche(all)) console.log(`${s.family} | ${s.variant} | ${s.n} | ${s.pf ?? "∞"} | ${fmtR(s.avgR)} | ${fmtR(s.sumR)} | ${s.winRate}`);
   const dated = all.filter((t) => t.oos != null);
   if (dated.length) {
     console.log("--- avant / après la validation du plan (après = hors échantillon) ---\nfamille | variante | n | PF | R moyen | somme R | % gagnants");

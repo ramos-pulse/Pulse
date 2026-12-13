@@ -71,6 +71,8 @@ export const VARIANTS: Variant[] = [
   { id: "confirm2", label: "une bougie close de confirmation en plus (shorts : 1 ; longs : 2 avec E-L)", confirm: 1 },
   { id: "tendance4h", label: "seulement dans le sens de la tendance 4 h (EMA 20)", accept: (x) => trend4h(x.win) === (x.side === "long" ? 1 : -1) },
   { id: "nuit", label: "aucune entrée décidée entre 00 h et 08 h UTC", accept: (x) => new Date(x.t).getUTCHours() >= 8 },
+  // 13/12 soir (demande du directeur) : les trades réels ouverts entre 16 h et 24 h UTC perdent le plus ; on coupe cette tranche
+  { id: "soir", label: "aucune entrée décidée entre 16 h et 24 h UTC", accept: (x) => new Date(x.t).getUTCHours() < 16 },
   { id: "ech1", label: "objectif +30 % du collatéral, stop remonté à +3 % dès +10 %", exit: { tpCol: 0.3, lockAtCol: 0.1, lockCol: 0.03 } },
   { id: "tp30", label: "objectif +30 % du collatéral", exit: { tpCol: 0.3 } },
   { id: "tp22", label: "objectif +22 % du collatéral", exit: { tpCol: 0.22 } },
@@ -193,6 +195,17 @@ export function summarizeReplay(trades: ReplayTrade[]): FamilySummary[] {
     const sum = xs.reduce((s, x) => s + x.r, 0);
     return { family, variant, n: xs.length, pf: loss > 0 ? Math.round((win / loss) * 100) / 100 : win > 0 ? null : 0, avgR: Math.round((sum / xs.length) * 1000) / 1000, sumR: Math.round(sum * 100) / 100, winRate: Math.round((xs.filter((x) => x.r > 0).length / xs.length) * 100) };
   }).sort((a, b) => a.family.localeCompare(b.family) || a.variant.localeCompare(b.variant));
+}
+
+/** 13/12 soir : tranche de 8 h (UTC) de l'heure d'ENTRÉE d'un trade. */
+export type Tranche = "00-08" | "08-16" | "16-24";
+export function trancheOf(t: number): Tranche { const h = new Date(t).getUTCHours(); return h < 8 ? "00-08" : h < 16 ? "08-16" : "16-24"; }
+/** 13/12 soir : résumé par tranche horaire (toutes familles), puis par tranche avant / après la validation du plan (trades datés seulement). */
+export function parTranche(trades: ReplayTrade[]): FamilySummary[] {
+  return [
+    ...summarizeReplay(trades.map((t) => ({ ...t, family: trancheOf(t.t) }))),
+    ...summarizeReplay(trades.filter((t) => t.oos != null).map((t) => ({ ...t, family: `${trancheOf(t.t)} ${t.oos ? "après" : "avant"}` }))),
+  ];
 }
 
 // ---------------------------------------------------------------------------------------------------
