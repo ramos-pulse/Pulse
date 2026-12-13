@@ -10,7 +10,7 @@
 //  3. seuil relevé selon le nombre d'essais : probabilité de chance (meilleur de N essais) ≤ GATE.maxLuck ;
 //  4. extra souple coupé (index.ts) ;
 //  5. papier d'abord : GATE.paperTrades trades APRÈS la découverte du plan, frais comptés deux fois, gain moyen > 0 ;
-//  6. déclassement : dès GATE.demoteTrades trades réels, PF < GATE.demotePF ou R cumulé < GATE.demoteR → retiré du réel.
+//  6. déclassement : R cumulé < GATE.demoteR dès GATE.demoteTrades trades réels, ou PF < GATE.demotePF dès GATE.demotePFTrades → retiré du réel.
 
 export const GATE = {
   v: 2,                 // version de la porte écrite dans test.gate : une ligne jugée avant (gate absent) est rejugée
@@ -21,7 +21,8 @@ export const GATE = {
   correlated: 20,       // essais voisins comptés comme un seul (même convention que LUCK.correlated)
   paperTrades: 30,      // trades sur papier après la découverte
   feeMult: 2,           // frais comptés deux fois sur papier
-  demoteTrades: 10, demotePF: 0.8, demoteR: -3,
+  demoteTrades: 10, demoteR: -5,   // 13/12 (correction b du directeur) : R cumulé < −5 R dès 10 trades (−3 déclassait 42 % des vrais plans à PF 1,3)
+  demotePFTrades: 20, demotePF: 0.8, // PF < 0,8 seulement à partir de 20 trades (trop de bruit à 10)
 };
 
 /** Loi normale centrée réduite (Abramowitz-Stegun 7.1.26, erreur < 1,5e-7). */
@@ -74,14 +75,14 @@ export function gatePassed(r: { verdict: string; test: Record<string, unknown>; 
   return r.verdict === "prometteuse" && t.gate === GATE.v && (t.trades ?? 0) >= GATE.minTestTrades && (t.luck ?? 1) <= GATE.maxLuck
     && paperOk(t.paper) && !r.live?.failed && !r.live?.demoted;
 }
-/** Déclassement en réel : dès 10 trades, PF < 0,8 ou R cumulé < −3 R. `rs` = R de chaque trade quand il est connu. */
+/** Déclassement en réel : R cumulé < −5 R dès 10 trades, ou PF < 0,8 dès 20 trades. `rs` = R de chaque trade quand il est connu. */
 export function demoted(pnl: number[], rs: (number | null)[]): boolean {
   if (pnl.length < GATE.demoteTrades) return false;
   const gw = pnl.filter((x) => x > 0).reduce((a, x) => a + x, 0), gl = -pnl.filter((x) => x <= 0).reduce((a, x) => a + x, 0);
   const pf = gl > 0 ? gw / gl : gw > 0 ? 99 : 0;
   const known = rs.filter((x): x is number => typeof x === "number" && Number.isFinite(x));
   const rSum = known.reduce((a, x) => a + x, 0);
-  return pf < GATE.demotePF || (known.length >= GATE.demoteTrades && rSum < GATE.demoteR);
+  return (pnl.length >= GATE.demotePFTrades && pf < GATE.demotePF) || (known.length >= GATE.demoteTrades && rSum < GATE.demoteR);
 }
 /** R d'un trade fermé, lu dans son détail (`sorties.r_atteint`), sinon null. */
 export function rOfTrade(detail: unknown): number | null {
@@ -93,3 +94,10 @@ export function planIdOf(source: string | null | undefined): number | null {
   const m = /chercheur #(\d+)/.exec(source ?? "");
   return m ? Number(m[1]) : null;
 }
+/**
+ * 13/12 : l'ancienne règle du réel (LIVE : PF < 0,8 dès 6 trades, PF < 0,3 dès 4) abandonnait 53 % des vrais plans à PF 1,3
+ * sur 30 trades, avant même le déclassement. Un plan passé par la nouvelle porte (test.gate = GATE.v, papier validé) n'est
+ * retiré du réel que par `demoted` ; les lignes de l'ancienne porte gardent l'ancienne règle.
+ */
+export const liveFailed = (earlyFail: boolean, isDemoted: boolean, gate: number | undefined): boolean =>
+  gate === GATE.v ? isDemoted : earlyFail || isDemoted;
