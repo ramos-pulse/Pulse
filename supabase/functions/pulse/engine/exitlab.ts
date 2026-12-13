@@ -40,7 +40,8 @@ export const AB_RULES: Rule[] = [
  * (perdants au rejeu) ; les anciennes lignes qui les portent restent valables (loadRetro n'exige que les clés ci-dessous).
  */
 export const RETRO_RULES: Rule[] = [
-  ...AB_RULES,
+  // 13/12 (go de Ramos, 3A) : suiv25, suiv3, recul50 et be07 retirés d'exit_retro (perdants au rejeu) ; ils restent au labo (AB_RULES).
+  ...AB_RULES.filter((r) => r.id === "recul40"),
   { id: "echec3", label: "sortie si +0,3 R pas atteint en 3 bougies", echec: { bars: 3, minR: 0.3 } },
   { id: "echec4", label: "sortie si +0,3 R pas atteint en 4 bougies", echec: { bars: 4, minR: 0.3 } },
 ];
@@ -181,8 +182,7 @@ const r3 = (x: number) => Math.round(x * 1000) / 1000;
 /** 10/12 (P1, accord) : entrée sur repli, en rejeu rétroactif seulement (aucun ordre réel, jamais dans RULES ni AB_RULES).
  *  Comparée en paires avec l'entrée immédiate (base) dans exit_retro. */
 export const ENTRY_RULES = [
-  { id: "e_conf", label: "entrée si la bougie suivante clôture dans le bon sens" },
-  { id: "e_repli", label: "entrée limite sur un repli de 0,3 ATR (4 bougies)" },
+  // 13/12 (go de Ramos, 3A) : e_conf et e_repli retirés d'exit_retro (perdants) ; entryReplay garde ses modes conf et repli.
   { id: "e_conf_k", label: "entrée confirmée, taille réelle (perte au stop = 1 R)" }, // 10/12 tour 2 (T1)
 ] as const;
 export const ENTRY_LAB = { pullAtr: 0.3, validBars: 4 };
@@ -226,7 +226,6 @@ export function retroRow(id: string, t: ExitTrade, candles: Candle[] | null, sta
   if (!maxBars) return null;
   const r: Record<string, number> = {};
   for (const rule of RETRO_RULES) r[rule.id] = r3(replay(candles, t, rule, maxBars, start)); // 10/12 tour 2 (P2) : AB_RULES + échec
-  r.e_conf = r3(entryReplay(candles, t, start, maxBars, "conf")); r.e_repli = r3(entryReplay(candles, t, start, maxBars, "repli")); // 10/12 (P1)
   r.e_conf_k = r3(entryReplay(candles, t, start, maxBars, "conf_k")); // 10/12 tour 2 (T1)
   const base = r3(replay(candles, t, null, maxBars, start));
   return { id, iv, family: t.family, side: t.side, base, r };

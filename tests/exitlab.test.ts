@@ -303,7 +303,7 @@ test("P1 — entrée sur repli : sans repli → 0 ; repli exécuté → R recalc
   assert.ok(Math.abs(entryReplay(mir, { ...t, side: "short" }, start, 384, "repli") - rRepli) < 1e-9, "short symétrique");
   // limite au-delà du stop (risque < 0,3 ATR) : pas d'entrée valable
   assert.equal(entryReplay(dip, { ...t, risk: 0.005 }, start, 384, "repli"), 0);
-  assert.deepEqual(ENTRY_RULES.map((r) => r.id), ["e_conf", "e_repli", "e_conf_k"]); // 10/12 tour 2 (T1)
+  assert.deepEqual(ENTRY_RULES.map((r) => r.id), ["e_conf_k"]); // 10/12 tour 2 (T1) ; 13/12 (3A) : e_conf et e_repli retirés
   assert.ok(!RULES.some((r) => r.id.startsWith("e_")) && !AB_RULES.some((r) => r.id.startsWith("e_")), "papier seulement : jamais dans RULES ni AB_RULES");
 });
 test("P1 — anciennes lignes du rejeu sans entrée sur repli : rejouées au cycle suivant", () => {
@@ -440,7 +440,7 @@ test("T4 — 30 trades par cycle pendant le rattrapage du 10/12, puis 12", () =>
 // 10/12 tour 2 (T2 « alléger le rejeu », go de Ramos 12:38) : tp1, moitie15, moitie2, E1 et recul40_px retirés d'exit_retro.
 const RETIRES = ["tp1", "moitie15", "moitie2", "e1", "recul40_px"];
 test("T2 alléger — les règles retirées ne sont plus calculées ; base, recul40, echec3, echec4, e_conf_k gardés", () => {
-  assert.deepEqual(RETRO_RULES.map((r) => r.id), ["suiv25", "suiv3", "recul40", "recul50", "be07", "echec3", "echec4"]);
+  assert.deepEqual(RETRO_RULES.map((r) => r.id), ["recul40", "echec3", "echec4"]); // 13/12 (3A)
   const c = pathR([[0, 0, 0, 0], [0, 1.2, 0, 1], [1, 1, -1.5, -1.5]]), row = retroRow("1", { ...L0, openedAt: 30 * H }, c, 20, "1h")!;
   for (const id of RETIRES) assert.equal(row.r[id], undefined, id);
   for (const id of ["recul40", "echec3", "echec4", "e_conf_k"]) assert.equal(typeof row.r[id], "number", id);
@@ -453,4 +453,14 @@ test("T2 alléger — une ligne qui porte encore les anciennes clés est gardée
   const st = loadRetro({ rows: [old, neu], skip: [] });
   assert.deepEqual(st.rows.map((x) => x.id), ["1", "2"], "ancienne et nouvelle ligne gardées");
   assert.equal(retroTodo([{ id: 1 }, { id: 2 }], new Set(st.rows.map((x) => x.id))).length, 0, "rien à rejouer");
+});
+
+// 13/12 (go de Ramos, 3A) : suiv25, suiv3, recul50, be07, e_conf et e_repli retirés d'exit_retro ; les lignes déjà faites restent valables.
+test("3A — règles perdantes retirées du rejeu : plus calculées, anciennes lignes gardées, labo intact", () => {
+  const c = pathR([[0, 0, 0, 0], [0, 1.2, 0, 1], [1, 1, -1.5, -1.5]]), row = retroRow("1", { ...L0, openedAt: 30 * H }, c, 20, "1h")!;
+  for (const id of ["suiv25", "suiv3", "recul50", "be07", "e_conf", "e_repli"]) assert.equal(row.r[id], undefined, id);
+  for (const id of ["recul40", "echec3", "echec4", "e_conf_k"]) assert.equal(typeof row.r[id], "number", id);
+  const ancienne = { id: "9", iv: "1h", family: "tendance", side: "long" as const, base: 1, r: { ...ALL0(), suiv25: 0.5, be07: 0, e_conf: 1, e_repli: 0 } };
+  assert.equal(loadRetro({ rows: [ancienne], skip: [] }).rows.length, 1, "ligne avec les anciennes clés : gardée, pas rejouée");
+  assert.ok(["suiv25", "suiv3", "recul50", "be07"].every((id) => AB_RULES.some((r) => r.id === id)), "le labo (AB_RULES) n'est pas touché");
 });
