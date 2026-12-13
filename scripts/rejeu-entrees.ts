@@ -10,13 +10,17 @@
 // --bougies: dossier de bougies déjà téléchargées (<COIN>-<iv>.json, et <COIN>-funding.json) : rejeu sans réseau.
 // Sortie : une ligne par entrée rejouée, puis le résumé par famille et variante (n, PF, R moyen), puis l'écart à la base.
 // Ajouter une variante : une entrée dans VARIANTS (engine/rejeu.ts), puis --variants base,<id>.
+// 13/12 v2 : --reels reels.json (trades réels du bot 2 : t, asset, family, side, r, entree, risque, qui, reason, iv) → section
+// « calage » : part retrouvée, R réel contre R rejeu, écart décomposé et cause principale (fenêtre --calage-jours, 30 par défaut).
+// Plans avec « since » (date de validation) → résultats avant / après la validation (hors échantillon).
+// Levier par marché lu dans la méta publique Hyperliquid (sorties en % du collatéral) ; à défaut REJEU.maxLev.
 import { readFileSync, existsSync } from "node:fs";
-import { hlCandles } from "../supabase/functions/pulse/engine/hyperliquid.ts";
+import { hlAsset, hlCandles } from "../supabase/functions/pulse/engine/hyperliquid.ts";
 import { fundingHistory } from "../supabase/functions/pulse/engine/funding.ts";
 import { HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
 import { isSetup, needsFunding, sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
 import { INTERVAL_MS, RECUL, type Candle, type Interval } from "../supabase/functions/pulse/engine/strategy.ts";
-import { REJEU, replayPlan, summarizeReplay, variantOf, VARIANTS, type ReplayPlan, type ReplayTrade } from "../supabase/functions/pulse/engine/rejeu.ts";
+import { calage, REJEU, replayPlan, summarizeReplay, variantOf, VARIANTS, type RealTrade, type ReplayPlan, type ReplayTrade } from "../supabase/functions/pulse/engine/rejeu.ts";
 
 const arg = (k: string) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
 const flag = (k: string) => process.argv.includes(k);
@@ -40,8 +44,24 @@ export function plansFrom(raw: unknown): ReplayPlan[] {
     if (!asset || family === "grille") continue;
     const params = family === "tendance" ? (r.params as ReplayPlan["params"]) : isSetup(family) ? sanitizeSetup(family, r.params) : null;
     if (!params) continue;
+    const since = r.since != null ? (typeof r.since === "number" ? r.since : Date.parse(String(r.since))) : NaN;
     if (!out.some((x) => x.asset === asset && x.family === family && x.interval === interval && JSON.stringify(x.params) === JSON.stringify(params)))
-      out.push({ asset, family: family as ReplayPlan["family"], params, interval });
+      out.push({ asset, family: family as ReplayPlan["family"], params, interval, ...(Number.isFinite(since) ? { since } : {}) });
+  }
+  return out;
+}
+
+/** 13/12 v2 : trades réels lus dans un JSON (diag) ; heure ISO ou ms, marché « hl:X » accepté, R manquant = null. */
+export function reelsFrom(raw: unknown): RealTrade[] {
+  const out: RealTrade[] = [];
+  const num = (x: unknown) => (x == null || x === "" ? null : Number.isFinite(Number(x)) ? Number(x) : null);
+  for (const r of (Array.isArray(raw) ? raw : []) as Record<string, unknown>[]) {
+    const t = typeof r.t === "number" ? r.t : Date.parse(String(r.t)), side = r.side === "long" || r.side === "short" ? r.side : null;
+    const asset = String(r.asset ?? r.market ?? "").replace(/^hl:/, "");
+    if (!Number.isFinite(t) || !side || !asset) continue;
+    const entry = num(r.entree ?? r.entry), risk = num(r.risque ?? r.risk);
+    out.push({ t, asset, family: r.family ? String(r.family) : "tendance", side, r: num(r.r), ...(entry != null ? { entry } : {}), ...(risk != null ? { risk } : {}),
+      qui: r.qui === "main" ? "main" : "bot", ...(r.reason != null ? { reason: String(r.reason) } : {}), iv: r.iv === "15m" ? "15m" : "1h" });
   }
   return out;
 }
@@ -64,6 +84,8 @@ async function main() {
   const end = Math.floor(Date.now() / 900_000) * 900_000, from = end - days * 86_400_000;
   const btc1h = await candlesOf("BTC", "1h", days * 24 + REJEU.window + 10, end).catch(() => []);
   const all: ReplayTrade[] = [], notes: string[] = [];
+  const reels = arg("--reels") ? reelsFrom(JSON.parse(readFileSync(arg("--reels")!, "utf8"))) : null;
+  const runs = reels && !variants.some((v) => v.id === "base") ? [variantOf("base")!, ...variants] : variants; // le calage se fait sur la base
   for (const plan of plans) {
     const bar = INTERVAL_MS[plan.interval], want = Math.ceil((end - from) / bar) + REJEU.window;
     let c: Candle[];
@@ -73,7 +95,8 @@ async function main() {
     if (start > from + 86_400_000) notes.push(`${plan.asset} ${plan.interval} : rejeu sur ${((end - start) / 86_400_000).toFixed(0)} j (Hyperliquid garde 5 000 bougies)`);
     const extra = needsFunding(plan.family, plan.params) ? { funding: await fundingOf(plan.asset, c[0]!.t - 86_400_000, end) } : undefined;
     if (extra && !extra.funding.length) notes.push(`${plan.asset} : historique du funding indisponible, la famille funding n'y donnera aucun signal`);
-    for (const v of variants) all.push(...replayPlan(plan, c, { feePct: fee, from: start, btc1h, extra, ...(flag("--recul") ? { recul: { ...RECUL, on: true } } : {}) }, v));
+    const maxLev = (await hlAsset(plan.asset).catch(() => null))?.maxLeverage ?? REJEU.maxLev;
+    for (const v of runs) all.push(...replayPlan(plan, c, { feePct: fee, from: start, btc1h, extra, maxLev, ...(flag("--recul") ? { recul: { ...RECUL, on: true } } : {}) }, v));
   }
   console.log(`rejeu des entrées : ${plans.length} plan(s), ${days} j, frais ${(fee * 100).toFixed(3)} % par côté, variantes ${variants.map((v) => v.id).join(", ")}`);
   for (const n of notes) console.log(`note : ${n}`);
@@ -90,6 +113,22 @@ async function main() {
   for (const s of [...S, ...tot].filter((x) => x.variant !== "base")) {
     const b = [...S, ...tot].find((x) => x.family === s.family && x.variant === "base");
     if (b) console.log(`${s.family} | ${s.variant} | n ${s.n - b.n >= 0 ? "+" : ""}${s.n - b.n} | somme R ${fmtR(s.sumR - b.sumR)} | PF ${b.pf ?? "∞"} → ${s.pf ?? "∞"}`);
+  }
+  const dated = all.filter((t) => t.oos != null);
+  if (dated.length) {
+    console.log("--- avant / après la validation du plan (après = hors échantillon) ---\nfamille | variante | n | PF | R moyen | somme R | % gagnants");
+    for (const s of summarizeReplay(dated.map((t) => ({ ...t, family: `${t.oos ? "après" : "avant"} ${t.family}` })))) console.log(`${s.family} | ${s.variant} | ${s.n} | ${s.pf ?? "∞"} | ${fmtR(s.avgR)} | ${fmtR(s.sumR)} | ${s.winRate}`);
+  }
+  if (reels) {
+    const k = calage(reels, all, { from: end - Number(arg("--calage-jours") ?? 30) * 86_400_000, to: end });
+    const withR = k.rows.filter((x) => x.rep && x.real.r != null).length;
+    console.log(`--- calage sur les trades réels (base, R au prix de sortie, sans frais) ---`);
+    console.log(`calage : ${k.n} trades réels, ${k.found} retrouvés (${k.n ? Math.round((k.found / k.n) * 100) : 0} %) à une bougie près ; ${k.doublons} doublon(s) du rejeu écarté(s)`);
+    console.log(`retrouvés : R réel ${fmtR(k.realFound)} | R rejeu ${fmtR(k.repFound)} | écart moyen ${withR ? fmtR((k.repFound - k.realFound) / withR) : "—"} R par trade`);
+    console.log(`écart total rejeu − réel : ${fmtR(k.gap)} R = ${k.parts.map((p) => `${p.id} ${fmtR(p.r)} (${p.n})`).join(" | ")}`);
+    console.log(`cause principale : ${k.cause.label} (${fmtR(k.cause.r)} R)`);
+    console.log("date | actif | famille | côté | qui | R réel | R rejeu | Δ entrée R | sortie réelle | sortie rejeu");
+    for (const w of k.rows) console.log(`${new Date(w.real.t).toISOString().slice(0, 16).replace("T", " ")} | ${w.real.asset} | ${w.real.family} | ${w.real.side} | ${w.real.qui ?? "bot"} | ${w.real.r != null ? fmtR(w.real.r) : "?"} | ${w.rep ? fmtR(w.rep.rExit) : "absent"} | ${w.rep ? fmtR(w.entryGapR ?? 0) : "—"} | ${w.real.reason ?? "?"} | ${w.rep?.reason ?? "—"}`);
   }
 }
 if (import.meta.url === `file://${process.argv[1]}`) main().catch((e) => { console.log(`rejeu impossible : ${(e as Error).message.slice(0, 120)}`); process.exit(1); });
