@@ -93,3 +93,17 @@ export function planIdOf(source: string | null | undefined): number | null {
   const m = /chercheur #(\d+)/.exec(source ?? "");
   return m ? Number(m[1]) : null;
 }
+
+/**
+ * HISTORIQUE DU CHERCHEUR (13/12, relecture du directeur, correction 1). Avec 2 160 bougies 1h, le test (dernier tiers)
+ * ne dure que 30 jours : aucune ligne n'atteint GATE.minTestTrades. Le perps 1h passe à 4 800 bougies (200 jours, test
+ * d'environ 67 jours), sous la limite de Hyperliquid (seules les 5 000 dernières bougies sont servies). Spot et 15m
+ * inchangés (le 15m est déjà plafonné par Hyperliquid à ~5 000 bougies, soit ~17 jours de test).
+ */
+export const HL_MAX_CANDLES = 5000;
+type Iv = "1h" | "15m";
+const HISTORY_BASE: Record<Iv, number> = { "1h": 2160, "15m": 5760 };
+const HISTORY_PERPS: Record<Iv, number> = { "1h": 4800, "15m": 5760 };
+export const historyOf = (kind: "spot" | "perps", iv: Iv): number => (kind === "perps" ? HISTORY_PERPS : HISTORY_BASE)[iv];
+/** Minimum pour étudier un marché : inchangé (60 % de l'ancien historique), pour ne pas écarter les perps récents. */
+export const historyMin = (iv: Iv): number => Math.round(HISTORY_BASE[iv] * 0.6);

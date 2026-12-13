@@ -18,7 +18,7 @@ import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffo
 import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webpush.ts";
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
-import { GATE, demoted, gatePassed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
+import { GATE, demoted, gatePassed, historyMin, historyOf, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
 import { BOT1, bot1Agent, tickKinds } from "./engine/bot1.ts";
@@ -416,8 +416,7 @@ const PERPS_COSTS = { jupiter: { feePct: 0.0012, hourlyCost: 0.00008 }, hyperliq
 let TCA_NOW: TcaSummary | null = null;
 const perpsResearchMarkets = (): Market[] => INTERVALS.flatMap((interval) => perpsMarkets().map((a) => ({ name: `Perps ${a.asset}${interval === "15m" ? " · 15 min" : ""}`, product: a.candles, symbol: a.asset,
   kind: "perps" as const, interval, ...PERPS_COSTS[onHl() ? "hyperliquid" : "jupiter"], ...(onHl() ? { feePct: researchFee(HL_RESEARCH_FEE, a.feePct, TCA_NOW) } : {}), cap: PERPS_RULES.maxLeverage })));
-/** Historique utilisé : 90 jours en 1 h, 60 jours en 15 min (2/3 pour régler, 1/3 jamais vu pour valider : 20 jours en 15 min). */
-const HISTORY: Record<Interval, number> = { "1h": 2160, "15m": 5760 };
+/** Historique utilisé : historyOf (selection.ts) — perps 1h 200 jours (13/12), spot 1h 90 jours, 15m 60 jours ; 3 tiers : entraînement, validation, test. */
 /** Re-validation : chaque stratégie retenue est rejouée sur les données récentes au moins une fois par semaine. */
 const REVALIDATE = { everyDays: 7, maxAgeDays: 10, perCycle: 3 };
 
@@ -489,12 +488,12 @@ async function runResearch() {
   const m = pickMarket(pool.length ? pool : pool0, stats, Date.now(), seeded(cycle * 31 + 7), (x) => (x.kind === "spot" && x.interval === "15m" && isCheap(x.symbol) ? CHEAP.priority15m : 1));
   const skip = async (note: string) => { recordCycle(stats, m, [], Date.now()); await saveResearchStats(stats); return { market: m.name, tested: 0, note }; }; // compté comme visité : pas de boucle sur un marché indisponible
   let candles;
-  try { candles = await getCandles(m.product, m.interval, HISTORY[m.interval]); }
+  try { candles = await getCandles(m.product, m.interval, historyOf(m.kind, m.interval)); }
   catch (e) { return await skip(`historique indisponible : ${(e as Error).message}`); }
-  if (candles.length < HISTORY[m.interval] * 0.6) return await skip("historique insuffisant");
+  if (candles.length < historyMin(m.interval)) return await skip("historique insuffisant");
   // contexte identique au réel : filtre BTC (spot) et taux de financement (perps)
   const ctx: { blockedAt?: (t: number) => boolean; extra?: Extra } = {};
-  if (m.kind === "spot") { const btc = await getCandles("BTC-USD", "1h", Math.ceil(HISTORY[m.interval] * (m.interval === "15m" ? 0.25 : 1)) + 240).catch(() => null); if (btc?.length) ctx.blockedAt = btcFilterSeries(btc); }
+  if (m.kind === "spot") { const btc = await getCandles("BTC-USD", "1h", Math.ceil(historyOf("spot", m.interval) * (m.interval === "15m" ? 0.25 : 1)) + 240).catch(() => null); if (btc?.length) ctx.blockedAt = btcFilterSeries(btc); }
   else { const f = await fundingHistory(m.symbol, candles[0]!.t - 86_400_000).catch(() => null); if (f && f.length > 100) ctx.extra = { funding: f }; }
   const [{ data: known }, { data: best }] = await Promise.all([
     db.from("research").select("key").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval).limit(20000),
@@ -1749,7 +1748,7 @@ async function researchSim(id: number) {
   const m = researchMarkets().find((x) => x.product === r.product && x.kind === r.kind && x.interval === iv)
     ?? researchMarkets().find((x) => x.kind === r.kind && x.interval === iv && x.symbol === (r.symbol ?? r.market.replace(/^(Spot|Perps) /, "").split(" ")[0]));
   if (!m) throw new Error("marché introuvable");
-  const candles = await getCandles(m.product, iv, HISTORY[iv]);
+  const candles = await getCandles(m.product, iv, historyOf(m.kind, iv));
   const ctx: { extra?: Extra } = needsFunding(r.family, r.params) ? { extra: { funding: await fundingHistory(m.symbol, candles[0]!.t - 86_400_000).catch(() => []) } } : {};
   const res = simulate({ market: r.market, product: r.product, symbol: m.symbol, kind: r.kind, interval: iv, family: r.family, params: r.params }, candles, m, ctx);
   let eq = 1; const curve = res.log.map((t) => ({ t: t.t, v: Math.round((eq *= 1 + t.pnlPct / 100) * 10000) / 10000 }));
