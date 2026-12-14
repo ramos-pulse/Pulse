@@ -159,10 +159,18 @@ export async function hlTransfers(address: string, startTime: number): Promise<{
   return out;
 }
 
-export interface HlOrder { coin: string; oid: number; isTrigger: boolean; triggerPx: number; reduceOnly: boolean; side: "B" | "A"; sz: number; orderType: string }
+export interface HlOrder { coin: string; oid: number; isTrigger: boolean; triggerPx: number; reduceOnly: boolean; side: "B" | "A"; sz: number; orderType: string; cloid?: string; origSz?: number; limitPx?: number }
 export async function hlOpenOrders(address: string): Promise<HlOrder[]> {
-  const rows = await info<{ coin: string; oid: number; isTrigger: boolean; triggerPx: string; reduceOnly: boolean; side: "B" | "A"; sz: string; orderType: string }[]>({ type: "frontendOpenOrders", user: address });
-  return (rows ?? []).map((o) => ({ coin: o.coin, oid: o.oid, isTrigger: o.isTrigger, triggerPx: +o.triggerPx, reduceOnly: o.reduceOnly, side: o.side, sz: +o.sz, orderType: o.orderType }));
+  const rows = await info<{ coin: string; oid: number; isTrigger: boolean; triggerPx: string; reduceOnly: boolean; side: "B" | "A"; sz: string; orderType: string; cloid?: string | null; origSz?: string; limitPx?: string }[]>({ type: "frontendOpenOrders", user: address });
+  return (rows ?? []).map((o) => ({ coin: o.coin, oid: o.oid, isTrigger: o.isTrigger, triggerPx: +o.triggerPx, reduceOnly: o.reduceOnly, side: o.side, sz: +o.sz, orderType: o.orderType,
+    ...(o.cloid ? { cloid: String(o.cloid).toLowerCase() } : {}), ...(o.origSz != null ? { origSz: +o.origSz } : {}), ...(o.limitPx != null ? { limitPx: +o.limitPx } : {}) })); // 14/12 : grille (cloid, exécution partielle)
+}
+
+/** 14/12 (grille) : réserve d'actions de l'adresse (ordres, annulations) = plafond − déjà utilisées. null si illisible. Poids 20. */
+export async function hlReserve(address: string): Promise<number | null> {
+  const r = await info<{ nRequestsUsed?: number; nRequestsCap?: number }>({ type: "userRateLimit", user: address }).catch(() => null);
+  const used = Number(r?.nRequestsUsed), cap = Number(r?.nRequestsCap);
+  return Number.isFinite(used) && Number.isFinite(cap) ? cap - used : null;
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -219,8 +227,7 @@ export function newCloid(): string {
   crypto.getRandomValues(b);
   return "0x" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 }
-async function sendOrder(key: string, order: Record<string, unknown>, name: string): Promise<Status[]> {
-  const c = newCloid();
+async function sendOrder(key: string, order: Record<string, unknown>, name: string, c = newCloid()): Promise<Status[]> { // 14/12 : cloid imposé (grille)
   try { return (await exchange(key, { type: "order", orders: [{ ...order, c }], grouping: "na" })).statuses; } // `c` en dernier, comme le SDK officiel
   catch (e) {
     if (e instanceof HlRefused) throw e;
@@ -369,6 +376,19 @@ export async function hlPlaceTakeProfit(key: string, asset: HlAsset, side: "long
   const sz = roundSize(size, asset.szDecimals), lim = roundPrice(px, asset.szDecimals);
   if (!(sz > 0) || !(lim > 0)) return null;
   const statuses = await sendOrder(key, { a: asset.index, b: side === "short", p: floatToWire(lim), s: floatToWire(sz), r: true, t: { limit: { tif: "Alo" } } }, asset.name);
+  const st = statuses[0];
+  return typeof st === "object" && !st.error ? st.resting?.oid ?? null : null;
+}
+
+/**
+ * 14/12 (grille en réel) : ordre limite « faiseur seul » (Alo) avec un cloid IMPOSÉ (déterministe, noté avant l'envoi).
+ * Posé → son oid ; refusé net (prix déjà franchi, marge…) → null ; réponse perdue et état illisible → HlUnknownOrder.
+ */
+export async function hlPlaceLimit(key: string, asset: HlAsset, isBuy: boolean, size: number, px: number, reduceOnly: boolean, cloid: string): Promise<number | null> {
+  const sz = roundSize(size, asset.szDecimals), lim = roundPrice(px, asset.szDecimals);
+  if (!(sz > 0) || !(lim > 0)) return null;
+  const statuses = await sendOrder(key, { a: asset.index, b: isBuy, p: floatToWire(lim), s: floatToWire(sz), r: reduceOnly, t: { limit: { tif: "Alo" } } }, asset.name, cloid)
+    .catch((e) => { if (e instanceof HlRefused) return [] as Status[]; throw e; });
   const st = statuses[0];
   return typeof st === "object" && !st.error ? st.resting?.oid ?? null : null;
 }
