@@ -42,6 +42,15 @@ test("ligne rouge (c) : capital ≤ seuil → tout fermer ; capital lu à 0 → 
   assert.equal(redLineHit(10, 0, 0), null); // ligne coupée
 });
 
+test("ligne rouge (c), 14/12 : registre illisible → attendre 2 passages avant de tout fermer", () => {
+  assert.equal(redLineHit(25, 30, 0, false), "watch");
+  assert.equal(redLineHit(25, 30, 1, false), "watch");
+  assert.equal(redLineHit(25, 30, 2, false), "close");
+  assert.equal(redLineHit(31, 30, 5, false), null);
+  assert.equal(redLineHit(0, 30, 1, false), "close"); // capital lu à 0 : règle inchangée
+  assert.equal(redLineHit(25, 30, 0, true), "close"); // registre lu : fermeture immédiate, inchangée
+});
+
 test("ligne rouge (b) : liquidation au-delà du stop (avec 1,5 × la distance), sinon refus", () => {
   for (const dist of [0.005, 0.01, 0.03, 0.08, 0.2]) for (const maxLev of [3, 10, 20, 40, 50]) {
     const lev = Math.max(1, Math.min(maxLev, Math.floor(hlSafeLeverage(dist, maxLev))));
