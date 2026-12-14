@@ -163,10 +163,10 @@ test("grille réel : réponse perdue → ordre gardé sans oid, retrouvé par so
   assert.ok(!r2.actions.some((a) => a.kind === "place" && a.order.side === "long" && a.order.level === 2), "pas de 2e ordre au niveau 2");
 });
 
-test("grille réel : stop refusé → tout fermé ; ordre refusé net → oublié", async () => {
-  const r = planGrid(fresh(), { mid: 100, szi: 0, open: [] }, T0); // pose : les stops partent avant tout ordre d'entrée
+test("grille réel : stop refusé AVEC une position → tout fermé ; ordre refusé net → oublié", async () => {
+  // 14/12 soir : à plat, un stop refusé passe au repli « stop attaché » (test plus bas) ; avec une position, tout est fermé
   let closed = 0;
-  const ex = await execGrid(r.g, r.actions, { stop: async () => { throw new Error("refus"); }, place: async () => 1, cancel: async () => {}, closeAll: async () => { closed++; } });
+  const ex = await execGrid(pose(), [{ kind: "stop", px: 97.5, sz: 0.78, isBuy: false }], { stop: async () => { throw new Error("refus"); }, place: async () => 1, cancel: async () => {}, closeAll: async () => { closed++; } });
   assert.equal(ex.end, "stop_refuse");
   assert.equal(closed, 1);
   const r2 = planGrid(fresh(), { mid: 100, szi: 0, open: [] }, T0);
@@ -206,5 +206,73 @@ test("grille réel : hlPlaceLimit envoie un ordre Alo avec le cloid imposé ; hl
     const [o] = await hlOpenOrders("0x" + "ab".repeat(20));
     assert.equal(o!.cloid, "0xabc");
     assert.equal(o!.origSz, 0.26);
+  } finally { globalThis.fetch = prev; }
+});
+
+// 14/12 soir (relecture du directeur, tour 1) : repli si Hyperliquid refuse un stop « réduire seulement » sans position
+test("repli grille : stop refusé à plat → pas de fermeture ; entrées au repos sans stop annulées ; aucune entrée prévue envoyée", async () => {
+  const r = planGrid(fresh(), { mid: 100, szi: 0, open: [] }, T0);
+  assert.ok(r.actions.filter((a) => a.kind === "stop").every((a) => a.kind === "stop" && a.flat), "stops de pose marqués « à plat »");
+  const g = { ...r.g, orders: [...r.g.orders, { cloid: "0xold", role: "entry" as const, side: "long" as const, level: 9, px: 95, sz: 0.26, oid: 4242 }] };
+  const canceled: number[] = []; let closed = 0, placed = 0;
+  const ex = await execGrid(g, r.actions, { stop: async () => { throw new Error("Reduce only order would increase position"); }, place: async () => ++placed, cancel: async (oid) => { canceled.push(oid); }, closeAll: async () => { closed++; } });
+  assert.equal(ex.end, undefined, "la grille reste ouverte");
+  assert.equal(closed, 0);
+  assert.equal(ex.g.attached, 1);
+  assert.equal(placed, 0, "aucune entrée sans stop envoyée");
+  assert.deepEqual(canceled, [4242], "l'entrée déjà au repos (sans stop attaché) est annulée");
+  assert.equal(ex.g.orders.length, 0);
+  // annulation impossible → tout est fermé
+  let closed2 = 0;
+  const ex2 = await execGrid(g, r.actions, { stop: async () => { throw new Error("refus"); }, place: async () => 1, cancel: async () => { throw new Error("coupure"); }, closeAll: async () => { closed2++; } });
+  assert.equal(ex2.end, "stop_refuse"); assert.equal(closed2, 1);
+});
+test("repli grille : à plat, chaque entrée porte son stop au bord ; position (même partielle) → stop global de son côté d'abord", () => {
+  const g0 = { ...fresh(), attached: 1 as const };
+  const r = planGrid(g0, { mid: 100, szi: 0, open: [] }, T0);
+  assert.equal(r.actions.filter((a) => a.kind === "stop").length, 0, "à plat : aucun stop global (refusé par Hyperliquid)");
+  const places = r.actions.filter((a) => a.kind === "place") as Extract<GridAction, { kind: "place" }>[];
+  assert.equal(places.length, 6);
+  for (const a of places) assert.equal(a.slPx, a.order.side === "long" ? 100 - EDGE : 100 + EDGE, "stop attaché au bord de son côté");
+  // achat à moitié exécuté (Hyperliquid ne pose le stop attaché qu'à l'exécution complète) : le stop global part en premier
+  const g = posted(r.g);
+  const l1 = g.orders.find((o) => o.side === "long" && o.level === 1)!;
+  const open = openOf(g).map((o) => (o.cloid === l1.cloid ? { ...o, sz: 0.13, origSz: 0.26 } : o));
+  const r2 = planGrid(g, { mid: 99.5, szi: 0.13, open }, T0 + 60_000);
+  assert.equal(r2.actions[0]!.kind, "stop");
+  const st = r2.actions[0] as Extract<GridAction, { kind: "stop" }>;
+  assert.equal(st.isBuy, false); assert.equal(st.px, 100 - EDGE); assert.ok(!st.flat, "position ouverte : un refus fermera tout");
+});
+
+test("hlPlaceLimit avec stop attaché : regroupement normalTpsl, stop « réduire seulement » opposé ; stop refusé → entrée retirée", async () => {
+  const sent: Record<string, unknown>[] = [];
+  let childErr = false;
+  const prev = globalThis.fetch;
+  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    sent.push(body.action);
+    const ok = (x: unknown) => new Response(JSON.stringify(x), { status: 200 });
+    if (body.action.type === "cancel") return ok({ status: "ok", response: { type: "cancel", data: { statuses: ["success"] } } });
+    return ok({ status: "ok", response: { type: "order", data: { statuses: [{ resting: { oid: 31 } }, childErr ? { error: "Invalid TP/SL price." } : "waitingForFill"] } } });
+  }) as typeof fetch;
+  try {
+    const SOL: HlAsset = { index: 5, name: "SOL", szDecimals: 2, maxLeverage: 20 };
+    const c = gridCloid("SOL-1", "entry", "long", 1, 1);
+    assert.equal(await hlPlaceLimit("0x" + "11".repeat(32), SOL, true, 0.26, 99.5, false, c, 97.5), 31);
+    const a = sent[0]! as { grouping: string; orders: Record<string, any>[] };
+    assert.equal(a.grouping, "normalTpsl");
+    assert.equal(a.orders.length, 2);
+    assert.equal(a.orders[0]!.c, c);
+    assert.equal(a.orders[1]!.b, false); assert.equal(a.orders[1]!.r, true);
+    assert.deepEqual(a.orders[1]!.t, { trigger: { isMarket: true, triggerPx: "97.5", tpsl: "sl" } });
+    childErr = true; sent.length = 0;
+    assert.equal(await hlPlaceLimit("0x" + "11".repeat(32), SOL, true, 0.26, 99.5, false, c, 97.5), null, "stop attaché refusé → entrée retirée");
+    assert.equal((sent[1] as { type: string }).type, "cancel");
+    sent.length = 0;
+    assert.equal(await hlPlaceLimit("0x" + "11".repeat(32), SOL, true, 0.26, 99.5, false, c, 99.9), null, "stop du mauvais côté : rien n'est envoyé");
+    assert.equal(sent.length, 0);
+    childErr = false; sent.length = 0;
+    await hlPlaceLimit("0x" + "11".repeat(32), SOL, true, 0.26, 99.5, false, c);
+    assert.equal((sent[0] as { grouping: string }).grouping, "na", "sans stop attaché : inchangé");
   } finally { globalThis.fetch = prev; }
 });

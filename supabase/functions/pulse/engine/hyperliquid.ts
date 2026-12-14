@@ -230,8 +230,8 @@ export function newCloid(): string {
   crypto.getRandomValues(b);
   return "0x" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 }
-async function sendOrder(key: string, order: Record<string, unknown>, name: string, c = newCloid()): Promise<Status[]> { // 14/12 : cloid imposé (grille)
-  try { return (await exchange(key, { type: "order", orders: [{ ...order, c }], grouping: "na" })).statuses; } // `c` en dernier, comme le SDK officiel
+async function sendOrder(key: string, order: Record<string, unknown>, name: string, c = newCloid(), children: Record<string, unknown>[] = []): Promise<Status[]> { // 14/12 : cloid imposé (grille) ; enfants = stop attaché (normalTpsl)
+  try { return (await exchange(key, { type: "order", orders: [{ ...order, c }, ...children], grouping: children.length ? "normalTpsl" : "na" })).statuses; } // `c` en dernier, comme le SDK officiel
   catch (e) {
     if (e instanceof HlRefused) throw e;
     const st = await recoverByCloid(c, name);
@@ -387,13 +387,26 @@ export async function hlPlaceTakeProfit(key: string, asset: HlAsset, side: "long
  * 14/12 (grille en réel) : ordre limite « faiseur seul » (Alo) avec un cloid IMPOSÉ (déterministe, noté avant l'envoi).
  * Posé → son oid ; refusé net (prix déjà franchi, marge…) → null ; réponse perdue et état illisible → HlUnknownOrder.
  */
-export async function hlPlaceLimit(key: string, asset: HlAsset, isBuy: boolean, size: number, px: number, reduceOnly: boolean, cloid: string): Promise<number | null> {
+export async function hlPlaceLimit(key: string, asset: HlAsset, isBuy: boolean, size: number, px: number, reduceOnly: boolean, cloid: string, slPx?: number): Promise<number | null> {
   const sz = roundSize(size, asset.szDecimals), lim = roundPrice(px, asset.szDecimals);
   if (!(sz > 0) || !(lim > 0)) return null;
-  const statuses = await sendOrder(key, { a: asset.index, b: isBuy, p: floatToWire(lim), s: floatToWire(sz), r: reduceOnly, t: { limit: { tif: "Alo" } } }, asset.name, cloid)
+  // 14/12 soir (repli de la grille) : stop attaché à l'entrée (regroupement normalTpsl). Hyperliquid ne le pose que quand l'entrée
+  // est ENTIÈREMENT exécutée : une exécution partielle reste sans lui (la grille pose alors son stop global au passage suivant).
+  let children: Record<string, unknown>[] = [];
+  if (slPx != null) {
+    const trig = roundPrice(slPx, asset.szDecimals), limit = roundPrice(trig * (isBuy ? 1 - HL_RULES.stopSlippage : 1 + HL_RULES.stopSlippage), asset.szDecimals);
+    if (!(trig > 0) || (isBuy ? trig >= lim : trig <= lim)) return null; // stop du mauvais côté de l'entrée : rien n'est envoyé
+    children = [{ a: asset.index, b: !isBuy, p: floatToWire(limit), s: floatToWire(sz), r: true, t: { trigger: { isMarket: true, triggerPx: floatToWire(trig), tpsl: "sl" } } }];
+  }
+  const statuses = await sendOrder(key, { a: asset.index, b: isBuy, p: floatToWire(lim), s: floatToWire(sz), r: reduceOnly, t: { limit: { tif: "Alo" } } }, asset.name, cloid, children)
     .catch((e) => { if (e instanceof HlRefused) return [] as Status[]; throw e; });
   const st = statuses[0];
-  return typeof st === "object" && !st.error ? st.resting?.oid ?? null : null;
+  const oid = typeof st === "object" && !st.error ? st.resting?.oid ?? null : null;
+  if (oid != null && children.length && (statuses.length < 2 || statuses.slice(1).some((x) => typeof x === "object" && x.error))) {
+    await hlCancel(key, asset, oid); // entrée posée mais stop attaché refusé ou absent : l'entrée est retirée (exception = état inconnu)
+    return null;
+  }
+  return oid;
 }
 
 /** État d'un ordre (« open », « filled », « canceled »…), null si illisible. */
