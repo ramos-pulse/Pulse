@@ -52,3 +52,25 @@ test("grilles jugées avec l'ancien rejeu → rejugées en premier ; les nouvell
   assert.equal(gridStale("grille", null), true);
   assert.equal(gridStale("rebond", { gate: 2 }), false, "les autres familles ne sont pas concernées");
 });
+
+// 14/12 soir (relecture du directeur, tour 1) : le rejeu ne charge qu'un côté à la fois, comme le réel (Hyperliquid tient une
+// seule position nette ; planGrid annule les entrées de l'autre côté tant que l'inventaire n'est pas revenu à plat).
+test("rejeu grille : à plat, une mèche qui traverse un achat ET une vente n'ouvre qu'un côté (le plus proche de l'ouverture)", () => {
+  const c = [...base(), ...calm(25, 3), bar(28, 99.9, 100.6, 99.4, 100), ...calm(29, 2)];
+  const r = backtestGrid(c, P, fee);
+  assert.equal(r.trades, 1, "un seul niveau exécuté");
+  assert.equal(r.log[0]!.side, "long", "l'achat à 99,5 est plus près de l'ouverture (99,9) que la vente à 100,5");
+  assert.equal(GRID_REPLAY_V, 3, "rejeu changé : toutes les grilles sont rejugées");
+});
+test("rejeu grille : côté acheteur chargé au début de la bougie → aucune vente ne s'ouvre sur cette bougie", () => {
+  const c = [...base(), ...calm(25, 3), bar(28, 100, 100, 99.4, 99.6), bar(29, 99.6, 101.1, 99.6, 100.2), ...calm(30, 2).map((b) => ({ ...b, o: 100.2, h: 100.24, l: 100.16, c: 100.2 }))];
+  const r = backtestGrid(c, P, fee);
+  assert.equal(r.log.filter((x) => x.side === "short").length, 0, "les ventes étaient annulées tant que l'achat était tenu");
+  assert.equal(r.log.filter((x) => x.reason === "grille_cran").length, 1, "l'achat est revendu un cran plus haut");
+});
+test("rejeu grille : côté vendeur chargé, une cassure par le bas n'exécute aucun achat", () => {
+  const c = [...base(), ...calm(25, 3), bar(28, 100, 100.6, 100, 100.4), bar(29, 100.4, 100.4, 97, 97), ...calm(30, 2).map((b) => ({ ...b, o: 97, h: 97.04, l: 96.96, c: 97 }))];
+  const r = backtestGrid(c, P, fee);
+  assert.equal(r.log.filter((x) => x.side === "long").length, 0, "les achats au repos étaient annulés");
+  assert.ok(r.log.every((x) => x.side === "short"));
+});
