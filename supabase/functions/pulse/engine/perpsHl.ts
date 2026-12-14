@@ -257,9 +257,11 @@ export async function runHlTick(admin: Admin): Promise<string> {
   const marketOf = (coin: string) => perpsMarkets().find((m) => m.asset === coin);
 
   // 2. Dépôts et retraits (registre Hyperliquid) : ni gain ni perte.
+  let ledgerOk = true; // 14/12 : registre lu à ce passage (sinon la ligne rouge ne ferme pas tout sur un retrait non vu)
   if (mem.hlLedgerAt == null) mem.hlLedgerAt = now;
   else {
     const moves = await hlTransfers(creds.account, mem.hlLedgerAt + 1).catch(() => null);
+    ledgerOk = moves != null;
     for (const t of moves ?? []) {
       if (bot.start_value_usd != null) patch.start_value_usd = Math.max(0.01, Number(patch.start_value_usd ?? bot.start_value_usd) + t.usd);
       applyTransfer(mem, t.usd, t.time);
@@ -298,7 +300,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
 
   // 3 bis. 13/12 LIGNE ROUGE (c) (go de Ramos, consigne 2 du défi) : capital ≤ seuil → tout fermer et arrêter le bot, MÊME EN PAUSE.
   const redFloor = redLineFloor(cfg.redLineUsd, mem.redLineAdj);
-  const red = redLineHit(value, redFloor, mem.redLineWatch ?? 0);
+  const red = redLineHit(value, redFloor, mem.redLineWatch ?? 0, ledgerOk);
   mem.redLineWatch = red === "watch" ? (mem.redLineWatch ?? 0) + 1 : 0;
   if (red === "close") {
     const why = `Ligne rouge : capital ${value.toFixed(2)} $ ≤ ${redFloor.toFixed(2)} $. Toutes les positions sont fermées et le bot est arrêté.`;
