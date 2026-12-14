@@ -141,9 +141,11 @@ export async function hlAgents(address: string): Promise<{ name: string; address
 
 /** Dépôts et retraits (en USDC, + = arrivé sur le compte) depuis un instant donné. */
 export async function hlTransfers(address: string, startTime: number): Promise<{ time: number; usd: number; kind: string }[]> {
-  const rows = await info<{ time: number; delta: { type: string; usdc?: string; usdcValue?: string; amount?: string; token?: string; destination?: string; user?: string } }[]>({ type: "userNonFundingLedgerUpdates", user: address, startTime });
+  const rows = await info<{ time: number; delta: { type: string; usdc?: string; usdcValue?: string; amount?: string; token?: string; destination?: string; user?: string; netWithdrawnUsd?: string } }[]>({ type: "userNonFundingLedgerUpdates", user: address, startTime });
   const out: { time: number; usd: number; kind: string }[] = [];
   for (const r of rows ?? []) {
+    // 14/12 : sortie d'un coffre (vault) : montant net reçu dans « netWithdrawnUsd » (pas de champ « usdc »)
+    if (r.delta.type === "vaultWithdraw") { const net = Number(r.delta.netWithdrawnUsd); if (Number.isFinite(net) && net !== 0) out.push({ time: r.time, usd: Math.abs(net), kind: "sortie de coffre" }); continue; }
     // 30/11 : un envoi d'un AUTRE jeton (ex. du SOL « USOL » depuis ton autre compte) a sa valeur dans « usdcValue » :
     // avant, il était ignoré et le dépôt passait pour un gain (+39 $ le 30/11 à 0 h 47).
     const d = r.delta, usd = Number(d.usdc ?? (d.token === "USDC" ? d.amount : d.usdcValue ?? NaN));
@@ -152,7 +154,8 @@ export async function hlTransfers(address: string, startTime: number): Promise<{
     if (d.user && d.destination && d.user.toLowerCase() === d.destination.toLowerCase()) continue;
     if (d.type === "deposit") out.push({ time: r.time, usd: Math.abs(usd), kind: "dépôt" });
     else if (d.type === "withdraw") out.push({ time: r.time, usd: -Math.abs(usd), kind: "retrait" });
-    else if (d.type === "send" || d.type === "spotTransfer" || d.type === "internalTransfer") // envoi entre comptes : signe selon le sens
+    else if (d.type === "vaultDeposit") out.push({ time: r.time, usd: -Math.abs(usd), kind: "dépôt dans un coffre" }); // 14/12 : l'argent quitte le compte
+    else if (d.type === "send" || d.type === "spotTransfer" || d.type === "internalTransfer" || d.type === "subAccountTransfer") // envoi entre comptes (14/12 : sous-comptes compris) : signe selon le sens
       out.push({ time: r.time, usd: (d.destination ?? "").toLowerCase() === address ? Math.abs(usd) : -Math.abs(usd), kind: d.type });
     // accountClassTransfer (spot ⇄ perps du même compte) : la valeur totale ne change pas, on l'ignore
   }

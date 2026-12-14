@@ -620,6 +620,26 @@ test("ligne rouge : un dépôt relève le seuil d'autant", async () => {
   assert.equal(r, "red_line", "capital sous seuil + dépôt");
 });
 
+// 14/12 (technicien) : registre Hyperliquid — virements vers / depuis un sous-compte et dépôts / retraits dans un coffre (vault)
+// étaient ignorés : comptés comme gain ou perte, et le seuil de la ligne rouge n'était pas décalé. Montants inventés.
+test("registre : sous-compte et coffre Hyperliquid comptés comme dépôts / retraits (ni gain ni perte)", async () => {
+  reset(); hl.cash = 500;
+  process.env.HL_ACCOUNT_ADDRESS = ACCOUNT; process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
+  const { s, b, trades } = store({ autopilot: true, plans: [] });
+  b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now() - 1000 };
+  const other = "0x" + "cd".repeat(20), now = Date.now();
+  (hl.ledger as unknown as { time: number; delta: Record<string, string> }[]).push(
+    { time: now, delta: { type: "subAccountTransfer", usdc: "20", user: ACCOUNT, destination: other } },  // vers un sous-compte : retrait
+    { time: now, delta: { type: "subAccountTransfer", usdc: "7", user: other, destination: ACCOUNT } },   // depuis un sous-compte : dépôt
+    { time: now, delta: { type: "vaultDeposit", usdc: "10", vault: other } },                             // dans un coffre : retrait
+    { time: now, delta: { type: "vaultWithdraw", vault: other, user: ACCOUNT, requestedUsd: "4.2", netWithdrawnUsd: "4" } }, // sortie du coffre : dépôt net
+  );
+  await runHlTick(s as never);
+  assert.equal((b.price_history as { redLineAdj?: number }).redLineAdj, -19, "seuil décalé de −20 + 7 − 10 + 4");
+  assert.deepEqual(trades.filter((x) => x.action === "deposit" || x.action === "withdraw").map((x) => `${x.action} ${x.collateral_usd}`).sort(),
+    ["deposit 4", "deposit 7", "withdraw 10", "withdraw 20"]);
+});
+
 // 13/12 tour 2 (correction 2 du directeur) : un plan multi-marché n'ouvre qu'une position du même côté par heure, même passage compris.
 test("plan multi : 3 signaux short du même plan dans la même heure → 1 position ; 3 plans simples → plusieurs", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
