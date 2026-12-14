@@ -7,7 +7,7 @@
 // marchés ne comptent qu'UNE fois (gain moyen du groupe), pour les 50 trades comme pour le t de la chance, et pour le papier.
 // Sinon le seuil baisserait sans qu'on ait plus d'information.
 
-import { candidateKey, judge, segment, simulate, splitsOf, type Candidate, type EvalContext, type Evaluation, type Market } from "./research.ts";
+import { candidateKey, judge, segment, simulate, splitsOf, stampGrid, type Candidate, type EvalContext, type Evaluation, type Market } from "./research.ts";
 import { GATE, HL_MAX_CANDLES, paperOf, planIdOf, type Paper } from "./selection.ts";
 import type { BacktestResult, Candle } from "./strategy.ts";
 
@@ -143,7 +143,7 @@ export function evaluateMulti(c: Candidate, sets: MultiSet[], trials: number, mo
   const all = dedupLog(logs);
   const e = judge(segment(all.filter((t) => t.t < third)), segment(all.filter((t) => t.t >= third && t.t < split)), segment(all.filter((t) => t.t >= split)), trials);
   e.test.multi = { markets: sets.map((s) => s.m.symbol), raw: logs.reduce((a, l) => a + l.filter((t) => t.t >= split).length, 0) };
-  return e;
+  return stampGrid(c, e);
 }
 
 /** Papier d'un plan multi-marché : trades entrés après la découverte, sur tous les marchés, frais ×2, même dédoublonnage. */

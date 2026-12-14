@@ -6,7 +6,14 @@
 import { atr, type BacktestResult, type Candle, summarize } from "./strategy.ts";
 
 export interface GridParams { n: number; stepAtr: number; look: number; maxDrift: number; stopAtr: number; holdH: number }
-export const GRID = { makerFee: 0.0002, minStepPct: 0.003, leverage: 2, cooldownBars: 6 };
+export const GRID = { makerFee: 0.0002, minStepPct: 0.003, leverage: 2, cooldownBars: 6, crossPct: 0.0005 }; // 14/12 : un ordre au repos ne s'exécute que si le prix traverse son niveau de 0,05 %
+
+/**
+ * 14/12 : version du rejeu des grilles, écrite dans test.gridV. Une grille jugée avec un rejeu plus ancien (gridV absent ou
+ * différent) est rejugée en premier par la revalidation, avec la même porte (GATE) : ses résultats d'avant étaient trop beaux.
+ */
+export const GRID_REPLAY_V = 2;
+export const gridStale = (family: string, test: { gridV?: number } | null | undefined): boolean => family === "grille" && test?.gridV !== GRID_REPLAY_V;
 
 export function sanitizeGrid(x: unknown): GridParams | null {
   if (!x || typeof x !== "object") return null;
@@ -28,6 +35,9 @@ interface Unit { side: "long" | "short"; entry: number; tp: number; level: numbe
  * Rejoue la grille bougie par bougie. Un ordre posé à un niveau s'exécute quand la bougie touche ce niveau ; sa revente
  * (un cran plus loin) n'est possible qu'à partir de la bougie SUIVANTE (prudent : on ignore l'ordre des mouvements dans une
  * bougie). Chaque niveau engage 1/n du capital × levier 2. Frais : faiseur à l'entrée et à la sortie normale, preneur au stop.
+ * 14/12 (S1 du directeur, go A de Ramos) : un ordre (entrée ou revente) ne s'exécute que si la bougie TRAVERSE son niveau de
+ * GRID.crossPct (un simple contact ne suffit pas) ; sur la bougie de cassure, les niveaux du côté cassé que la bougie traverse
+ * sont comptés exécutés puis stoppés (avant : la cassure passait avant les ordres, un krach à travers l'échelle coûtait 0).
  */
 export function backtestGrid(c: Candle[], P: GridParams, o: { feePct: number; hourlyCost?: number; barHours?: number }): BacktestResult {
   const a = atr(c, 14), log: BacktestResult["log"] = [], unitW = GRID.leverage / P.n, bh = o.barHours ?? 1;
@@ -49,23 +59,28 @@ export function backtestGrid(c: Candle[], P: GridParams, o: { feePct: number; ho
       continue;
     }
     const { center, step } = grid, edge = P.n * step + P.stopAtr * (a[grid.i0] ?? step);
-    // 1. cassure : tout est fermé au prix d'ouverture ou au seuil (preneur), la grille s'arrête
+    const below = (lvPx: number) => k.l <= lvPx * (1 - GRID.crossPct), above = (lvPx: number) => k.h >= lvPx * (1 + GRID.crossPct);
+    // 1. cassure : les niveaux traversés du côté cassé sont exécutés, puis tout est fermé au prix d'ouverture ou au seuil (preneur)
     if (k.l <= center - edge || k.h >= center + edge) {
-      const px = k.l <= center - edge ? Math.min(k.o, center - edge) : Math.max(k.o, center + edge);
+      const down = k.l <= center - edge, px = down ? Math.min(k.o, center - edge) : Math.max(k.o, center + edge);
+      for (let lv = 1; lv <= P.n; lv++) {
+        const lvPx = down ? center - lv * step : center + lv * step, side = down ? "long" as const : "short" as const;
+        if ((down ? below(lvPx) : above(lvPx)) && !units.some((u) => u.side === side && u.level === lv)) units.push({ side, entry: lvPx, tp: down ? lvPx + step : lvPx - step, level: lv, t: k.t });
+      }
       for (const u of units) book(u, px, "grille_cassure", k.t, true);
       grid = null; units = []; cool = i + GRID.cooldownBars; continue;
     }
     // 2. reventes (unités ouvertes avant cette bougie)
     units = units.filter((u) => {
-      const hit = u.side === "long" ? k.h >= u.tp : k.l <= u.tp;
+      const hit = u.side === "long" ? above(u.tp) : below(u.tp);
       if (hit && u.t < k.t) { book(u, u.tp, "grille_cran", k.t, false); return false; }
       return true;
     });
     // 3. nouveaux ordres exécutés (un seul par niveau à la fois)
     for (let lv = 1; lv <= P.n; lv++) {
       const buy = center - lv * step, sell = center + lv * step;
-      if (k.l <= buy && !units.some((u) => u.side === "long" && u.level === lv)) units.push({ side: "long", entry: buy, tp: buy + step, level: lv, t: k.t });
-      if (k.h >= sell && !units.some((u) => u.side === "short" && u.level === lv)) units.push({ side: "short", entry: sell, tp: sell - step, level: lv, t: k.t });
+      if (below(buy) && !units.some((u) => u.side === "long" && u.level === lv)) units.push({ side: "long", entry: buy, tp: buy + step, level: lv, t: k.t });
+      if (above(sell) && !units.some((u) => u.side === "short" && u.level === lv)) units.push({ side: "short", entry: sell, tp: sell - step, level: lv, t: k.t });
     }
     // 4. durée maximale : tout est fermé à la clôture, la grille sera reposée autour du nouveau prix
     if ((i - grid.i0) * bh >= P.holdH) { for (const u of units) book(u, k.c, "grille_temps", k.t, true); grid = null; units = []; }

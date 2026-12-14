@@ -28,7 +28,7 @@ import { mergePartials, type TradeRow } from "./engine/trades.ts";
 import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engine/bandit.ts";
 import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams, needsFunding } from "./engine/setups.ts";
 import { fundingHistory } from "./engine/funding.ts";
-import { backtestGrid, type GridParams } from "./engine/grid.ts";
+import { backtestGrid, gridStale, type GridParams } from "./engine/grid.ts";
 import { addToLab, labBias, labView, loadLab, loadRetro, manualView, retroRecord, retroRow, retroTodo, retroView, watchLog, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState, type ManualTrade } from "./engine/exitlab.ts";
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
 import { NEWS, newsBlock, newsText, nextEvents, parseCalendar, type EcoEvent } from "./engine/calendar.ts";
@@ -635,8 +635,10 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
   // rejugés), puis les « prometteuses » dont le papier n'est pas encore validé (revues tous les PAPER.days jours)
   const { data: gate } = await db.from("research").select("*").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval)
     .in("verdict", ["prometteuse", "à surveiller"]).order("score", { ascending: false }).limit(60);
-  const regate = ((gate ?? []) as ResearchRow[]).filter((r) => r.test.gate !== GATE.v || (r.verdict === "prometteuse" && !paperOk(paperOfRow(r)) && (r.validated_at ?? r.created_at) < paperBefore))
-    .sort((a, b) => Number(a.test.gate === GATE.v) - Number(b.test.gate === GATE.v) || Number(!!b.live?.trades) - Number(!!a.live?.trades)).slice(0, REVALIDATE.perCycle);
+  // 14/12 : une grille jugée avec l'ancien rejeu (gridStale) est rejugée en premier, comme une ligne de l'ancienne porte
+  const oldGate = (r: ResearchRow) => r.test.gate !== GATE.v || gridStale(r.family, r.test);
+  const regate = ((gate ?? []) as ResearchRow[]).filter((r) => oldGate(r) || (r.verdict === "prometteuse" && !paperOk(paperOfRow(r)) && (r.validated_at ?? r.created_at) < paperBefore))
+    .sort((a, b) => Number(!oldGate(a)) - Number(!oldGate(b)) || Number(!!b.live?.trades) - Number(!!a.live?.trades)).slice(0, REVALIDATE.perCycle);
   const onPaper = [...regate, ...onPaper0.filter((r) => !regate.some((x) => x.id === r.id))].slice(0, REVALIDATE.perCycle);
   const rows = [...onPaper, ...((data ?? []) as ResearchRow[]).filter((r) => !onPaper.some((x) => x.id === r.id))].filter((r) => r.verdict === "prometteuse" || r.verdict === "à surveiller")
     .filter((r) => regate.some((x) => x.id === r.id) || (r.validated_at ?? r.created_at) < (doubtful(r) && !r.validated_at ? paperBefore : before)).slice(0, REVALIDATE.perCycle);
