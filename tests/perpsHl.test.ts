@@ -147,7 +147,7 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
       case "spotClearinghouseState": return ok({ balances: [] });
       case "candleSnapshot": return ok(body.req.coin === "SOL" || (hl.multiCoins && hl.mids[body.req.coin] != null) ? solCandles(body.req.startTime, body.req.endTime).map((c) => { const k = body.req.coin === "SOL" ? 1 : (hl.mids[body.req.coin]! / hl.mids.SOL!); return { t: c.t, o: String(c.o * k), h: String(c.h * k), l: String(c.l * k), c: String(c.c * k), v: String(c.v) }; }) : []);
       case "userFillsByTime": return ok(hl.fills.filter((f) => f.time >= body.startTime));
-      case "userNonFundingLedgerUpdates": return ok(hl.ledger.filter((l) => l.time >= body.startTime));
+      case "userNonFundingLedgerUpdates": if ((hl as { ledgerDown?: boolean }).ledgerDown) return new Response("trop de requêtes", { status: 429 }); return ok(hl.ledger.filter((l) => l.time >= body.startTime));
       case "frontendOpenOrders": return ok(hl.orders.map((o) => ({ coin: o.coin, oid: o.oid, isTrigger: true, triggerPx: String(o.trig), reduceOnly: true, side: o.isBuy ? "B" : "A", sz: String(o.sz), orderType: "Stop Market" })));
     }
     throw new Error(`info inconnue ${body.type}`);
@@ -620,6 +620,26 @@ test("ligne rouge : un dépôt relève le seuil d'autant", async () => {
   assert.equal(r, "red_line", "capital sous seuil + dépôt");
 });
 
+// 14/12 (technicien) : registre Hyperliquid — virements vers / depuis un sous-compte et dépôts / retraits dans un coffre (vault)
+// étaient ignorés : comptés comme gain ou perte, et le seuil de la ligne rouge n'était pas décalé. Montants inventés.
+test("registre : sous-compte et coffre Hyperliquid comptés comme dépôts / retraits (ni gain ni perte)", async () => {
+  reset(); hl.cash = 500;
+  process.env.HL_ACCOUNT_ADDRESS = ACCOUNT; process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
+  const { s, b, trades } = store({ autopilot: true, plans: [] });
+  b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now() - 1000 };
+  const other = "0x" + "cd".repeat(20), now = Date.now();
+  (hl.ledger as unknown as { time: number; delta: Record<string, string> }[]).push(
+    { time: now, delta: { type: "subAccountTransfer", usdc: "20", user: ACCOUNT, destination: other } },  // vers un sous-compte : retrait
+    { time: now, delta: { type: "subAccountTransfer", usdc: "7", user: other, destination: ACCOUNT } },   // depuis un sous-compte : dépôt
+    { time: now, delta: { type: "vaultDeposit", usdc: "10", vault: other } },                             // dans un coffre : retrait
+    { time: now, delta: { type: "vaultWithdraw", vault: other, user: ACCOUNT, requestedUsd: "4.2", netWithdrawnUsd: "4" } }, // sortie du coffre : dépôt net
+  );
+  await runHlTick(s as never);
+  assert.equal((b.price_history as { redLineAdj?: number }).redLineAdj, -19, "seuil décalé de −20 + 7 − 10 + 4");
+  assert.deepEqual(trades.filter((x) => x.action === "deposit" || x.action === "withdraw").map((x) => `${x.action} ${x.collateral_usd}`).sort(),
+    ["deposit 4", "deposit 7", "withdraw 10", "withdraw 20"]);
+});
+
 // 13/12 tour 2 (correction 2 du directeur) : un plan multi-marché n'ouvre qu'une position du même côté par heure, même passage compris.
 test("plan multi : 3 signaux short du même plan dans la même heure → 1 position ; 3 plans simples → plusieurs", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
@@ -635,4 +655,34 @@ test("plan multi : 3 signaux short du même plan dans la même heure → 1 posit
   const sp = await run(false);
   assert.ok(sp.n >= 2, `plans simples : comportement inchangé (${sp.n} positions) — ${sp.msg}`);
   hl.multiCoins = false; hl.mids = { BTC: 60000, ETH: 3000, SOL: 70 };
+});
+
+// 14/12 (technicien) : un retrait fait baisser le capital au même passage que le registre devient illisible (429, coupure).
+// Avant : le seuil n'était pas décalé, la ligne rouge fermait tout et arrêtait le bot sur un simple retrait. Montants inventés.
+test("ligne rouge : registre illisible → pas de fermeture générale sur un retrait ; confirmée après 3 passages", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
+  reset(); hl.mids.SOL = 70;
+  hl.pos.SOL = { szi: 1, entryPx: 70, lev: 10 }; hl.cash = 18; // capital 25 : sous le seuil par défaut (30)
+  hl.orders.push({ oid: 7, coin: "SOL", trig: 66, isBuy: false, sz: 1 });
+  const { s, b } = store({ autopilot: true, plans: [] });
+  b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now() - 60_000, positions: { SOL: { key: "SOL", symbol: "SOL", side: "long", entry: 70, stop: 66, best: 70, initialRisk: 4, openedAt: Date.now() - 3_600_000, coinSize: 1, stopOid: 7 } } };
+  hl.ledger.push({ time: Date.now() - 30_000, delta: { type: "withdraw", usdc: "20" } }); // le retrait qui explique la baisse
+  (hl as { ledgerDown?: boolean }).ledgerDown = true;
+  try {
+    const r1 = await runHlTick(s as never);
+    assert.notEqual(r1, "red_line", String(b.last_message));
+    assert.equal(Object.keys(hl.pos).length, 1, "position gardée");
+    assert.equal(b.status, "running");
+    (hl as { ledgerDown?: boolean }).ledgerDown = false; t.mock.timers.tick(60_000);
+    const r2 = await runHlTick(s as never); // registre relu : seuil 30 − 20 = 10, capital 25 → rien à fermer
+    assert.notEqual(r2, "red_line", String(b.last_message));
+    assert.equal((b.price_history as { redLineAdj?: number }).redLineAdj, -20);
+    assert.equal(Object.keys(hl.pos).length, 1);
+    // vraie baisse sous le seuil, registre en panne : la fermeture attend au plus 2 passages, puis a lieu
+    (hl as { ledgerDown?: boolean }).ledgerDown = true; hl.cash = 2; // capital 9 ≤ seuil 10
+    const rs: string[] = [];
+    for (let k = 0; k < 3; k++) { t.mock.timers.tick(60_000); rs.push(await runHlTick(s as never)); }
+    assert.deepEqual(rs.map((x) => x === "red_line"), [false, false, true], rs.join(","));
+    assert.equal(b.status, "stopped");
+  } finally { (hl as { ledgerDown?: boolean }).ledgerDown = false; }
 });

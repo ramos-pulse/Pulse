@@ -9,7 +9,7 @@
 // le seuil d'autant (ni gain ni perte). Fonctions pures, testées dans tests/ligneRouge.test.ts et tests/perpsHl.test.ts.
 import { HL_RULES } from "./hyperliquid.ts";
 
-export const LIGNE_ROUGE = { defaultUsd: 30, slip: 1.5, alertMs: 30 * 60_000 };
+export const LIGNE_ROUGE = { defaultUsd: 30, slip: 1.5, alertMs: 30 * 60_000, ledgerWait: 2 };
 
 /** Seuil réglé (config) → nombre valide : ≥ 0, sinon le défaut. */
 export function redLineUsdOf(raw: unknown): number {
@@ -37,11 +37,14 @@ export function redLineRoom(o: { value: number; equity: number; openRiskUsd: num
 /**
  * (c) Verdict du passage. Capital lu > 0 et ≤ seuil → « close ». Capital lu à 0 ou illisible : on ne ferme pas tout sur une
  * seule lecture suspecte → « watch », puis « close » si la lecture suivante est encore suspecte (`prevWatch` ≥ 1).
+ * 14/12 : registre des dépôts / retraits illisible à ce passage (`ledgerOk` faux) → un retrait peut avoir fait baisser le
+ * capital sans que le seuil soit encore décalé : « watch », et « close » seulement après `ledgerWait` passages de suite.
  */
-export function redLineHit(value: number, floor: number, prevWatch: number): "close" | "watch" | null {
+export function redLineHit(value: number, floor: number, prevWatch: number, ledgerOk = true): "close" | "watch" | null {
   if (!(floor > 0)) return null;
   if (!(value > 0)) return prevWatch >= 1 ? "close" : "watch";
-  return value <= floor ? "close" : null;
+  if (value > floor) return null;
+  return ledgerOk || prevWatch >= LIGNE_ROUGE.ledgerWait ? "close" : "watch";
 }
 
 /**
