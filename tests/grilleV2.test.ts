@@ -6,11 +6,11 @@ import { GRID_LIVE, gridLiveView, runGridTick, type GridIo, type GridOpenOrder, 
 import type { Candle } from "../supabase/functions/pulse/engine/strategy.ts";
 
 const MIN = 60_000, H = 3_600_000;
-interface Rest { oid: number; cloid?: string; isBuy: boolean; px: number; sz: number; reduceOnly: boolean; trigger?: number }
+interface Rest { oid: number; cloid?: string; isBuy: boolean; px: number; sz: number; reduceOnly: boolean; trigger?: number; sl?: number }
 /** Simulateur d'ordres au repos : un seul marché, position nette, frais faiseur / preneur. */
 export class FakeBook {
   mid = 1.02; szi = 0; avg = 0; realized = 0; oid = 100; orders: Rest[] = []; placed: string[] = [];
-  loseNextPlace = false; rejectStop = false; unreadable = false; closeFails = 0;
+  loseNextPlace = false; rejectStop = false; rejectFlatStop = false; unreadable = false; closeFails = 0;
   private trade(isBuy: boolean, sz: number, px: number, taker: boolean) {
     const d = isBuy ? 1 : -1;
     if (this.szi !== 0 && Math.sign(this.szi) !== d) {
@@ -33,17 +33,18 @@ export class FakeBook {
         this.orders = this.orders.filter((x) => x !== o);
         const sz = o.reduceOnly ? Math.min(o.sz, this.szi !== 0 && Math.sign(this.szi) !== (o.isBuy ? 1 : -1) ? Math.abs(this.szi) : 0) : o.sz;
         if (sz > 0) this.trade(o.isBuy, sz, o.px, false);
+        if (o.sl != null) this.orders.push({ oid: ++this.oid, isBuy: !o.isBuy, px: o.sl, sz: o.sz, reduceOnly: true, trigger: o.sl }); // stop attaché, posé à l'exécution
       }
     }
   }
   open(): GridOpenOrder[] | null { return this.unreadable ? null : this.orders.map((o) => ({ coin: "X", oid: o.oid, sz: o.sz, origSz: o.sz, isTrigger: o.trigger != null, ...(o.cloid ? { cloid: o.cloid } : {}) })); }
   io(): GridIo {
     return {
-      stop: async (px, sz, isBuy) => { if (this.rejectStop) throw new Error("stop refusé"); const oid = ++this.oid; this.orders.push({ oid, isBuy, px, sz, reduceOnly: true, trigger: px }); return oid; },
-      place: async (o: GridOrder, isBuy, reduceOnly) => {
+      stop: async (px, sz, isBuy) => { if (this.rejectStop || (this.rejectFlatStop && this.szi === 0)) throw new Error("stop refusé"); const oid = ++this.oid; this.orders.push({ oid, isBuy, px, sz, reduceOnly: true, trigger: px }); return oid; },
+      place: async (o: GridOrder, isBuy, reduceOnly, sl?: number) => {
         if (isBuy ? o.px >= this.mid : o.px <= this.mid) return null; // Alo : prix déjà franchi → refusé
         if (this.orders.some((x) => x.cloid === o.cloid)) return null; // Hyperliquid refuse un cloid déjà utilisé
-        const oid = ++this.oid; this.orders.push({ oid, cloid: o.cloid, isBuy, px: o.px, sz: o.sz, reduceOnly }); this.placed.push(o.cloid);
+        const oid = ++this.oid; this.orders.push({ oid, cloid: o.cloid, isBuy, px: o.px, sz: o.sz, reduceOnly, ...(sl != null ? { sl } : {}) }); this.placed.push(o.cloid);
         if (this.loseNextPlace) { this.loseNextPlace = false; throw new Error("réponse perdue"); }
         return oid;
       },
@@ -197,4 +198,26 @@ test("plans de grille pour le réel : seulement porte v2 + papier + rejeu corrig
   assert.equal(gridPlanOf({ ...row, validated_at: new Date(now - 30 * 86_400_000).toISOString() }, now), null, "trop ancienne");
   assert.equal(gridPlanOf({ ...row, test: { ...test0, paper: { trades: 3, meanPct: 0.1 } } }, now), null, "papier pas fini");
   assert.equal(gridPlanOf({ ...row, test: { ...test0, maxDrawdownPct: undefined } }, now)?.testMaxDd, null, "pire baisse inconnue : gridEligible refusera");
+});
+
+test("grille v2, repli : Hyperliquid refuse le stop à plat → la grille tient, jamais une position sans stop, krach arrêté", async () => {
+  const b = new FakeBook(); b.rejectFlatStop = true; let st = empty(), now = T0;
+  st = (await runGridTick(st, env(b, now).e)).st;
+  assert.equal(st.grids.length, 1, "la grille n'est pas fermée");
+  assert.equal(st.hist.filter((h) => h.kind === "break").length, 0, "pas comptée comme une cassure");
+  now += MIN; st = (await runGridTick(st, env(b, now).e)).st;
+  const g = st.grids[0]!;
+  assert.equal(g.attached, 1);
+  const entries = b.orders.filter((o) => !o.reduceOnly);
+  assert.equal(entries.length, 2 * g.n, "entrées reposées");
+  assert.ok(entries.every((o) => o.sl != null), "chaque entrée porte son stop attaché");
+  for (const px of [1.015, 1.01, 1.016, 1.02, 1.024, 1.013, 1.02, 1.012, 1.004, 0.998]) {
+    b.move(px);
+    const cover = b.orders.filter((o) => o.trigger != null && (b.szi > 0 ? !o.isBuy : o.isBuy)).reduce((s, o) => s + o.sz, 0);
+    assert.ok(b.szi === 0 || cover >= Math.abs(b.szi) - 1e-9, `exécution sans stop à ${px}`);
+    now += MIN; st = (await runGridTick(st, env(b, now).e)).st;
+  }
+  assert.ok(b.szi > 0 && st.grids.length === 1);
+  b.move(g.center - g.edge - 0.01);
+  assert.equal(b.szi, 0, "le krach est arrêté chez Hyperliquid");
 });

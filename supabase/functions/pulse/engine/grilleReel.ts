@@ -117,6 +117,7 @@ export interface GridLive {
   gen: number; side: Side | null; filled: number[]; orders: GridOrder[]; unsure?: number; planId?: number;
   // 14/12 v2 : stops globaux « réduire seulement » au bord, n unités chacun ; « sell » protège un long (bas), « buy » un short (haut)
   stops?: { sell?: { oid: number; sz: number }; buy?: { oid: number; sz: number } };
+  attached?: 1; // 14/12 soir : stop « réduire seulement » refusé à plat → repli : chaque entrée porte son stop attaché (normalTpsl)
   breakLossUsd?: number; crans?: number; cranPnl?: number; // v2 : perte d'une cassure complète (à la pose), crans encaissés et leur gain estimé
 }
 export interface GridObs {
@@ -125,9 +126,9 @@ export interface GridObs {
 }
 export type GridEnd = "grille_cassure" | "grille_temps" | "grille_incertaine" | "grille_arret";
 export type GridAction =
-  | { kind: "stop"; px: number; sz: number; isBuy: boolean }
+  | { kind: "stop"; px: number; sz: number; isBuy: boolean; flat?: boolean } // flat : aucune position (stop « en attente »)
   | { kind: "cancel"; oid: number; cloid?: string }
-  | { kind: "place"; order: GridOrder; isBuy: boolean; reduceOnly: boolean }
+  | { kind: "place"; order: GridOrder; isBuy: boolean; reduceOnly: boolean; slPx?: number } // slPx : stop attaché (repli)
   | { kind: "closeAll"; reason: GridEnd };
 
 export function newGrid(o: { coin: string; center: number; step: number; edge: number; n: number; unitSz: number; holdH: number; now: number; planId?: number }): GridLive {
@@ -179,8 +180,12 @@ export function planGrid(g0: GridLive, obs: GridObs, now: number): { g: GridLive
   // à la position réelle. À plat, un stop de chaque côté (les deux côtés ont des entrées au repos) ; côté chargé, le sien seul.
   const full = g.n * g.unitSz, stops = { ...(g.stops ?? {}) };
   for (const k of ["sell", "buy"] as const) { const x = stops[k]; if (x && !obs.open.some((o) => o.isTrigger && o.oid === x.oid)) delete stops[k]; } // disparu (déclenché ou annulé)
-  const want = (g.side === "long" ? ["sell"] : g.side === "short" ? ["buy"] : ["sell", "buy"]) as ("sell" | "buy")[];
-  for (const k of want) if (!stops[k]) actions.push({ kind: "stop", px: k === "sell" ? g.center - g.edge : g.center + g.edge, sz: full, isBuy: k === "buy" });
+  // 14/12 soir (repli « stop attaché ») : à plat, aucun stop global (Hyperliquid l'a refusé) ; dès qu'une position existe, même
+  // partielle (une entrée à moitié exécutée n'a PAS encore son stop attaché), le stop global de son côté est posé d'abord.
+  const flat = Math.abs(obs.szi) <= 1e-12, held: Side | null = g.side ?? (flat ? null : obs.szi > 0 ? "long" : "short");
+  const want = (g.attached ? (held === "long" ? ["sell"] : held === "short" ? ["buy"] : [])
+    : g.side === "long" ? ["sell"] : g.side === "short" ? ["buy"] : ["sell", "buy"]) as ("sell" | "buy")[];
+  for (const k of want) if (!stops[k]) actions.push({ kind: "stop", px: k === "sell" ? g.center - g.edge : g.center + g.edge, sz: full, isBuy: k === "buy", ...(flat ? { flat: true } : {}) });
   for (const k of ["sell", "buy"] as const) if (!want.includes(k) && stops[k]) { actions.push({ kind: "cancel", oid: stops[k]!.oid }); delete stops[k]; }
   g.stops = stops;
   const others: GridAction[] = [];
@@ -196,7 +201,7 @@ export function planGrid(g0: GridLive, obs: GridObs, now: number): { g: GridLive
   for (const side of (g.side ? [g.side] : ["long", "short"]) as Side[]) for (let lv = 1; lv <= g.n; lv++) {
     if ((g.side === side && g.filled.includes(lv)) || g.orders.some((o) => o.role === "entry" && o.side === side && o.level === lv)) continue;
     const order: GridOrder = { cloid: gridCloid(g.id, "entry", side, lv, ++g.gen), role: "entry", side, level: lv, px: levelPx(g, side, lv), sz: g.unitSz };
-    others.push({ kind: "place", order, isBuy: side === "long", reduceOnly: false });
+    others.push({ kind: "place", order, isBuy: side === "long", reduceOnly: false, ...(g.attached ? { slPx: side === "long" ? g.center - g.edge : g.center + g.edge } : {}) });
   }
   const chosen = others.slice(0, GRID_LIVE.maxActions);
   for (const a of chosen) if (a.kind === "place") g.orders.push(a.order); // noté AVANT l'envoi (idempotence)
@@ -208,12 +213,15 @@ export function planGrid(g0: GridLive, obs: GridObs, now: number): { g: GridLive
 // ---------------------------------------------------------------------------------------------------
 export interface GridIo {
   stop(px: number, sz: number, isBuy: boolean): Promise<number>;           // oid du stop ; exception = refus
-  place(o: GridOrder, isBuy: boolean, reduceOnly: boolean): Promise<number | null>; // oid posé, null = refus net ; exception = état inconnu
+  place(o: GridOrder, isBuy: boolean, reduceOnly: boolean, slPx?: number): Promise<number | null>; // oid posé, null = refus net ; exception = état inconnu ; slPx = stop attaché
   cancel(oid: number): Promise<void>;
   closeAll(): Promise<void>;                                                // annule tout et ferme au marché (reduceOnly)
 }
 /**
  * Exécute les actions dans l'ordre. Stop refusé → tout est fermé (comme le bot 2). Ordre refusé net → oublié (reposé plus tard).
+ * 14/12 soir : stop refusé À PLAT (aucune position à protéger) → repli « stop attaché » (g.attached) : les entrées au repos, posées
+ * sans stop attaché, sont annulées et la suite du passage est abandonnée ; au passage suivant, chaque entrée part avec son stop.
+ * Une annulation qui échoue → tout est fermé (jamais d'entrée au repos sans protection).
  * Exception sur un ordre (réponse perdue, état illisible) → l'ordre reste noté sans oid, on s'arrête là pour ce passage.
  */
 export async function execGrid(g: GridLive, actions: GridAction[], io: GridIo): Promise<{ g: GridLive; end?: GridEnd | "stop_refuse"; error?: string }> {
@@ -221,7 +229,17 @@ export async function execGrid(g: GridLive, actions: GridAction[], io: GridIo): 
     if (a.kind === "closeAll") { await io.closeAll(); return { g, end: a.reason }; }
     if (a.kind === "stop") {
       try { const oid = await io.stop(a.px, a.sz, a.isBuy); g.stops = { ...(g.stops ?? {}), [a.isBuy ? "buy" : "sell"]: { oid, sz: a.sz } }; }
-      catch (e) { await io.closeAll(); return { g, end: "stop_refuse", error: (e as Error).message }; }
+      catch (e) {
+        if (a.flat && !g.attached) {
+          g.attached = 1;
+          const sent = new Set(actions.flatMap((x) => (x.kind === "place" ? [x.order.cloid] : [])));
+          g.orders = g.orders.filter((o) => !sent.has(o.cloid)); // prévues dans ce passage, jamais envoyées
+          try { for (const o of g.orders.filter((x) => x.role === "entry" && x.oid != null)) { await io.cancel(o.oid!); g.orders = g.orders.filter((x) => x !== o); } }
+          catch (e2) { await io.closeAll(); return { g, end: "stop_refuse", error: (e2 as Error).message }; }
+          return { g, error: `stop à plat refusé (${(e as Error).message.slice(0, 60)}) : repli, chaque entrée portera son stop` };
+        }
+        await io.closeAll(); return { g, end: "stop_refuse", error: (e as Error).message };
+      }
       continue;
     }
     if (a.kind === "cancel") {
@@ -230,7 +248,7 @@ export async function execGrid(g: GridLive, actions: GridAction[], io: GridIo): 
       continue;
     }
     try {
-      const oid = await io.place(a.order, a.isBuy, a.reduceOnly);
+      const oid = a.slPx != null ? await io.place(a.order, a.isBuy, a.reduceOnly, a.slPx) : await io.place(a.order, a.isBuy, a.reduceOnly);
       if (oid == null) g.orders = g.orders.filter((o) => o.cloid !== a.order.cloid);
       else g.orders = g.orders.map((o) => (o.cloid === a.order.cloid ? { ...o, oid } : o));
     } catch (e) { return { g, error: (e as Error).message }; }

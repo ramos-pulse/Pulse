@@ -458,7 +458,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
     if (cfg.gridLive || mem.grids?.length) {
       const io = (coin: string): GridIo => ({
         stop: async (px, sz, isBuy) => hlPlaceStop(creds.key, await hlAsset(coin), isBuy ? "short" : "long", sz, px),
-        place: async (o, isBuy, reduceOnly) => hlPlaceLimit(creds.key, await hlAsset(coin), isBuy, o.sz, o.px, reduceOnly, o.cloid),
+        place: async (o, isBuy, reduceOnly, slPx) => hlPlaceLimit(creds.key, await hlAsset(coin), isBuy, o.sz, o.px, reduceOnly, o.cloid, slPx),
         cancel: async (oid) => { await hlCancel(creds.key, await hlAsset(coin), oid); },
         closeAll: async () => { // annule TOUS les ordres du marché (entrées, reventes, stops), puis ferme la position au marché (réduction seulement)
           const asset = await hlAsset(coin);
