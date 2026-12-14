@@ -4,6 +4,7 @@
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { env } from "./engine/solana.ts";
 import type { PerpsPlan } from "./engine/strategy.ts";
+import type { GridPlanIn } from "./engine/grilleReel.ts";
 
 export type BotKind = "spot" | "perps";
 export type BotStatus = "stopped" | "running" | "paused" | "success" | "destroyed";
@@ -46,6 +47,8 @@ export interface Store {
   closeDone?(key: string): void;
   /** 29/11 : stratégies du carrousel du funding pour ce passage (marchés au funding le plus extrême du moment). */
   extraPlans?: PerpsPlan[];
+  /** 14/12 : grilles du chercheur qui peuvent passer en réel (lues seulement si config.gridLive), voir grilleReel.ts. */
+  gridPlans?: GridPlanIn[];
   /** 30/11 : desk calendrier économique — raison de suspendre les nouvelles entrées (annonce américaine proche), ou null. */
   news?: string | null;
 }
@@ -56,6 +59,7 @@ export class DbStore implements Store {
   closeRequests?: Set<string>;
   closeDone?: (key: string) => void;
   extraPlans?: PerpsPlan[];
+  gridPlans?: GridPlanIn[];
   news?: string | null;
   private dirty: Partial<BotState> = {};
   private inserts: (TradeRow & { bot: BotKind })[] = [];

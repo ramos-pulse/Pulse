@@ -636,3 +636,31 @@ test("plan multi : 3 signaux short du même plan dans la même heure → 1 posit
   assert.ok(sp.n >= 2, `plans simples : comportement inchangé (${sp.n} positions) — ${sp.msg}`);
   hl.multiCoins = false; hl.mids = { BTC: 60000, ETH: 3000, SOL: 70 };
 });
+
+// 14/12 GRILLE EN RÉEL v2 (go A de Ramos, étape 3) : branchement dans runHlTick.
+const gridMem = (coin: string, px: number, sz: number, stopOid: number) => ({ id: `${coin}-1`, coin, center: px, step: px * 0.005, edge: px * 0.03, n: 3, unitSz: sz / 2, startedAt: Date.now() - 3_600_000, holdMs: 48 * 3_600_000,
+  gen: 6, side: "long", filled: [1, 2], orders: [], stops: { sell: { oid: stopOid, sz: sz * 1.5 } }, planId: 7, breakLossUsd: 1 });
+test("grille v2 : la position d'une grille n'est jamais reprise comme « position trouvée » ; grille coupée → fermée et inscrite", async () => {
+  reset(); hl.mids.ETH = 3000;
+  hl.pos.ETH = { szi: 0.01, entryPx: 3000, lev: 2 } as never; hl.orders.push({ oid: 501, coin: "ETH", trig: 2910, isBuy: false, sz: 0.015 });
+  const { s, b, trades } = store({ autopilot: true, plans: [] }); // gridLive absent = coupé
+  b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now() - 1000, grids: [gridMem("ETH", 3000, 0.01, 501)] };
+  await runHlTick(s as never);
+  const mem = b.price_history as { positions?: Record<string, unknown>; grids?: unknown[] };
+  assert.equal(mem.positions?.ETH, undefined, "pas reprise par le bot 2");
+  assert.equal(hl.pos.ETH, undefined, "position de la grille fermée");
+  assert.equal(hl.orders.filter((o) => o.coin === "ETH").length, 0, "ordres de la grille annulés");
+  assert.deepEqual(mem.grids, []);
+  assert.ok(trades.some((t) => t.reason === "grille_arret"), JSON.stringify(trades.map((t) => t.reason)));
+});
+test("grille v2 : le nettoyage des ordres orphelins n'annule jamais le stop d'une grille ouverte", async () => {
+  reset(); hl.mids.ETH = 3000;
+  hl.pos.ETH = { szi: 0.01, entryPx: 3000, lev: 2 } as never; hl.orders.push({ oid: 502, coin: "ETH", trig: 2910, isBuy: false, sz: 0.015 });
+  const { s, b } = store({ autopilot: true, plans: [], gridLive: true });
+  b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now() - 1000, grids: [gridMem("ETH", 3030, 0.01, 502)] }; // niveaux 1-2 exécutés (3015, 3000), reventes au-dessus du prix
+  await runHlTick(s as never);
+  assert.ok(hl.orders.some((o) => o.oid === 502), "stop de la grille toujours en place");
+  assert.ok(hl.pos.ETH, "position de la grille gardée");
+  assert.equal((b.price_history as { positions?: Record<string, unknown> }).positions?.ETH, undefined);
+  assert.equal((b.price_history as { grids?: unknown[] }).grids?.length, 1, "grille toujours suivie");
+});

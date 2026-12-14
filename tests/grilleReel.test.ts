@@ -81,53 +81,58 @@ test("grille réel : cloid déterministe, 128 bits en hexadécimal, distinct par
 const T0 = 2_000 * 3_600_000;
 const fresh = () => newGrid({ coin: "SOL", center: 100, step: 0.5, edge: EDGE, n: 3, unitSz: 0.26, holdH: 24, now: T0 });
 /** Simule un exécuteur qui pose tout : chaque ordre reçoit un oid. */
-const posted = (g: GridLive) => ({ ...g, orders: g.orders.map((o, k) => ({ ...o, oid: o.oid ?? 1000 + k })) });
+// 14/12 v2 : les stops globaux demandés par le passage sont posés aussi (oid 1 = bas, 2 = haut)
+const posted = (g: GridLive, a: GridAction[] = []) => ({ ...g, orders: g.orders.map((o, k) => ({ ...o, oid: o.oid ?? 1000 + k })),
+  stops: { ...(g.stops ?? {}), ...Object.fromEntries(a.filter((x) => x.kind === "stop").map((x) => (x as { isBuy: boolean; sz: number }).isBuy ? ["buy", { oid: 2, sz: (x as { sz: number }).sz }] : ["sell", { oid: 1, sz: (x as { sz: number }).sz }])) } });
+const pose = () => { const r = planGrid(fresh(), { mid: 100, szi: 0, open: [] }, T0); return posted(r.g, r.actions); };
 const openOf = (g: GridLive, skip: string[] = [], extra: GridObs["open"] = []): GridObs["open"] =>
-  [...g.orders.filter((o) => o.oid != null && !skip.includes(o.cloid)).map((o) => ({ cloid: o.cloid, oid: o.oid!, sz: o.sz, origSz: o.sz, isTrigger: false })), ...(extra ?? [])];
+  [...g.orders.filter((o) => o.oid != null && !skip.includes(o.cloid)).map((o) => ({ cloid: o.cloid, oid: o.oid!, sz: o.sz, origSz: o.sz, isTrigger: false })),
+    ...Object.values(g.stops ?? {}).filter((x) => x && !(extra ?? []).some((e) => e.oid === x.oid)).map((x) => ({ oid: x!.oid, sz: x!.sz, isTrigger: true })), ...(extra ?? [])];
 const kinds = (a: GridAction[]) => a.map((x) => x.kind === "place" ? `${x.order.role}:${x.order.side}${x.order.level}@${x.order.px}${x.reduceOnly ? ":r" : ""}` : x.kind === "stop" ? `stop@${x.px}x${x.sz}` : x.kind === "cancel" ? `cancel` : `closeAll:${x.reason}`);
 
-test("grille réel : pose → n achats et n ventes faiseur, aucun stop à plat", () => {
+test("grille réel : pose → un stop global de chaque côté (n unités) d'abord, puis n achats et n ventes faiseur", () => {
   const r = planGrid(fresh(), { mid: 100, szi: 0, open: [] }, T0);
-  assert.deepEqual(kinds(r.actions), ["entry:long1@99.5", "entry:long2@99", "entry:long3@98.5", "entry:short1@100.5", "entry:short2@101", "entry:short3@101.5"]);
+  assert.deepEqual(kinds(r.actions), ["stop@97.5x0.78", "stop@102.5x0.78", "entry:long1@99.5", "entry:long2@99", "entry:long3@98.5", "entry:short1@100.5", "entry:short2@101", "entry:short3@101.5"]);
   assert.equal(r.g.orders.length, 6, "ordres notés AVANT l'envoi");
   // passage suivant, rien n'a bougé : aucune action (aucun ordre doublé)
-  const g = posted(r.g);
+  const g = posted(r.g, r.actions);
   assert.deepEqual(planGrid(g, { mid: 100, szi: 0, open: openOf(g) }, T0 + 60_000).actions, []);
 });
 
-test("grille réel : achat exécuté → stop global d'abord, ventes annulées, revente un cran plus haut", () => {
-  const g = posted(planGrid(fresh(), { mid: 100, szi: 0, open: [] }, T0).g);
+test("grille réel : achat exécuté → stop du haut annulé (le bas reste, n unités), ventes annulées, revente un cran plus haut", () => {
+  const g = pose();
   const l1 = g.orders.find((o) => o.side === "long" && o.level === 1)!.cloid;
   const r = planGrid(g, { mid: 99.4, szi: 0.26, open: openOf(g, [l1]) }, T0 + 60_000);
-  assert.deepEqual(kinds(r.actions), ["stop@97.5x0.26", "cancel", "cancel", "cancel", "tp:long1@100:r"]);
+  assert.deepEqual(kinds(r.actions), ["cancel", "cancel", "cancel", "cancel", "tp:long1@100:r"]);
+  assert.deepEqual(r.g.stops, { sell: { oid: 1, sz: 0.78 } });
   assert.equal(r.g.side, "long");
   assert.deepEqual(r.g.filled, [1]);
 });
 
-test("grille réel : revente exécutée → niveau reposé, stop annulé à plat", async () => {
-  let g = posted(planGrid(fresh(), { mid: 100, szi: 0, open: [] }, T0).g);
+test("grille réel : revente exécutée → niveau reposé, stop du haut reposé à plat", async () => {
+  let g = pose();
   const l1 = g.orders.find((o) => o.side === "long" && o.level === 1)!.cloid;
   let r = planGrid(g, { mid: 99.4, szi: 0.26, open: openOf(g, [l1]) }, T0 + 60_000);
   const ex = await execGrid(r.g, r.actions, { stop: async () => 77, place: async () => 555, cancel: async () => {}, closeAll: async () => { throw new Error("pas attendu"); } });
   g = ex.g;
-  assert.equal(g.stopOid, 77);
+  assert.equal(g.stops?.sell?.oid, 1);
   assert.equal(g.orders.filter((o) => o.side === "short").length, 0, "ventes annulées");
   const tp = g.orders.find((o) => o.role === "tp")!;
-  r = planGrid(g, { mid: 100.1, szi: 0, open: openOf(g, [tp.cloid], [{ oid: 77, sz: 0.26, isTrigger: true }]) }, T0 + 120_000);
+  r = planGrid(g, { mid: 100.1, szi: 0, open: openOf(g, [tp.cloid]) }, T0 + 120_000);
   assert.equal(r.g.side, null);
   assert.deepEqual(r.g.filled, []);
-  assert.deepEqual(kinds(r.actions), ["cancel", "entry:long1@99.5", "entry:short1@100.5", "entry:short2@101", "entry:short3@101.5"]);
+  assert.deepEqual(kinds(r.actions), ["stop@102.5x0.78", "entry:long1@99.5", "entry:short1@100.5", "entry:short2@101", "entry:short3@101.5"]);
 });
 
 test("grille réel : cassure, durée maximale → tout fermer", () => {
-  const g = posted(planGrid(fresh(), { mid: 100, szi: 0, open: [] }, T0).g);
+  const g = pose();
   assert.deepEqual(kinds(planGrid(g, { mid: 97.5, szi: 0, open: openOf(g) }, T0).actions), ["closeAll:grille_cassure"]);
   assert.deepEqual(kinds(planGrid(g, { mid: 102.6, szi: 0, open: openOf(g) }, T0).actions), ["closeAll:grille_cassure"]);
   assert.deepEqual(kinds(planGrid(g, { mid: 100, szi: 0, open: openOf(g) }, T0 + 24 * 3_600_000).actions), ["closeAll:grille_temps"]);
 });
 
 test("grille réel : état incertain (position ≠ inventaire, ordres illisibles) → on attend 1 passage, puis tout fermer", () => {
-  const g = posted(planGrid(fresh(), { mid: 100, szi: 0, open: [] }, T0).g);
+  const g = pose();
   const r1 = planGrid(g, { mid: 100, szi: 0.6, open: openOf(g) }, T0);
   assert.deepEqual(r1.actions, []);
   assert.deepEqual(kinds(planGrid(r1.g, { mid: 100, szi: 0.6, open: openOf(g) }, T0).actions), ["closeAll:grille_incertaine"]);
@@ -146,7 +151,8 @@ test("grille réel : état incertain (position ≠ inventaire, ordres illisibles
 test("grille réel : réponse perdue → ordre gardé sans oid, retrouvé par son cloid, jamais doublé", async () => {
   const r = planGrid(fresh(), { mid: 100, szi: 0, open: [] }, T0);
   let n = 0;
-  const ex = await execGrid(r.g, r.actions, { stop: async () => 1, place: async () => { if (++n === 2) throw new Error("coupure"); return 900 + n; }, cancel: async () => {}, closeAll: async () => {} });
+  let k = 0;
+  const ex = await execGrid(r.g, r.actions, { stop: async () => ++k, place: async () => { if (++n === 2) throw new Error("coupure"); return 900 + n; }, cancel: async () => {}, closeAll: async () => {} });
   assert.equal(ex.error, "coupure");
   const lost = ex.g.orders.find((o) => o.side === "long" && o.level === 2)!;
   assert.equal(lost.oid, undefined);
@@ -158,22 +164,22 @@ test("grille réel : réponse perdue → ordre gardé sans oid, retrouvé par so
 });
 
 test("grille réel : stop refusé → tout fermé ; ordre refusé net → oublié", async () => {
-  const g = posted(planGrid(fresh(), { mid: 100, szi: 0, open: [] }, T0).g);
-  const l1 = g.orders.find((o) => o.side === "long" && o.level === 1)!.cloid;
-  const r = planGrid(g, { mid: 99.4, szi: 0.26, open: openOf(g, [l1]) }, T0 + 60_000);
+  const r = planGrid(fresh(), { mid: 100, szi: 0, open: [] }, T0); // pose : les stops partent avant tout ordre d'entrée
   let closed = 0;
   const ex = await execGrid(r.g, r.actions, { stop: async () => { throw new Error("refus"); }, place: async () => 1, cancel: async () => {}, closeAll: async () => { closed++; } });
   assert.equal(ex.end, "stop_refuse");
   assert.equal(closed, 1);
   const r2 = planGrid(fresh(), { mid: 100, szi: 0, open: [] }, T0);
-  const ex2 = await execGrid(r2.g, r2.actions, { stop: async () => 1, place: async () => null, cancel: async () => {}, closeAll: async () => {} });
+  let k2 = 0;
+  const ex2 = await execGrid(r2.g, r2.actions, { stop: async () => ++k2, place: async () => null, cancel: async () => {}, closeAll: async () => {} });
   assert.equal(ex2.g.orders.length, 0);
 });
 
 test("grille réel : actions plafonnées par passage, stop jamais coupé", () => {
   assert.ok(GRID_LIVE.maxActions <= 6);
   const r = planGrid(fresh(), { mid: 100, szi: 0, open: [] }, T0);
-  assert.ok(r.actions.length <= GRID_LIVE.maxActions);
+  assert.ok(r.actions.filter((a) => a.kind !== "stop").length <= GRID_LIVE.maxActions); // 14/12 v2 : les stops ne sont jamais coupés par le plafond
+  assert.equal(r.actions.filter((a) => a.kind === "stop").length, 2);
 });
 
 test("grille réel : cassure qui coûte plus de 3 % du capital → retour au papier", () => {

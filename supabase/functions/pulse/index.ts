@@ -29,6 +29,7 @@ import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engi
 import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams, needsFunding } from "./engine/setups.ts";
 import { fundingHistory } from "./engine/funding.ts";
 import { backtestGrid, gridStale, type GridParams } from "./engine/grid.ts";
+import { gridLiveView, gridPlanOf, type GridPlanIn } from "./engine/grilleReel.ts";
 import { addToLab, labBias, labView, loadLab, loadRetro, manualView, retroRecord, retroRow, retroTodo, retroView, watchLog, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState, type ManualTrade } from "./engine/exitlab.ts";
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
 import { NEWS, newsBlock, newsText, nextEvents, parseCalendar, type EcoEvent } from "./engine/calendar.ts";
@@ -150,6 +151,7 @@ async function tickBot(kind: BotKind): Promise<string> {
   store.closeRequests = new Set(Object.entries(reqs ?? {}).filter(([, at]) => Date.parse(at) >= fresh).map(([k]) => k));
   store.closeDone = (key) => { done.push(key); };
   if (kind === "perps" && onHl()) store.extraPlans = await carouselPlans(store).catch(() => []);
+  if (kind === "perps" && onHl() && loadPerpsConfig(store.bot("perps").config).gridLive) store.gridPlans = await gridPlansLive().catch(() => []); // 14/12 : lu seulement si la grille en réel est allumée
   { const ev = newsBlock(await calendar().catch(() => []), Date.now()); store.news = ev ? newsText(ev, Date.now()) : null; } // 30/11 : desk calendrier économique
   try {
     if (store.closeRequests.size) await updateCloseRequests(kind, () => {}).catch(() => null); // purge des demandes périmées
@@ -1639,6 +1641,12 @@ async function updateFundingCache(now: number): Promise<FundingCache> {
  * 29/11 GRILLE À BLANC : la meilleure grille validée par le chercheur est rejouée chaque heure sur les VRAIS prix depuis
  * qu'elle a été choisie (aucun ordre réel). Si elle change, l'essai repart de zéro.
  */
+/** 14/12 (grille en réel v2) : grilles du chercheur qui peuvent trader (porte v2, papier, rejeu corrigé), meilleures d'abord. */
+async function gridPlansLive(): Promise<GridPlanIn[]> {
+  const { data } = await db.from("research").select("*").eq("family", "grille").eq("kind", "perps").eq("verdict", "prometteuse").order("score", { ascending: false }).limit(10);
+  const now = Date.now();
+  return ((data ?? []) as ResearchRow[]).map((r) => gridPlanOf(r as never, now)).filter((x): x is GridPlanIn => !!x);
+}
 type GridPaper = { id: number; market: string; since: string; trades: number; pnlPct: number; wins: number; last: { t: number; pnlPct: number; reason: string }[] };
 async function runGridPaper(now: number): Promise<string> {
   const { data: rows } = await db.from("research").select("id, market, product, interval, params, score, verdict").eq("family", "grille").in("verdict", ["prometteuse", "à surveiller"]).order("score", { ascending: false }).limit(1);
@@ -1748,6 +1756,7 @@ async function lot2Board() {
     arb: { measures: A.length, positives: pos.length, best: [...A].sort((a, b) => b.net_pct - a.net_pct).slice(0, 5), since: A.at(-1)?.created_at ?? null },
     watchdog: { last: L.filter((x) => x.agent === "garde").slice(0, 5) },
     push: { subscribers: subs ?? 0 },
+    gridLive: gridLiveView(pcfg.gridLive, bots.perps.price_history as never), // 14/12 : carte « Grille en réel »
     gridPaper: await db.from("app_kv").select("value").eq("key", "grid_paper").limit(1).then((q: { data: unknown[] | null }) => (q.data?.[0] as { value?: unknown } | undefined)?.value ?? null),
     realVsTest, live: LIVE, exitLab: await readLab().then((L) => ({ view: labView(L), bias: labBias(L), rules: EXIT_RULES.map((r) => ({ id: r.id, label: r.label })), min: EXIT_LAB.minTrades, at: L.at ?? null })).catch(() => null),
     carousel: car ? { funding: car.funding, tokens: car.tokens, paper: { ...car.paper, trades: car.paper.trades.slice(-10).reverse() }, on: pcfg.carousel, autopilot: pcfg.autopilot } : null,

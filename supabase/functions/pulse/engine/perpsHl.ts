@@ -7,7 +7,8 @@
 // Marge ISOLÉE : chaque position a sa propre marge ; levier plafonné pour que la liquidation reste 3 fois plus loin que le stop.
 import { liveRegimeOf, regimeFitLabel } from "./math.ts";
 import { diversify } from "./trader.ts";
-import { hlMakerEntry, hlPlaceTakeProfit, hlOrderStatus, roundSize } from "./hyperliquid.ts";
+import { hlMakerEntry, hlPlaceTakeProfit, hlOrderStatus, roundSize, hlBook, hlPlaceLimit, hlReserve } from "./hyperliquid.ts";
+import { gridRiskUsd, runGridTick, type GridIo } from "./grilleReel.ts";
 import type { BotState, Store } from "../store.ts";
 import { isBenched, learn, mindset, newBrain, riskPerTrade } from "./brain.ts";
 import { candles as getCandles, lastClosedCandle } from "./candles.ts";
@@ -254,6 +255,8 @@ export async function runHlTick(admin: Admin): Promise<string> {
     message = `Bot perps passé sur Hyperliquid : compte de ${value.toFixed(2)} $, point de départ remis à cette valeur (ni gain ni perte).`;
   }
   const realOf = (coin: string) => acct.positions.find((p) => p.coin === coin) ?? null;
+  const gridCoins = new Set((mem.grids ?? []).map((g) => g.coin)); // 14/12 (grille en réel) : ces marchés appartiennent à une grille, jamais au bot 2
+  const onGrid = (coin: string) => gridCoins.has(coin) || (mem.grids ?? []).some((g) => g.coin === coin); // + grille posée pendant ce passage
   const marketOf = (coin: string) => perpsMarkets().find((m) => m.asset === coin);
 
   // 2. Dépôts et retraits (registre Hyperliquid) : ni gain ni perte.
@@ -285,7 +288,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
     message = recordClose(admin, mem, cfg, p.key, value, pnl, tpHit ? "objectif_faiseur" : p.stopOid ? "stop_hl" : "fermee_ailleurs", exitPxAfterHalf(rc?.exitPx, rc?.closedSz, p.halfPx, p.halfSz));
   }
   for (const o of acct.positions) {
-    if (mine[o.coin]) continue;
+    if (mine[o.coin] || gridCoins.has(o.coin)) continue; // 14/12 : la position d'une grille n'est pas « trouvée » (elle a son stop global)
     const d = resumeStopDist(o);
     const fallback = o.side === "long" ? o.entryPx * (1 - d) : o.entryPx * (1 + d);
     const pct = (d * 100).toFixed(1).replace(".", ",");
@@ -448,6 +451,42 @@ export async function runHlTick(admin: Admin): Promise<string> {
         return "close";
       }
     }
+    // 5 bis. 14/12 GRILLE EN RÉEL (v2, go A de Ramos) : coupée par défaut (config.gridLive). Grilles ouvertes pilotées à chaque
+    // passage (stops globaux d'abord), même en pause ; nouvelle grille hors pause seulement. gridLive coupé → grilles fermées.
+    if (cfg.gridLive || mem.grids?.length) {
+      const io = (coin: string): GridIo => ({
+        stop: async (px, sz, isBuy) => hlPlaceStop(creds.key, await hlAsset(coin), isBuy ? "short" : "long", sz, px),
+        place: async (o, isBuy, reduceOnly) => hlPlaceLimit(creds.key, await hlAsset(coin), isBuy, o.sz, o.px, reduceOnly, o.cloid),
+        cancel: async (oid) => { await hlCancel(creds.key, await hlAsset(coin), oid); },
+        closeAll: async () => { // annule TOUS les ordres du marché (entrées, reventes, stops), puis ferme la position au marché (réduction seulement)
+          const asset = await hlAsset(coin);
+          for (const od of await hlOpenOrders(creds.account)) if (od.coin === coin) await hlCancel(creds.key, asset, od.oid);
+          const pos = (await hlAccount(creds.account)).positions.find((x) => x.coin === coin);
+          if (pos && pos.size > 0) await hlMarketOrder(creds.key, asset, pos.side === "short", pos.size, mids[coin] ?? pos.entryPx, true);
+        },
+      });
+      const T = tradable(value, acct.withdrawable, mem.vault);
+      const gt = await runGridTick({ grids: mem.grids ?? [], hist: mem.gridHist ?? [], tries: mem.gridTries ?? {}, ...(mem.gridDemoted ? { demoted: mem.gridDemoted } : {}) }, {
+        now, live: cfg.gridLive, paused, capital: value, freeMargin: T.usdc, // marge libre hors coffre
+        redRoomUsd: Math.max(0, value - redFloor - LIGNE_ROUGE.slip * (openRisk(Object.values(mine), value) * value + gridRiskUsd(mem.grids))),
+        plans: admin.gridPlans ?? [], botCoins: Object.keys(mine),
+        mid: (c) => mids[c], szi: (c) => { const o = realOf(c); return o ? (o.side === "long" ? o.size : -o.size) : 0; },
+        openOrders: () => hlOpenOrders(creds.account), io,
+        candles: (c, iv) => getCandles(marketOf(c)?.candles ?? `hl:${c}`, iv, 300, now),
+        spreadPct: async (c) => { const b = await hlBook(c); return b && b.bid > 0 && b.ask > b.bid ? (b.ask - b.bid) / ((b.ask + b.bid) / 2) : null; },
+        reserve: () => hlReserve(creds.account),
+        asset: (c) => hlAsset(c), setLeverage: async (c, lev) => { await hlSetLeverage(creds.key, await hlAsset(c), lev); },
+        realized: (c, since) => realizedPnl(creds.account, c, since),
+        record: (t) => admin.addTrade("perps", { action: "close", asset: t.coin, side: t.grid.side ?? undefined, collateral_usd: 0, price: mids[t.coin], pnl_usd: t.pnlUsd ?? undefined, reason: t.reason,
+          source: `grille #${t.grid.planId ?? "?"}`, detail: { pourquoi: label(t.reason), ...(t.grid.planId != null ? { plan_id: t.grid.planId } : {}), grille: { centre: t.grid.center, cran: t.grid.step, bord: t.grid.edge, n: t.grid.n }, ...(t.detail ?? {}) } }),
+        alert: (m) => admin.alert?.(m),
+      }).catch((e) => { // une panne de grille ne bloque jamais le bot 2 : état inchangé, repris au passage suivant
+        if (!message) message = `Grilles : erreur (${(e as Error).message.slice(0, 80)}), reprise au prochain passage`;
+        return null;
+      });
+      if (gt) { mem.grids = gt.st.grids; mem.gridHist = gt.st.hist; mem.gridTries = gt.st.tries; if (gt.st.demoted) mem.gridDemoted = gt.st.demoted; }
+      if (gt?.note && !message) message = `Grilles : ${gt.note}`;
+    }
     // stops orphelins (position fermée, ordre resté) : nettoyés pour ne pas encombrer le compte
     // 28/11 : toutes les 10 min, TOUT stop « fermeture seulement » qui n'est le stop d'aucune position suivie est annulé
     // (avant : seulement sans position ouverte ; un vieux stop resté après une annulation ratée pouvait fermer une
@@ -459,7 +498,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       // sécurité : une position suivie SANS stop connu garde tous les stops de son marché (ils sont peut-être sa seule protection)
       const unprotected = new Set(Object.values(mine).filter((p) => !p.stopOid).map((p) => p.key));
       // 29/11 : aussi les objectifs « faiseur » (ordres limites réduction seulement) qui ne sont plus suivis
-      for (const od of orders) if (od.reduceOnly && !tracked.has(od.oid) && (!od.isTrigger || !unprotected.has(od.coin))) await hlCancel(creds.key, await hlAsset(od.coin), od.oid).catch(() => null);
+      for (const od of orders) if (!onGrid(od.coin) && od.reduceOnly && !tracked.has(od.oid) && (!od.isTrigger || !unprotected.has(od.coin))) await hlCancel(creds.key, await hlAsset(od.coin), od.oid).catch(() => null);
     }
     const held = Object.values(mine);
     const posText = held.map((p) => `${p.side === "long" ? "long" : "short"} ${p.key} ${p.live ? `${p.live.pnlPct >= 0 ? "+" : ""}${p.live.pnlPct.toFixed(2)} %` : ""}`).join(", ");
@@ -482,7 +521,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
     let wind: number | null | undefined; // variation du BTC sur 4 h, lue une seule fois par passage et seulement si un signal arrive
     for (const plan of plans as PerpsPlan[]) {
       const M = marketOf(plan.asset);
-      if (!M || mine[plan.asset]) continue;
+      if (!M || mine[plan.asset] || onGrid(plan.asset)) continue; // 14/12 : une seule position nette par marché chez Hyperliquid
       const setup = plan.family && isSetup(plan.family) ? plan.family : null;
       const params = plan.params as Params;
       const iv: Interval = plan.interval ?? "1h";
@@ -548,7 +587,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const room = L.maxRisk * TOTAL_RISK.perpsMult - openRisk(held, value);
       const T = tradable(value, acct.withdrawable, mem.vault);
       // 13/12 LIGNE ROUGE (a) : capital − 1,5 × risque ouvert − 1,5 × risque de la nouvelle position ≥ seuil (taille réduite ou refus)
-      const redRoom = redLineRoom({ value, equity: T.equity, openRiskUsd: openRisk(held, value) * value, floor: redFloor });
+      const redRoom = redLineRoom({ value, equity: T.equity, openRiskUsd: openRisk(held, value) * value + gridRiskUsd(mem.grids), floor: redFloor }); // 14/12 : + cassure complète des grilles ouvertes
       if (redRoom < 0.002) { notes.push(`${plan.asset} : signal ${sig.side} refusé — ligne rouge (${redFloor.toFixed(2)} $) trop proche avec le risque déjà ouvert`); continue; }
       const risk = Math.min(wanted, room, redRoom);
       if (risk < 0.002) { notes.push(`${plan.asset} : risque total des positions déjà au plafond`); continue; }
@@ -656,7 +695,9 @@ export async function liquidateHl(admin: Admin, bot: PerpsRow, outcome: "success
         delete mine[o.coin];
       } catch (e) { failures.push(`${o.coin} : ${(e as Error).message}`); }
     }
-    for (const od of await hlOpenOrders(account).catch(() => [])) if (od.reduceOnly) await hlCancel(key, await hlAsset(od.coin), od.oid).catch(() => null);
+    const gridCoins = new Set((mem.grids ?? []).map((g) => g.coin)); // 14/12 : ordres d'entrée des grilles (non « réduire seulement ») annulés aussi
+    for (const od of await hlOpenOrders(account).catch(() => [])) if (od.reduceOnly || gridCoins.has(od.coin)) await hlCancel(key, await hlAsset(od.coin), od.oid).catch(() => null);
+    if (!failures.length) mem.grids = [];
   } catch (e) { failures.push((e as Error).message); }
   admin.update("perps", {
     status: failures.length ? "running" : outcome, price_history: mem as never, last_tick_at: new Date().toISOString(), ...mirror(mine),
