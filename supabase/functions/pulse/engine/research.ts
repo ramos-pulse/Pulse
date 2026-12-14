@@ -6,7 +6,7 @@
 // Une stratégie qui ne gagne que sur l'entraînement a appris le passé par cœur : elle est rejetée.
 // Les meilleures servent de parents : le chercheur les fait muter légèrement pour trouver mieux.
 import { backtest, backtestRsi, type BacktestResult, type Candle, type Interval, type Params, type RsiParams, type SimOpts, SPOT_COOLDOWN_MS, REBOND_COOLDOWN_MS, HALF } from "./strategy.ts";
-import { backtestGrid, describeGrid, type GridParams } from "./grid.ts";
+import { backtestGrid, describeGrid, GRID_REPLAY_V, type GridParams } from "./grid.ts";
 import { GATE, testGate } from "./selection.ts";
 import { backtestSetup, describeSetup, EDGE, EDGE_FAMILIES, exitText, isSetup, type Extra, type SetupFamily, type SetupParams } from "./setups.ts";
 
@@ -25,9 +25,9 @@ export interface Candidate {
   params: Params | RsiParams | SetupParams | GridParams;
 }
 
-export interface SegmentStats { trades: number; winRate: number; profitFactor: number; returnPct: number; maxDrawdownPct: number; meanPct?: number; sdPct?: number; luck?: number;
+export interface SegmentStats { trades: number; winRate: number; profitFactor: number; returnPct: number; maxDrawdownPct: number; worstDayPct?: number; meanPct?: number; sdPct?: number; luck?: number;
   movePct?: number; // 30/11 : mouvement moyen du PRIX par trade, dans le sens du trade, en % (même unité que les frais)
-  periodsWon?: number; gate?: number; paper?: { trades: number; meanPct: number; since: string; ok: boolean }; multi?: { markets: string[]; raw: number } } // 13/12 : version de la porte et papier (selection.ts) // 28/11 : nombre de tiers de l'historique gagnés (sur 3, le dernier = période jamais vue)
+  periodsWon?: number; gate?: number; gridV?: number; paper?: { trades: number; meanPct: number; since: string; ok: boolean }; multi?: { markets: string[]; raw: number } } // 13/12 : version de la porte et papier (selection.ts) // 28/11 : nombre de tiers de l'historique gagnés (sur 3, le dernier = période jamais vue)
 export interface Evaluation { train: SegmentStats; valid: SegmentStats; test: SegmentStats; score: number; verdict: "prometteuse" | "à surveiller" | "rejetée"; why: string }
 
 const pick = <T>(rnd: () => number, list: readonly T[]): T => list[Math.floor(rnd() * list.length)]!;
@@ -275,11 +275,14 @@ export function segment(log: BacktestResult["log"]): SegmentStats {
   const gw = wins.reduce((s, t) => s + t.pnlPct, 0), gl = -log.filter((t) => t.pnlPct <= 0).reduce((s, t) => s + t.pnlPct, 0);
   const mean = log.length ? log.reduce((a, t) => a + t.pnlPct, 0) / log.length : 0;
   const sd = log.length > 1 ? Math.sqrt(log.reduce((a, t) => a + (t.pnlPct - mean) ** 2, 0) / (log.length - 1)) : 0;
+  const days = new Map<number, number>(); // 14/12 : pire jour = somme des résultats (%) des trades sortis le même jour UTC
+  for (const t of log) { const d = Math.floor(t.t / 86_400_000); days.set(d, (days.get(d) ?? 0) + t.pnlPct); }
+  const worstDayPct = Math.round(Math.min(0, ...days.values()) * 10000) / 10000;
   const moves = log.filter((t) => t.entry > 0 && Number.isFinite(t.exit)).map((t) => ((t.side === "short" ? t.entry - t.exit : t.exit - t.entry) / t.entry) * 100);
   return {
     ...(moves.length ? { movePct: Math.round((moves.reduce((a, x) => a + x, 0) / moves.length) * 10000) / 10000 } : {}),
     trades: log.length, winRate: log.length ? (wins.length / log.length) * 100 : 0,
-    profitFactor: gl > 0 ? gw / gl : gw > 0 ? 99 : 0, returnPct: (eq - 1) * 100, maxDrawdownPct: dd * 100,
+    profitFactor: gl > 0 ? gw / gl : gw > 0 ? 99 : 0, returnPct: (eq - 1) * 100, maxDrawdownPct: dd * 100, worstDayPct,
     meanPct: Math.round(mean * 10000) / 10000, sdPct: Math.round(sd * 10000) / 10000,
   };
 }
@@ -313,8 +316,10 @@ export const VALID = { minTestTrades: GATE.minTestTrades, periodMinTrades: 3, pe
 export function evaluate(c: Candidate, candles: Candle[], m: Market, ctx: EvalContext = {}): Evaluation {
   const r = simulate(c, candles, m, ctx);
   const { third, split } = splitsOf(candles);
-  return judge(segment(r.log.filter((t) => t.t < third)), segment(r.log.filter((t) => t.t >= third && t.t < split)), segment(r.log.filter((t) => t.t >= split)), ctx.trials ?? 1);
+  return stampGrid(c, judge(segment(r.log.filter((t) => t.t < third)), segment(r.log.filter((t) => t.t >= third && t.t < split)), segment(r.log.filter((t) => t.t >= split)), ctx.trials ?? 1));
 }
+/** 14/12 : une grille jugée porte la version du rejeu (test.gridV, voir gridStale). */
+export function stampGrid(c: Pick<Candidate, "family">, e: Evaluation): Evaluation { if (c.family === "grille") e.test.gridV = GRID_REPLAY_V; return e; }
 /** Bornes des trois périodes (entraînement, validation, test), prises sur les bougies du marché. */
 export const splitsOf = (candles: Candle[]) => ({ third: candles[Math.floor(candles.length / 3)]?.t ?? -Infinity, split: candles[Math.floor(candles.length * 2 / 3)]?.t ?? Infinity });
 /** 13/12 (multi-marché) : verdict commun à un marché seul et à un panier de marchés (mêmes règles, même porte). */
