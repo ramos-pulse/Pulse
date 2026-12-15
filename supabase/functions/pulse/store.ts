@@ -5,6 +5,7 @@ import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { env } from "./engine/solana.ts";
 import type { PerpsPlan } from "./engine/strategy.ts";
 import type { GridPlanIn } from "./engine/grilleReel.ts";
+import type { OiPoint } from "./engine/setups.ts";
 
 export type BotKind = "spot" | "perps";
 export type BotStatus = "stopped" | "running" | "paused" | "success" | "destroyed";
@@ -49,6 +50,8 @@ export interface Store {
   extraPlans?: PerpsPlan[];
   /** 14/12 : grilles du chercheur qui peuvent passer en réel (lues seulement si config.gridLive), voir grilleReel.ts. */
   gridPlans?: GridPlanIn[];
+  /** 15/12 (pivot P1) : intérêt ouvert horaire d'un marché depuis `sinceMs` (table hl_oi), pour la famille désendettement. */
+  oiOf?(coin: string, sinceMs: number): Promise<OiPoint[]>;
   /** 30/11 : desk calendrier économique — raison de suspendre les nouvelles entrées (annonce américaine proche), ou null. */
   news?: string | null;
 }
@@ -61,6 +64,7 @@ export class DbStore implements Store {
   extraPlans?: PerpsPlan[];
   gridPlans?: GridPlanIn[];
   news?: string | null;
+  oiOf?: (coin: string, sinceMs: number) => Promise<OiPoint[]>;
   private dirty: Partial<BotState> = {};
   private inserts: (TradeRow & { bot: BotKind })[] = [];
   private messages: string[] = [];

@@ -12,8 +12,8 @@
 //  - « suiveuses » (squeeze, volume) : gérées comme la tendance (stop suiveur chandelier, prise partielle, sortie si ça stagne).
 import { isWeekendUtc, SESSION_RULES, activeHour, atr, beStop, exitParams, barMsOf, bollinger, ema, HALF, PARTIAL, perpsChange, rangeExit, rangeSignal, RISK, sanitizeRange, STRATEGY, summarize, tfOf, trailStop, volScale, type BacktestResult, type Candle, type Params, type RangeParams, type Side, type Signal, type SimOpts, lossPause, stopProtects } from "./strategy.ts";
 
-export type SetupFamily = "range" | "orb" | "vwap" | "squeeze" | "volume" | "funding" | "rebond" | "retournement" | "arrondi" | "tasse" | "bump";
-export const SETUP_FAMILIES: readonly SetupFamily[] = ["range", "orb", "vwap", "squeeze", "volume", "funding", "rebond", "retournement", "arrondi", "tasse", "bump"];
+export type SetupFamily = "range" | "orb" | "vwap" | "squeeze" | "volume" | "funding" | "rebond" | "retournement" | "arrondi" | "tasse" | "bump" | "desendettement";
+export const SETUP_FAMILIES: readonly SetupFamily[] = ["range", "orb", "vwap", "squeeze", "volume", "funding", "rebond", "retournement", "arrondi", "tasse", "bump", "desendettement"];
 /** 30/11 : figures de Bulkowski (fond arrondi, tasse avec anse, bump-and-run) — à objectif, comme le retournement en V. */
 export const FIGURES: readonly SetupFamily[] = ["arrondi", "tasse", "bump"];
 /** Familles à objectif dont le bot 2 exige aussi un objectif ≥ 4 × les frais (bot 1 : toutes les familles à objectif). */
@@ -22,7 +22,7 @@ export const isSetup = (f: unknown): f is SetupFamily => SETUP_FAMILIES.includes
 /** Familles gérées avec un stop suiveur (comme la tendance). */
 export const TRAILING: readonly SetupFamily[] = ["squeeze", "volume"];
 /** Familles réservées aux perps (elles parient aussi à la baisse, ou utilisent des données perps). */
-export const PERPS_ONLY: readonly SetupFamily[] = ["range", "funding"];
+export const PERPS_ONLY: readonly SetupFamily[] = ["range", "funding", "desendettement"];
 
 export type Session = "utc" | "eu" | "us";
 export interface OrbParams { session: Session; zoneMin: number; target: number; window: number; hours?: "actives" }
@@ -79,12 +79,44 @@ export interface RetournementParams {
 export interface ArrondiParams { look: number; r2: number; depth: number; stopAtr: number; tgt: number; hold: number; hours?: "actives" }
 export interface TasseParams { look: number; hb: number; r2: number; depth: number; tgt: number; hold: number; hours?: "actives" }
 export interface BumpParams { look: number; steep: number; depth: number; stopAtr: number; tgt: number; hold: number; hours?: "actives" }
-export type SetupParams = RangeParams | OrbParams | VwapParams | SqueezeParams | VolumeParams | FundingParams | RebondParams | RetournementParams | ArrondiParams | TasseParams | BumpParams;
+/**
+ * 15/12 (pivot P1 du directeur) : DÉSENDETTEMENT. À la clôture de la bougie 1h [h, h+1) : l'intérêt ouvert EN PIÈCES chute d'au
+ * moins `oiDrop` entre les mesures hl_oi de h−1 et de h, pendant que le prix (mark des mêmes mesures) bouge d'au moins `move` ATR.
+ * Hypothèse (écrite avant les chiffres) : des positions à levier sont liquidées de force, le prix reprend une partie du mouvement.
+ * Long après une baisse, short après une hausse ; stop au-delà de l'extrême des bougies h−1 et h (+ 1 ATR) ;
+ * objectif 0,5 × |dPx| ; sortie au bout de DESEND.hold bougies. Perps 1h seulement.
+ */
+export interface DesendParams { oiDrop: number; move: number }
+export const DESEND = { hold: 12, stopAtr: 1, tgt: 0.5 };
+export type SetupParams = RangeParams | OrbParams | VwapParams | SqueezeParams | VolumeParams | FundingParams | RebondParams | RetournementParams | ArrondiParams | TasseParams | BumpParams | DesendParams;
 /** 30/11 : la stratégie a besoin de l'historique du funding (perps). */
 export const needsFunding = (family: string | null | undefined, P: unknown) => family === "funding" || ((family === "rebond" || family === "retournement") && Number((P as { fund?: number } | null)?.fund) > 0);
 
 /** Données externes : taux de financement horaires (Hyperliquid, indicateur du positionnement de la foule). */
-export interface Extra { funding?: { t: number; r: number }[] }
+export interface Extra { funding?: { t: number; r: number }[]; oi?: OiPoint[] }
+/** 15/12 : une mesure horaire de la table hl_oi : t = début de l'heure mesurée (ms), oi = intérêt ouvert EN PIÈCES, px = prix mark. */
+export interface OiPoint { t: number; oi: number; px: number }
+/** 15/12 : la stratégie a besoin de l'historique de l'intérêt ouvert (table hl_oi, 0 de débit Hyperliquid). */
+export const needsOi = (family: string | null | undefined) => family === "desendettement";
+/**
+ * Lignes hl_oi → points triés. oi_usd vaut l'OI en pièces × le prix : sans la division, une baisse du prix passerait pour une
+ * baisse de l'OI. Lignes illisibles (prix nul, valeurs absentes) ignorées.
+ */
+export function oiFromRows(rows: readonly { t: string | number; oi_usd: number | string; px: number | string }[] | null | undefined): OiPoint[] {
+  const out: OiPoint[] = [];
+  for (const r of rows ?? []) {
+    const t = typeof r.t === "number" ? r.t : Date.parse(r.t), usd = Number(r.oi_usd), px = Number(r.px);
+    if (Number.isFinite(t) && usd > 0 && px > 0) out.push({ t, oi: usd / px, px });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+/** Mesure hl_oi de l'heure qui commence exactement à t (recherche dichotomique), ou null. */
+export function oiAt(oi: readonly OiPoint[] | undefined, t: number): OiPoint | null {
+  if (!oi?.length) return null;
+  let lo = 0, hi = oi.length - 1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1, v = oi[mid]!.t; if (v === t) return oi[mid]!; if (v < t) lo = mid + 1; else hi = mid - 1; }
+  return null;
+}
 
 /** Signal d'une stratégie « à objectif » : en plus du stop, un prix cible (facultatif). */
 export interface SetupSignal extends Signal { target?: number }
@@ -151,6 +183,10 @@ export function sanitizeSetup(family: SetupFamily, raw: unknown): SetupParams | 
     case "funding": {
       const l = num(x.level, 0.000001, 0.001), s = num(x.stopAtr, 0.5, 5), h = num(x.hold, 2, 200);
       return l && s && h ? { level: l, stopAtr: s, hold: Math.round(h), ...(Number(x.run) === 1 ? { run: 1 as const } : {}) } : null;
+    }
+    case "desendettement": {
+      const o = num(x.oiDrop, 0.005, 0.5), m = num(x.move, 0.5, 6);
+      return o && m ? { oiDrop: o, move: m } : null;
     }
     case "rebond": {
       const d = num(x.drop, 1.5, 8), t = num(x.target, 0.2, 1.5), s = num(x.stopAtr, 0.5, 4), h = num(x.hold, 1, 24);
@@ -296,6 +332,25 @@ function fundingSignal(c: Candle[], allowShort: boolean, P: FundingParams, extra
   if (f <= -P.level && last.c > m20)
     return { side: "long", reason: `funding extrême (${yearly} %/an) : la foule est massivement à la vente, le prix commence à remonter`, price: last.c, atr: a, stop: last.c - P.stopAtr * a, target: last.c + 2 * P.stopAtr * a, candleTime: last.t, score: -f / P.level };
   return noSig(c, `funding normal (${yearly} %/an)`);
+}
+
+/** 15/12 (pivot P1) : désendettement, voir DesendParams. Aucune donnée future : la mesure de l'heure h est faite pendant l'heure h. */
+function desendSignal(c: Candle[], allowShort: boolean, P: DesendParams, extra?: Extra): SetupSignal {
+  if (barMsOf(c) !== 3_600_000) return noSig(c, "désendettement : bougies d'1 h seulement");
+  const last = c.at(-1)!, prev = c.at(-2)!, h = last.t;
+  const now = oiAt(extra?.oi, h), before = oiAt(extra?.oi, h - 3_600_000);
+  if (!now || !before) return noSig(c, "désendettement : mesure de l'intérêt ouvert absente (h ou h−1)");
+  const dOi = now.oi / before.oi - 1, dPx = now.px - before.px, a = atr(c, STRATEGY.atrPeriod).at(-1)!;
+  if (!(a > 0)) return noSig(c, "désendettement : ATR indisponible");
+  const pct = (dOi * 100).toFixed(1), moved = (Math.abs(dPx) / a).toFixed(1);
+  if (dOi > -P.oiDrop) return noSig(c, `désendettement : intérêt ouvert ${pct} % en 1 h, pas de purge`);
+  if (Math.abs(dPx) < P.move * a) return noSig(c, `désendettement : intérêt ouvert ${pct} % mais prix ${moved} ATR seulement`);
+  const score = -dOi / P.oiDrop;
+  if (dPx < 0) return { side: "long", reason: `désendettement : intérêt ouvert ${pct} % en 1 h et chute de ${moved} ATR (liquidations des acheteurs à levier), pari sur une reprise partielle`,
+    price: last.c, atr: a, stop: Math.min(last.l, prev.l) - DESEND.stopAtr * a, target: last.c + DESEND.tgt * Math.abs(dPx), candleTime: last.t, score };
+  if (!allowShort) return noSig(c, "désendettement : hausse purgée, pas de short ici");
+  return { side: "short", reason: `désendettement : intérêt ouvert ${pct} % en 1 h et envolée de ${moved} ATR (liquidations des vendeurs à levier), pari sur un repli partiel`,
+    price: last.c, atr: a, stop: Math.max(last.h, prev.h) + DESEND.stopAtr * a, target: last.c - DESEND.tgt * Math.abs(dPx), candleTime: last.t, score };
 }
 
 /**
@@ -482,7 +537,7 @@ export function setupSignal(family: SetupFamily, c: Candle[], allowShort: boolea
   if (!last || c.length < STRATEGY.emaSlow + 5) return noSig(c, `historique insuffisant (${c.length} bougies)`);
   if (family === "range") return rangeSignal(c, allowShort, P as RangeParams);
   const a = atr(c, STRATEGY.atrPeriod).at(-1)!, T = tfOf(c);
-  if (a / last.c > T.maxAtrPct && family !== "rebond" && family !== "retournement") return noSig(c, `marché trop agité (ATR ${((a / last.c) * 100).toFixed(2)} %)`);
+  if (a / last.c > T.maxAtrPct && family !== "rebond" && family !== "retournement" && family !== "desendettement") return noSig(c, `marché trop agité (ATR ${((a / last.c) * 100).toFixed(2)} %)`);
   if (a / last.c < T.minAtrPct / 4) return noSig(c, `marché quasi immobile (ATR ${((a / last.c) * 100).toFixed(2)} %)`);
   if ((P as { hours?: string }).hours === "actives" && !activeHour(closeTime(c))) return noSig(c, "heures creuses (nuit ou week-end) : pas d'entrée");
   if (venue === "perps") { // 30/11 calendrier des familles (voir SESSION_RULES)
@@ -502,6 +557,7 @@ export function setupSignal(family: SetupFamily, c: Candle[], allowShort: boolea
     case "arrondi": return arrondiSignal(c, allowShort, P as ArrondiParams);
     case "tasse": return tasseSignal(c, allowShort, P as TasseParams);
     case "bump": return bumpSignal(c, allowShort, P as BumpParams);
+    case "desendettement": return desendSignal(c, allowShort, P as DesendParams, extra);
   }
 }
 
@@ -524,6 +580,7 @@ export function setupExit(family: SetupFamily, c: Candle[], side: Side, P: Setup
     case "rebond": return heldBars >= (P as RebondParams).hold ? "rebond_temps" : null;
     case "retournement": return heldBars >= (P as RetournementParams).hold ? "retournement_temps" : null;
     case "arrondi": case "tasse": case "bump": return heldBars >= (P as { hold: number }).hold ? `${family}_temps` : null;
+    case "desendettement": return heldBars >= DESEND.hold ? "desendettement_temps" : null;
     default: return null; // familles suiveuses : gérées comme la tendance
   }
 }
@@ -647,11 +704,12 @@ export function describeSetup(family: SetupFamily, P: SetupParams, kind: "spot" 
     case "arrondi": { const p = P as ArrondiParams; return `fond arrondi${kind === "perps" ? " (sommet arrondi pour un short)" : ""} sur ${p.look} bougies, forme régulière (R² ≥ ${p.r2}), profondeur ≥ ${p.depth} ATR, entrée à la cassure du bord, stop ${p.stopAtr} ATR, objectif bord + ${Math.round(p.tgt * 100)} % de la profondeur, ${p.hold} bougies maximum${both}${h}`; }
     case "tasse": { const p = P as TasseParams; return `tasse avec anse : tasse arrondie de ${p.look} bougies (R² ≥ ${p.r2}, ≥ ${p.depth} ATR), anse de ${p.hb} bougies, entrée à la cassure du bord, stop sous l'anse, objectif bord + ${Math.round(p.tgt * 100)} % de la profondeur, ${p.hold} bougies maximum${both}${h}`; }
     case "bump": { const p = P as BumpParams; return `bump-and-run : tendance douce puis chute ≥ ${p.steep} fois plus raide (≥ ${p.depth} ATR sous la droite), entrée quand le prix repasse la droite, stop ${p.stopAtr} ATR, objectif ${Math.round(p.tgt * 100)} % de la bosse, ${p.hold} bougies maximum${both}${h}`; }
+    case "desendettement": { const p = P as DesendParams; return `désendettement : intérêt ouvert (en pièces) −${(p.oiDrop * 100).toFixed(0)} % ou plus en 1 h et prix ≥ ${p.move} ATR, pari sur une reprise de la moitié du mouvement, stop au-delà de l'extrême + ${DESEND.stopAtr} ATR, ${DESEND.hold} bougies maximum${both}`; }
     case "funding": { const p = P as FundingParams; return `funding extrême ≥ ${(p.level * 24 * 365 * 100).toFixed(0)} %/an : pari contre la foule si le prix confirme, stop ${p.stopAtr} ATR, objectif 2 × le risque, ${p.hold} bougies maximum`; }
   }
 }
 
-export const FAMILY_NAMES: Record<string, string> = { tendance: "tendance", rsi: "RSI", range: "range", orb: "ORB", vwap: "VWAP", squeeze: "compression", volume: "volume", funding: "funding", rebond: "rebond", retournement: "retournement en V", arrondi: "fond arrondi", tasse: "tasse avec anse", bump: "bump-and-run" };
+export const FAMILY_NAMES: Record<string, string> = { tendance: "tendance", rsi: "RSI", range: "range", orb: "ORB", vwap: "VWAP", squeeze: "compression", volume: "volume", funding: "funding", rebond: "rebond", retournement: "retournement en V", arrondi: "fond arrondi", tasse: "tasse avec anse", bump: "bump-and-run", desendettement: "désendettement" };
 
 /** 29/11 : réglages de sortie en clair (descriptions des stratégies). */
 export function exitText(p: { half?: number; hr?: number; hf?: number; tight?: number; tr?: number; tm?: number }): string {

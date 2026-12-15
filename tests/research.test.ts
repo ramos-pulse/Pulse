@@ -15,7 +15,7 @@ test("candidats valides : RSI seulement en spot, range et funding seulement en p
   const rnd = seeded(1);
   const fam = new Set<string>(), sfam = new Set<string>();
   for (let i = 0; i < 400; i++) {
-    const c = randomCandidate(rnd, perps, false, true); assert.ok(FAMILIES.perps.includes(c.family)); fam.add(c.family);
+    const c = randomCandidate(rnd, perps, false, true, undefined, true); assert.ok(FAMILIES.perps.includes(c.family)); fam.add(c.family); // 15/12 : avec hl_oi (désendettement)
     const s = randomCandidate(rnd, spot); sfam.add(s.family);
     assert.ok(FAMILIES.spot.includes(s.family) && s.family !== "range" && s.family !== "funding");
     if (s.family === "rsi") { const p = s.params as { entry: number; exit: number }; assert.ok(p.exit > p.entry); }

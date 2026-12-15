@@ -53,11 +53,13 @@ export const SPACE = {
   arrondi: { look: [48, 72, 96, 144], r2: [0.6, 0.7, 0.8], depth: [2, 3, 4, 6], stopAtr: [1.5, 2, 3], tgt: [0.5, 1], hold: [24, 48, 96] },
   tasse: { look: [30, 48, 72, 96], hb: [3, 5, 8, 12], r2: [0.5, 0.6, 0.7], depth: [2, 3, 4, 6], tgt: [0.5, 1], hold: [24, 48, 96] },
   bump: { look: [48, 72, 96], steep: [2, 3], depth: [2, 3, 4, 6], stopAtr: [1.5, 2, 3], tgt: [1, 1.5, 2], hold: [12, 24, 48] },
+  // 15/12 (pivot P1 du directeur) : 4 essais seulement, perps 1h, données hl_oi (voir DesendParams)
+  desendettement: { oiDrop: [0.03, 0.05], move: [1.5, 2] },
 } as const;
 /** Familles proposées selon le bot : le spot n'achète que (pas de range ni de funding). */
 export const FAMILIES: Record<BotKind, Family[]> = {
   spot: ["tendance", "rsi", "orb", "vwap", "squeeze", "volume", "rebond", "retournement", "arrondi", "tasse", "bump"],
-  perps: ["tendance", "range", "orb", "vwap", "squeeze", "volume", "funding", "rebond", "retournement", "arrondi", "tasse", "bump", "grille"],
+  perps: ["tendance", "range", "orb", "vwap", "squeeze", "volume", "funding", "rebond", "retournement", "arrondi", "tasse", "bump", "grille", "desendettement"],
 };
 /** Part des stratégies testées avec le filtre « heures actives » (pas d'entrée la nuit ni le week-end). */
 export const HOURS_SHARE = 0; // 28/11 : Ramos veut des bots qui tradent 24 h/24, 7 j/7 — plus de variante « heures actives seulement »
@@ -198,9 +200,10 @@ export function applyExitBias(rnd: () => number, c: Candidate): Candidate {
   if (b.hr != null && q.half && rnd() < 0.6) q.hr = b.hr;
   return { ...c, params: q as unknown as Candidate["params"] };
 }
-export function randomCandidate(rnd: () => number, m: Market, fast = false, withFunding = false, weights?: Partial<Record<Family, number>>): Candidate {
+export function randomCandidate(rnd: () => number, m: Market, fast = false, withFunding = false, weights?: Partial<Record<Family, number>>, withOi = false): Candidate {
   // tendance la moitié du temps (la famille la plus éprouvée), sinon une des autres familles permises pour ce bot
-  const others = FAMILIES[m.kind].filter((f) => f !== "tendance" && (f !== "funding" || withFunding));
+  // 15/12 : désendettement seulement avec l'historique hl_oi chargé, et en 1h
+  const others = FAMILIES[m.kind].filter((f) => f !== "tendance" && (f !== "funding" || withFunding) && (f !== "desendettement" || (withOi && m.interval === "1h")));
   // 28/11 : avec des statistiques, chaque famille reçoit sa part selon son taux de réussite récent (plancher 5 %)
   const family: Family = weights ? weightedPick(rnd, ["tendance", ...others], weights) : rnd() < 0.35 ? "tendance" : pick(rnd, others);
   return forKind(applyExitBias(rnd, { market: m.name, product: m.product, symbol: m.symbol, kind: m.kind, interval: m.interval, family, params: randomParams(rnd, family, space(fast), m.interval) }), withFunding);
@@ -224,7 +227,7 @@ function forKind(c: Candidate, withFunding = c.kind === "perps"): Candidate {
 }
 
 function randomParams(rnd: () => number, family: Family, S: Space = SPACE as unknown as Space, interval: Interval = "1h"): Params | RsiParams | SetupParams {
-  const hours = family !== "rsi" && family !== "funding" && rnd() < HOURS_SHARE ? { hours: "actives" as const } : {};
+  const hours = family !== "rsi" && family !== "funding" && family !== "desendettement" && rnd() < HOURS_SHARE ? { hours: "actives" as const } : {};
   if (family === "tendance") {
     const t = S.tendance as Record<string, readonly number[]>;
     return { breakout: pick(rnd, t.breakout!), trailAtr: pick(rnd, t.trailAtr!), minTrend: pick(rnd, t.minTrend!), ...(rnd() < PULLBACK_SHARE ? { entry: "repli" as const } : {}), ...hours, ...(t.half && pick(rnd, t.half) ? { half: 1 as const, hr: pick(rnd, t.hr!), hf: pick(rnd, t.hf!) } : {}), ...(t.tight && pick(rnd, t.tight) ? { tight: 1 as const, tr: pick(rnd, t.tr!), tm: pick(rnd, t.tm!) } : {}) };

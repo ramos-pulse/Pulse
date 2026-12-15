@@ -26,7 +26,7 @@ import { BOT1, bot1Agent, tickKinds } from "./engine/bot1.ts";
 import { dexPrices } from "./engine/dex.ts";
 import { mergePartials, type TradeRow } from "./engine/trades.ts";
 import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engine/bandit.ts";
-import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams, needsFunding } from "./engine/setups.ts";
+import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams, needsFunding, needsOi, oiFromRows, type OiPoint } from "./engine/setups.ts";
 import { fundingHistory } from "./engine/funding.ts";
 import { backtestGrid, gridStale, type GridParams } from "./engine/grid.ts";
 import { gridLiveView, gridPlanOf, type GridPlanIn } from "./engine/grilleReel.ts";
@@ -151,6 +151,7 @@ async function tickBot(kind: BotKind): Promise<string> {
   store.closeRequests = new Set(Object.entries(reqs ?? {}).filter(([, at]) => Date.parse(at) >= fresh).map(([k]) => k));
   store.closeDone = (key) => { done.push(key); };
   if (kind === "perps" && onHl()) store.extraPlans = await carouselPlans(store).catch(() => []);
+  if (kind === "perps" && onHl()) store.oiOf = loadOi; // 15/12 (pivot P1) : intérêt ouvert lu en base, seulement si un plan désendettement donne un signal
   if (kind === "perps" && onHl() && loadPerpsConfig(store.bot("perps").config).gridLive) store.gridPlans = await gridPlansLive().catch(() => []); // 14/12 : lu seulement si la grille en réel est allumée
   { const ev = newsBlock(await calendar().catch(() => []), Date.now()); store.news = ev ? newsText(ev, Date.now()) : null; } // 30/11 : desk calendrier économique
   try {
@@ -478,6 +479,26 @@ async function saveResearchStats(st: ResearchStats) {
  * jour, même intervalle, même historique, sans l'historique du financement (trop lourd pour la limite Hyperliquid : les réglages
  * qui en ont besoin restent jugés seuls). Un marché indisponible est sauté ; moins de MULTI.min marchés → null (marché seul, comme avant).
  */
+/**
+ * 15/12 (pivot P1) : intérêt ouvert horaire d'un marché Hyperliquid, lu dans la table hl_oi (0 de débit Hyperliquid), OI en pièces.
+ * Lu par pages de 1 000 lignes (plafond de l'API Supabase), au plus 4 pages (120 jours gardés = 2 880 lignes).
+ */
+async function loadOi(coin: string, sinceMs: number): Promise<OiPoint[]> {
+  const rows: { t: string; oi_usd: number; px: number }[] = [];
+  for (let page = 0; page < 4; page++) {
+    const { data, error } = await db.from("hl_oi").select("t, oi_usd, px").eq("coin", coin).gte("t", new Date(sinceMs).toISOString()).order("t").range(page * 1000, page * 1000 + 999);
+    if (error) throw new Error(error.message);
+    rows.push(...((data ?? []) as typeof rows));
+    if ((data ?? []).length < 1000) break;
+  }
+  return oiFromRows(rows);
+}
+/** 15/12 (pivot P1) : contexte d'un marché perps 1h complété par l'intérêt ouvert (au moins 24 h de mesures, sinon rien). */
+async function withOi(m: Market, candles: Candle[], ctx: { extra?: Extra }): Promise<{ extra?: Extra }> {
+  if (m.kind !== "perps" || m.interval !== "1h" || !onHl() || !candles.length) return ctx;
+  const oi = await loadOi(m.symbol, candles[0]!.t - 3_600_000).catch(() => null);
+  return oi && oi.length >= 24 ? { ...ctx, extra: { ...ctx.extra, oi } } : ctx;
+}
 async function loadBasket(m: Market, candles: Candle[], ctx: { extra?: Extra }, budget: number): Promise<MultiSet[] | null> {
   const basket = basketOf(perpsMarkets(), m.symbol, MULTI.size + 2); // 2 de réserve si un historique manque
   if (!basket) return null;
@@ -489,7 +510,7 @@ async function loadBasket(m: Market, candles: Candle[], ctx: { extra?: Extra }, 
     if (sets.length >= MULTI.size) break;
     const mm = all.find((x) => x.symbol === a.asset); if (!mm) continue;
     const c = await getCandles(mm.product, mm.interval, count).catch(() => null);
-    if (c && c.length >= historyMin(mm.interval)) sets.push({ m: mm, candles: c, ctx: {} }); // sans financement (voir MULTI.weightPerCycle)
+    if (c && c.length >= historyMin(mm.interval)) sets.push({ m: mm, candles: c, ctx: await withOi(mm, c, {}) }); // sans financement (voir MULTI.weightPerCycle) ; intérêt ouvert lu en base (15/12)
   }
   return sets.length >= MULTI.min ? sets : null;
 }
@@ -523,12 +544,13 @@ async function runResearch() {
   // SOIT le financement du marché étudié (1 cycle sur MULTI.fundingEvery, sans panier), SOIT le panier (familles funding sautées).
   const cp = m.kind === "perps" ? cyclePlan(cycle, historyOf("perps", m.interval)) : null;
   if (cp?.funding) { const f = await fundingHistory(m.symbol, candles[0]!.t - 86_400_000).catch(() => null); if (f && f.length > 100) ctx.extra = { funding: f }; }
+  Object.assign(ctx, await withOi(m, candles, ctx)); // 15/12 (pivot P1) : intérêt ouvert, lu en base à chaque cycle perps 1h (0 de débit Hyperliquid)
   // 13/12 MULTI-MARCHÉ (go de Ramos 13:20) : en perps, chaque réglage est jugé sur un panier de 5 à 10 marchés liquides (le marché
   // étudié + les plus échangés du jour). Chargés l'un après l'autre, dans la limite de poids Hyperliquid du cycle, hors budget de calcul.
   const tLoad = performance.now();
   const sets = cp && !cp.funding ? await loadBasket(m, candles, ctx, cp.basketBudget).catch(() => null) : null;
   // sans historique du financement ce cycle : aucun réglage qui en a besoin n'est jugé (il serait jugé à tort sans signal)
-  const noFunding = (c: { family: string; params: unknown }) => needsFunding(c.family as never, c.params as never) && !ctx.extra?.funding;
+  const noFunding = (c: { family: string; params: unknown }) => (needsFunding(c.family as never, c.params as never) && !ctx.extra?.funding) || (needsOi(c.family) && !ctx.extra?.oi); // 15/12 : idem sans intérêt ouvert
   const loadMs = Math.round(performance.now() - tLoad);
   const [{ data: known }, { data: best }] = await Promise.all([
     db.from("research").select("key").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval).limit(20000),
@@ -601,7 +623,7 @@ async function runResearch() {
   while (rows.length < RESEARCH_MAX && left() > 0 && tries < RESEARCH_MAX * 5) {
     tries++;
     // moitié améliorations des meilleures, moitié idées nouvelles
-    const c = parents.length && rnd() < 0.5 ? mutate(rnd, parents[Math.floor(rnd() * parents.length)]!, fast) : randomCandidate(rnd, m, fast, !!ctx.extra?.funding, weights);
+    const c = parents.length && rnd() < 0.5 ? mutate(rnd, parents[Math.floor(rnd() * parents.length)]!, fast) : randomCandidate(rnd, m, fast, !!ctx.extra?.funding, weights, !!ctx.extra?.oi);
     if (seen.has(candidateKey(c)) || seen.has(multiKey(c)) || noFunding(c)) continue;
     const got = assess(c); if (!got) break; // 13/12 : budget épuisé au milieu du panier
     const { key, e } = got;
@@ -648,6 +670,7 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
   for (const r of rows) {
     if (!more()) break;
     const c: Candidate = { market: r.market, product: r.product, symbol: m.symbol, kind: r.kind, interval: m.interval, family: r.family, params: r.params };
+    if (needsOi(c.family) && !ctx.extra?.oi) continue; // 15/12 : intérêt ouvert non lu ce cycle → rejugée plus tard
     if (needsFunding(c.family, c.params) && !ctx.extra?.funding) continue; // 13/12 tour 2 : financement non chargé ce cycle → rejugée plus tard, jamais « périmée » à tort
     // 13/12 (multi-marché) : une ligne multi-marché est rejugée sur les marchés de son panier encore chargés (au moins MULTI.min)
     const own = (r.test as unknown as { multi?: { markets?: string[] } }).multi?.markets, rs = own && sets ? sets.filter((x) => own.includes(x.m.symbol)) : null;
@@ -1814,7 +1837,8 @@ async function researchSim(id: number) {
     ?? researchMarkets().find((x) => x.kind === r.kind && x.interval === iv && x.symbol === (r.symbol ?? r.market.replace(/^(Spot|Perps) /, "").split(" ")[0]));
   if (!m) throw new Error("marché introuvable");
   const candles = await getCandles(m.product, iv, historyOf(m.kind, iv));
-  const ctx: { extra?: Extra } = needsFunding(r.family, r.params) ? { extra: { funding: await fundingHistory(m.symbol, candles[0]!.t - 86_400_000).catch(() => []) } } : {};
+  const ctx0: { extra?: Extra } = needsFunding(r.family, r.params) ? { extra: { funding: await fundingHistory(m.symbol, candles[0]!.t - 86_400_000).catch(() => []) } } : {};
+  const ctx = needsOi(r.family) ? await withOi(m, candles, ctx0) : ctx0; // 15/12 (pivot P1)
   const res = simulate({ market: r.market, product: r.product, symbol: m.symbol, kind: r.kind, interval: iv, family: r.family, params: r.params }, candles, m, ctx);
   let eq = 1; const curve = res.log.map((t) => ({ t: t.t, v: Math.round((eq *= 1 + t.pnlPct / 100) * 10000) / 10000 }));
   const step = Math.max(1, Math.floor(candles.length / 300));
