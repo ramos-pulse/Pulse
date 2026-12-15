@@ -208,3 +208,24 @@ test("plan multi : 3 signaux du même côté dans la même heure → 1 position 
   assert.equal(slog, undefined, "plan simple : rien noté");
   assert.deepEqual(Object.keys(multiMark({ "#7|long": now - 2 * H }, multi, "short", now)!), ["#7|short"], "vieilles traces retirées");
 });
+
+// 15/12 (spécification 3 du directeur, papier sur le panier) : un plan SEUL compte aussi ses signaux sur les marchés de son
+// panier, avec la règle réelle (un trade par côté dans la fenêtre glissante de 60 min).
+import { paperSetsOf } from "../supabase/functions/pulse/engine/multimarche.ts";
+import { paperOf } from "../supabase/functions/pulse/engine/selection.ts";
+const fakeSet = (symbol: string): MultiSet => ({ m: { symbol } as Market, candles: [] });
+test("papier sur le panier : un plan seul utilise le panier chargé (marché étudié en tête, au moins MULTI.min marchés)", () => {
+  const sets = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"].map(fakeSet);
+  assert.deepEqual(paperSetsOf(undefined, sets, "AAA")?.map((s) => s.m.symbol), ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"]);
+  assert.equal(paperSetsOf(undefined, sets.slice(0, MULTI.min - 1), "AAA"), null, "panier incomplet : papier sur le marché seul");
+  assert.equal(paperSetsOf(undefined, sets, "BBB"), null, "panier d'un autre marché : jamais utilisé");
+  assert.equal(paperSetsOf(undefined, null, "AAA"), null, "pas de panier ce cycle : marché seul");
+  // plan multi : inchangé (son propre panier, au moins MULTI.min marchés encore chargés)
+  assert.deepEqual(paperSetsOf(["AAA", "CCC", "DDD", "EEE", "FFF"], sets, "AAA")?.map((s) => s.m.symbol), ["AAA", "CCC", "DDD", "EEE", "FFF"]);
+  assert.equal(paperSetsOf(["AAA", "ZZZ", "YYY", "XXX", "CCC"], sets, "AAA"), null);
+});
+test("papier sur le panier : deux signaux du même côté à 20 min sur deux marchés = 1 trade ; à 90 min = 2 trades", () => {
+  const t0 = Date.UTC(2026, 11, 1), tr = (t: number) => ({ t: t + 3_600_000, t0: t, side: "long", pnlPct: 0.01 } as never);
+  assert.equal(paperOf(dedupLog([[tr(t0)], [tr(t0 + 20 * 60_000)]]), t0 - 1).trades, 1);
+  assert.equal(paperOf(dedupLog([[tr(t0)], [tr(t0 + 90 * 60_000)]]), t0 - 1).trades, 2);
+});
