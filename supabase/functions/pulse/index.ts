@@ -26,7 +26,7 @@ import { BOT1, bot1Agent, tickKinds } from "./engine/bot1.ts";
 import { dexPrices } from "./engine/dex.ts";
 import { mergePartials, type TradeRow } from "./engine/trades.ts";
 import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engine/bandit.ts";
-import { candlesFor, extendHistory, setsFor, type Extended } from "./engine/reservoir.ts";
+import { budgetFor, candlesFor, extendHistory, setsFor, type Extended } from "./engine/reservoir.ts";
 import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams, needsFunding, needsOi, oiFromRows, type OiPoint, needsFundBasket } from "./engine/setups.ts";
 import { fundBasket, planFundingFetch, emptyAdvance, FUNDREL, type FundBasketPoint, type FundPoint } from "./engine/fundrel.ts";
 import { fundingHistory } from "./engine/funding.ts";
@@ -505,7 +505,7 @@ async function withOi(m: Market, candles: Candle[], ctx: { extra?: Extra }): Pro
 }
 /**
  * 15/12 (spécification 2 du directeur) : historique 1h allongé par les bougies Reservoir (table hl_candles_1h, remplie une
- * fois par le workflow import-reservoir). Lu en base (0 de débit Hyperliquid) : seulement jusqu'à 30 jours après la première
+ * fois par le workflow import-bougies). Lu en base (0 de débit Hyperliquid) : seulement jusqu'à 30 jours après la première
  * bougie Hyperliquid (heures communes du contrôle), pages de 1 000, au plus 10. Gardé 6 h en mémoire (données figées).
  * Table absente, vide ou marché refusé par le contrôle → l'ancien historique, tel quel (extendHistory).
  */
@@ -661,7 +661,9 @@ async function runResearch() {
   const rnd = seeded(cycle * 7919 + Date.now() % 1000);
   const rows = [];
   const t0 = performance.now();
-  const left = () => RESEARCH_BUDGET_MS - (performance.now() - t0);
+  // 15/12 (spécification 2) : historique allongé → budget réduit pour que le pire cas (budget + une évaluation) reste celui d'avant
+  const BUDGET = budgetFor(RESEARCH_BUDGET_MS, long.length, historyOf(m.kind, m.interval));
+  const left = () => BUDGET - (performance.now() - t0);
   // 13/12 (multi-marché) : d'abord le marché étudié (rapide) ; si le réglage n'y perd pas déjà sur l'entraînement ou la validation,
   // il est jugé sur tout le panier (trades de même heure et même côté comptés une fois). null = budget épuisé (rien d'écrit).
   let multiMs = 0, multiN = 0;
@@ -686,7 +688,7 @@ async function runResearch() {
     // A (28/11) : l'idée elle-même + quelques variantes voisines
     const variants = [{ c: pr.candidate, why: pr.rationale }, ...[...Array(MATH_GRID)].map(() => ({ c: mutate(mrnd, pr.candidate, fast), why: `variante proche (un réglage voisin) de : ${pr.rationale}` }))];
     for (const v of variants) {
-      if (left() < RESEARCH_BUDGET_MS * (1 - mathShare(stats, m.kind, m.interval))) break outer; // part du mathématicien : 15 à 50 % selon sa réussite
+      if (left() < BUDGET * (1 - mathShare(stats, m.kind, m.interval))) break outer; // part du mathématicien : 15 à 50 % selon sa réussite
       if (seen.has(candidateKey(v.c)) || seen.has(multiKey(v.c)) || noFunding(v.c)) continue;
       const got = assess(v.c); if (!got) break outer; // 13/12 : budget épuisé au milieu du panier → rien d'écrit, repris plus tard
       const { key, e } = got;
@@ -704,7 +706,7 @@ async function runResearch() {
   const figAll = await loadFigStats(), figHere = (figAll[m.name] ??= {}); // clé : nom du marché (« Perps ZEC · 15 min »)
   const stale = Object.keys(FIG_STD).filter((k) => !figHere[k] || Date.now() - figHere[k]!.at > FIG.staleDays * 86_400_000)
     .sort((a, b) => (figHere[a]?.at ?? 0) - (figHere[b]?.at ?? 0))[0];
-  if (stale && left() > RESEARCH_BUDGET_MS * 0.45) {
+  if (stale && left() > BUDGET * 0.45) {
     const F = FIG_STD[stale]!;
     // 30/11 (relecture) : étudiée sur les 2 premiers tiers seulement — le dernier tiers reste « jamais vu » pour le chercheur
     figHere[stale] = { ...summarizeFig(studyEvents(F.family, candles.slice(0, Math.floor(candles.length * 2 / 3)), F.params, m.kind === "perps", ctx.extra)), at: Date.now() };
@@ -716,7 +718,7 @@ async function runResearch() {
   // RE-VALIDATION (au lieu d'expirer au bout de 14 jours) : les stratégies retenues de ce marché sont rejouées chaque semaine sur
   // l'historique le plus récent ; celles qui ne tiennent plus sont « périmées », les autres (dont les confirmées en réel) restent.
   // Elle passe avant les idées nouvelles : garder les bonnes stratégies à jour compte plus.
-  const revalidated = await revalidate(m, candles, { ...ctx, trials: trialsOf() }, () => left() > RESEARCH_BUDGET_MS * 0.25, sets, long).catch(() => [] as string[]);
+  const revalidated = await revalidate(m, candles, { ...ctx, trials: trialsOf() }, () => left() > BUDGET * 0.25, sets, long).catch(() => [] as string[]);
   while (rows.length < RESEARCH_MAX && left() > 0 && tries < RESEARCH_MAX * 5) {
     tries++;
     // moitié améliorations des meilleures, moitié idées nouvelles
@@ -741,7 +743,7 @@ async function runResearch() {
   const learned = await learnFromBots().catch(() => [] as string[]);
   const pilot = await autopilot().catch((e) => `pilote : ${(e as Error).message}`);
   const math = rows.filter((r) => r.origin === "mathématicien");
-  return { market: m.name, tested: rows.length, ...(ext ? { reservoir: { ok: ext.ok, added: ext.added, why: ext.why, ...(ext.check ? { common: ext.check.common, close: ext.check.closeShare, hl: ext.check.hlShare, vol: ext.check.volRatio } : {}) } } : {}), ...(sets ? { multi: { markets: sets.map((x) => x.m.symbol), loadMs, judged: multiN, msPerPlan: multiN ? Math.round(multiMs / multiN) : null } } : {}), revalidated, promising: rows.filter((r) => r.verdict === "prometteuse").length, math: { regime: insight.regime, proposed: math.length, promising: math.filter((r) => r.verdict === "prometteuse").length }, learned, pilot };
+  return { market: m.name, tested: rows.length, ...(ext ? { reservoir: { ok: ext.ok, added: ext.added, why: ext.why, budgetMs: BUDGET, ...(ext.check ? { common: ext.check.common, close: ext.check.closeShare, hl: ext.check.hlShare, vol: ext.check.volRatio } : {}) } } : {}), ...(sets ? { multi: { markets: sets.map((x) => x.m.symbol), loadMs, judged: multiN, msPerPlan: multiN ? Math.round(multiMs / multiN) : null } } : {}), revalidated, promising: rows.filter((r) => r.verdict === "prometteuse").length, math: { regime: insight.regime, proposed: math.length, promising: math.filter((r) => r.verdict === "prometteuse").length }, learned, pilot };
 }
 
 async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: number) => boolean; extra?: Extra; trials?: number }, more: () => boolean, sets0: MultiSet[] | null = null, long: Candle[] = candles): Promise<string[]> {

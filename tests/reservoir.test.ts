@@ -74,3 +74,20 @@ test("familles à données datées (funding, intérêt ouvert, funding du panier
   assert.equal(setsFor({ family: "fundrel", params: {} }, sets), sets);
   assert.equal(setsFor({ family: "volume", params: {} }, null), null);
 });
+
+import { budgetFor } from "../supabase/functions/pulse/engine/reservoir.ts";
+test("temps de calcul : historique plafonné à RESERVOIR.maxCandles (les plus récentes gardées) et budget réduit pour garder le pire cas d'aujourd'hui", () => {
+  const hl = range(6000, 10800), res = range(0, 7000);
+  const r = extendHistory(res, hl);
+  assert.equal(r.ok, true, r.why);
+  assert.equal(r.candles.length, RESERVOIR.maxCandles, "plafond");
+  assert.equal(r.candles[r.candles.length - 1], hl[hl.length - 1], "les plus récentes gardées");
+  assert.equal(r.added, RESERVOIR.maxCandles - hl.length);
+  // budget : inchangé sans allongement ; pire cas (budget + une évaluation de plus) jamais au-dessus d'aujourd'hui
+  assert.equal(budgetFor(1100, 4800, 4800), 1100);
+  for (const n of [6000, 8000, RESERVOIR.maxCandles]) {
+    const b = budgetFor(1100, n, 4800);
+    assert.ok(b < 1100 && b >= 500, `budget ${b}`);
+    assert.ok(b + RESERVOIR.evalMaxMs * n / 4800 <= 1100 + RESERVOIR.evalMaxMs + 1e-9, "pire cas inchangé");
+  }
+});

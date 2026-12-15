@@ -1,7 +1,7 @@
 // HISTORIQUE 1h ALLONGÉ (15/12, spécification 2 du directeur) — logique pure, testable.
 //
 // Hyperliquid ne sert que les 5 000 dernières bougies (208 jours en 1h) : le test du chercheur (dernier tiers) ne couvre
-// qu'environ 67 jours. La table hl_candles_1h est remplie UNE fois (workflow import-reservoir, bougies=oui) avec des bougies
+// qu'environ 67 jours. La table hl_candles_1h est remplie UNE fois (workflow import-bougies, contrôlé avant écriture) avec des bougies
 // 1h reconstruites depuis les exécutions publiques Hydromancer Reservoir (CC BY 4.0, 18/11/2025 → 17/11/2026).
 // Le chercheur les met AVANT les bougies Hyperliquid, seulement si, marché par marché :
 //   - sur les heures communes (au moins minCommon), la clôture est à ± closeTol sur au moins share des heures,
@@ -19,7 +19,22 @@ export const RESERVOIR = {
   volTol: 0.1,        // volume : rapport médian Reservoir ÷ Hyperliquid entre 0,9 et 1,1 (une exécution par côté : compté deux fois sinon)
   minCommon: 100,     // heures communes minimum pour juger
   maxGapMs: 24 * 3_600_000,
+  // 15/12 (temps de calcul) : plafond de l'historique allongé (400 jours ; Reservoir commence le 18/11/2025), les plus récentes gardées
+  maxCandles: 9600,
+  // pire temps d'une évaluation sur un marché avec 4 800 bougies, mesuré le 15/12 (rejeu de 120 réglages tirés au hasard,
+  // familles sans données datées : médiane 78 ms, p95 211 ms, max 302 ms). Le temps croît comme le nombre de bougies.
+  evalMaxMs: 300,
 };
+
+/**
+ * Budget de calcul d'un cycle avec `n` bougies au lieu de `base` : le chercheur vérifie son budget AVANT chaque évaluation,
+ * donc il peut le dépasser d'une évaluation. Le budget est réduit de l'allongement de cette évaluation de trop, pour que le
+ * pire cas (budget + une évaluation) reste celui d'aujourd'hui, sous la limite de 2 s de Supabase. Jamais sous 500 ms.
+ */
+export function budgetFor(budgetMs: number, n: number, base: number): number {
+  if (n <= base) return budgetMs;
+  return Math.max(500, Math.round(budgetMs - RESERVOIR.evalMaxMs * (n / base - 1)));
+}
 
 const valid = (c: Candle) => [c.o, c.h, c.l, c.c].every((x) => Number.isFinite(x) && x > 0) && c.h >= c.l && Number.isFinite(c.t);
 const rel = (a: number, b: number) => Math.abs(a / b - 1);
@@ -69,7 +84,9 @@ export function extendHistory(res: readonly Candle[], hl: Candle[]): Extended {
     const next = i < before.length ? before[i]!.t : start;
     if (next - before[i - 1]!.t > RESERVOIR.maxGapMs) return keep(`trou de ${Math.round((next - before[i - 1]!.t) / 3_600_000)} h`, check);
   }
-  return { ok: true, candles: [...before, ...hl], added: before.length, why: "allongé", check };
+  const kept = before.slice(Math.max(0, before.length - Math.max(0, RESERVOIR.maxCandles - hl.length))); // plafond (temps de calcul)
+  if (!kept.length) return keep("plafond atteint par les bougies Hyperliquid", check);
+  return { ok: true, candles: [...kept, ...hl], added: kept.length, why: "allongé", check };
 }
 
 /**

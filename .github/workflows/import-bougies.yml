@@ -1,0 +1,120 @@
+# PROPOSITION (technicien, 15/12/2026, spécification 2 du directeur), non installée : import UNIQUE et manuel de bougies 1h
+# Hyperliquid reconstruites depuis les exécutions publiques Hydromancer Reservoir (Hugging Face, CC BY 4.0 ; crédit :
+# Hydromancer, https://hydromancer.xyz) vers hl_candles_1h, pour les 30 marchés au plus gros OI de hl_oi.
+# Bougie de l'heure [h, h+1) : o = 1re exécution, h/l = extrêmes, c = dernière, v = somme des tailles ÷ 2 (chaque trade
+# produit une exécution par compte). Période : 18/11/2025 → 17/11/2026 (fin des exécutions publiées).
+# CONTRÔLE AVANT ÉCRITURE, marché par marché, contre les bougies 1h de Hyperliquid (candleSnapshot, données publiques, lues
+# depuis GitHub : jamais depuis l'adresse IP du bot) sur les heures communes : au moins 100 heures, clôture à ± 0,05 % sur
+# 99 % des heures, plus haut et plus bas à ± 0,2 % sur 99 % des heures, volume médian à ± 10 %. Un marché qui échoue n'est
+# pas écrit. Le chercheur refait le même contrôle à la lecture (engine/reservoir.ts), plus « aucun trou > 24 h ».
+# « verifier » (par défaut) fait tout sauf l'écriture. Aucune adresse lue ni affichée.
+name: Import bougies 1h (proposition)
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "verifier (n'écrit rien) ou importer (vérifie puis écrit)"
+        required: true
+        default: verifier
+        type: choice
+        options: [verifier, importer]
+permissions:
+  contents: read
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+      MODE: ${{ inputs.mode }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.62.10
+      - run: pip install -q pandas pyarrow numpy
+      - name: Import
+        run: |
+          set -euo pipefail
+          supabase link --project-ref "$PROJECT_REF" --password "$PGPASSWORD" >/dev/null 2>&1 || true
+          URL=$(cat supabase/.temp/pooler-url 2>/dev/null || true)
+          [ -z "$URL" ] && URL="postgresql://postgres.$PROJECT_REF@aws-0-eu-central-1.pooler.supabase.com:5432/postgres"
+          URL=$(echo "$URL" | sed 's/:\[YOUR-PASSWORD\]//')
+          [ "$(psql "$URL" -X -At -c "select to_regclass('public.hl_candles_1h') is not null")" = "t" ] || { echo "::error::table hl_candles_1h absente (migration 20261216000200 non installée)"; exit 1; }
+          export COINS=$(psql "$URL" -X -At -v ON_ERROR_STOP=1 -c "select string_agg(coin, ',') from (select coin from hl_oi where t > now() - interval '7 days' group by coin order by avg(oi_usd) desc limit 30) s")
+          [ -n "$COINS" ] || { echo "::error::aucun marché dans hl_oi"; exit 1; }
+          echo "marchés demandés : $COINS"
+          python3 - <<'PY'
+          import os, json, time, subprocess, urllib.request, numpy as np, pandas as pd, pyarrow.parquet as pq
+          D = "https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir/resolve/main/"
+          C = os.environ["COINS"].split(","); T0 = pd.Timestamp("2025-11-18", tz="UTC"); T1 = pd.Timestamp("2026-11-18", tz="UTC")
+          NH = int((T1 - T0) / pd.Timedelta(hours=1))
+          def dl(p):
+              f = "/tmp/" + p.split("/")[-1]
+              r = subprocess.run(["curl", "-sfL", "--retry", "4", "-m", "900", "-o", f, D + p])
+              return f if r.returncode == 0 else None
+          bars = []; miss = 0
+          for day in pd.date_range(T0, T1 - pd.Timedelta(days=1), freq="D"):
+              f = dl(f"fills_perp/hyperliquid/fills_perp_hyperliquid_{day:%Y-%m-%d}.parquet")
+              if not f: miss += 1; print("jour manquant", day.date()); continue
+              t = pq.read_table(f, columns=["timestamp", "coin", "size", "price"], filters=[("coin", "in", C)]).to_pandas(); os.remove(f)
+              if not len(t): continue
+              for k in ("size", "price"): t[k] = t[k].astype(float)
+              t["i"] = ((pd.to_datetime(t.timestamp, utc=True) - T0) // pd.Timedelta(hours=1)).astype(int)
+              t = t.sort_values("timestamp")
+              g = t.groupby(["coin", "i"]).agg(o=("price", "first"), h=("price", "max"), l=("price", "min"), c=("price", "last"), v=("size", "sum")).reset_index()
+              g = g[(g.i >= 0) & (g.i < NH)]; g["v"] = g.v / 2; bars.append(g)
+          print("jours manquants :", miss)
+          B = pd.concat(bars) if bars else pd.DataFrame(columns=["coin", "i", "o", "h", "l", "c", "v"])
+          B["t"] = (T0.value // 10**6) + B.i.astype("int64") * 3_600_000
+          # bougies Hyperliquid 1h (candleSnapshot, 5 000 dernières au plus), une demande par tranche, 2 s entre deux marchés
+          def hl(coin, start, end):
+              out = []
+              while start < end:
+                  body = json.dumps({"type": "candleSnapshot", "req": {"coin": coin, "interval": "1h", "startTime": int(start), "endTime": int(end)}}).encode()
+                  for k in range(4):
+                      try:
+                          r = urllib.request.urlopen(urllib.request.Request("https://api.hyperliquid.xyz/info", body, {"Content-Type": "application/json"}), timeout=60); x = json.load(r); break
+                      except Exception as e:
+                          if k == 3: raise
+                          time.sleep(10 * (k + 1))
+                  if not x: break
+                  out += x; nxt = max(int(c["t"]) for c in x) + 3_600_000
+                  if nxt <= start: break
+                  start = nxt; time.sleep(1)
+              return pd.DataFrame([{"t": int(c["t"]), "ho": float(c["o"]), "hh": float(c["h"]), "hlo": float(c["l"]), "hc": float(c["c"]), "hv": float(c["v"])} for c in out]).drop_duplicates("t") if out else pd.DataFrame(columns=["t", "ho", "hh", "hlo", "hc", "hv"])
+          keep, rep = [], []
+          end = T1.value // 10**6
+          for c in C:
+              b = B[B.coin == c]
+              if not len(b): rep.append(f"{c} : aucune bougie Reservoir — non retenu"); continue
+              h = hl(c, int(b.t.min()), end); time.sleep(2)
+              j = b.merge(h, on="t")
+              n = len(j)
+              if n < 100: rep.append(f"{c} : {n} heures communes (< 100) — non retenu"); continue
+              close = (abs(j.c / j.hc - 1) <= 0.0005).mean(); hilo = ((abs(j.h / j.hh - 1) <= 0.002) & (abs(j.l / j.hlo - 1) <= 0.002)).mean()
+              vv = j[(j.hv > 0) & (j.v > 0)]; vol = float((vv.v / vv.hv).median()) if len(vv) else float("nan")
+              ok = close >= 0.99 and hilo >= 0.99 and abs(vol - 1) <= 0.1
+              rep.append(f"{c} : {n} heures communes, clôture ± 0,05 % {close * 100:.2f} %, haut/bas ± 0,2 % {hilo * 100:.2f} %, volume × {vol:.3f}, {'RETENU' if ok else 'non retenu'} ({len(b)} bougies)")
+              if ok: keep.append(c)
+          print("\n".join(rep)); print("marchés retenus :", len(keep), "/", len(C))
+          W = B[B.coin.isin(keep)].copy()
+          W["t"] = pd.to_datetime(W.t, unit="ms", utc=True).dt.strftime("%Y-%m-%d %H:%M:%S+00")
+          W[["coin", "t", "o", "h", "l", "c", "v"]].to_csv("/tmp/bougies.csv", index=False); print("bougies à écrire :", len(W))
+          open("/tmp/nkeep", "w").write(str(len(keep)))
+          PY
+          [ "$(cat /tmp/nkeep)" -gt 0 ] || { echo "::error::aucun marché ne passe le contrôle. Rien n'est écrit."; exit 1; }
+          if [ "$MODE" = "importer" ]; then
+            psql "$URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          begin;
+          create temp table b (coin text, t timestamptz, o double precision, h double precision, l double precision, c double precision, v double precision);
+          \copy b from '/tmp/bougies.csv' with (format csv, header true)
+          insert into hl_candles_1h select * from b where o > 0 and l > 0 and c > 0 and h >= l and v >= 0 on conflict (coin, t) do nothing;
+          commit;
+          select count(distinct coin) marches, count(*) bougies, to_char(min(t) at time zone 'UTC', 'YYYY-MM-DD') debut, to_char(max(t) at time zone 'UTC', 'YYYY-MM-DD') fin from hl_candles_1h;
+          SQL
+          else
+            echo "mode verifier : rien n'est écrit."
+          fi

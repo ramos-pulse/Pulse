@@ -29,12 +29,6 @@ on:
         default: non
         type: choice
         options: [non, oui]
-      bougies:
-        description: "importer aussi les bougies 1h reconstruites dans hl_candles_1h (migration 20261216000200 installée)"
-        required: true
-        default: non
-        type: choice
-        options: [non, oui]
 permissions:
   contents: read
 jobs:
@@ -48,7 +42,6 @@ jobs:
       MODE: ${{ inputs.mode }}
       JOURS: ${{ inputs.jours }}
       LIQ: ${{ inputs.liquidations }}
-      BOUGIES: ${{ inputs.bougies }}
     steps:
       - uses: actions/checkout@v5
       - uses: supabase/setup-cli@v1
@@ -77,7 +70,6 @@ jobs:
               r = subprocess.run(["curl", "-sfL", "--retry", "4", "-m", "900", "-o", f, D + p])
               return f if r.returncode == 0 else None
           d = {c: np.zeros(NH) for c in C}; last = {c: np.full(NH, np.nan) for c in C}; bad = np.zeros(NH, bool)
-          BG = os.environ.get("BOUGIES") == "oui"; bars = []   # 15/12 (spéc. 2) : bougies 1h (o, h, l, c, v) depuis les mêmes exécutions
           for day in pd.date_range(T0, T1 - pd.Timedelta(days=1), freq="D"):
               i0 = int((day - T0) / pd.Timedelta(hours=1))
               f = dl(f"fills_perp/hyperliquid/fills_perp_hyperliquid_{day:%Y-%m-%d}.parquet")
@@ -88,10 +80,6 @@ jobs:
               t["dd"] = ((t.start_position + sg).abs() - t.start_position.abs()) / 2
               t["i"] = ((pd.to_datetime(t.timestamp, utc=True) - T0) // pd.Timedelta(hours=1)).astype(int)
               t = t.sort_values("timestamp")
-              if BG and len(t):
-                  # deux exécutions par trade (une par compte) : volume = somme des tailles ÷ 2 ; prix identiques des deux côtés
-                  g = t.groupby(["coin", "i"]).agg(o=("price", "first"), h=("price", "max"), l=("price", "min"), c=("price", "last"), v=("size", "sum")).reset_index()
-                  g = g[(g.i >= 0) & (g.i < NH)]; g["v"] = g.v / 2; bars.append(g)
               for (c, i), g in t.groupby(["coin", "i"]):
                   if 0 <= i < NH: d[c][i] += g.dd.sum(); last[c][i] = g.price.iloc[-1]
           print("jours manquants :", int(bad.sum() // 24))
@@ -125,10 +113,6 @@ jobs:
               report.append(f"{c} : dérive max {max(map(abs, drifts)) * 100 if drifts else float('nan'):.2f} % sur {len(drifts)} mois, heures retenues {int(ok[1:].sum())}")
           print("\n".join(report))
           pd.DataFrame(rows, columns=["coin", "t", "u", "px"]).to_csv("/tmp/oi.csv", index=False); print("lignes reconstruites :", len(rows))
-          if BG:
-              B = pd.concat(bars) if bars else pd.DataFrame(columns=["coin", "i", "o", "h", "l", "c", "v"])
-              B["t"] = [(T0 + pd.Timedelta(hours=int(i))).strftime("%Y-%m-%d %H:%M:%S+00") for i in B.i]
-              B[["coin", "t", "o", "h", "l", "c", "v"]].to_csv("/tmp/bougies.csv", index=False); print("bougies 1h reconstruites :", len(B))
           if os.environ.get("LIQ") == "oui":
               out = []
               for m in pd.period_range("2025-07", "2026-11", freq="M"):
@@ -143,7 +127,7 @@ jobs:
               Q.to_csv("/tmp/liq.csv", index=False); print("heures de liquidations :", len(Q))
           PY
           # 3. Vérification d'échelle contre hl_oi puis écriture (une seule session)
-          psql "$URL" -X -v ON_ERROR_STOP=1 -v mode="$MODE" -v jours="$JOURS" -v liq="$LIQ" -v bg="$BOUGIES" > /tmp/import.txt 2>&1 <<'SQL' || { cat /tmp/import.txt; echo "::error::psql en échec, rien d'écrit (transaction annulée)"; exit 1; }
+          psql "$URL" -X -v ON_ERROR_STOP=1 -v mode="$MODE" -v jours="$JOURS" -v liq="$LIQ" > /tmp/import.txt 2>&1 <<'SQL' || { cat /tmp/import.txt; echo "::error::psql en échec, rien d'écrit (transaction annulée)"; exit 1; }
           \pset footer off
           create temp table d (coin text, t timestamptz, u double precision, px double precision);
           \copy d from '/tmp/oi.csv' with (format csv, header true)
@@ -174,7 +158,7 @@ jobs:
             case when n >= 100 then 'heures communes' else 'jonction' end controle from ech;
           \echo '=== vérification par marché ==='
           select coin, controle, n, round(med::numeric, 4) mediane, round(part::numeric, 3) part_2pct, round(rj::numeric, 3) jonction, retenu from okc order by coin;
-          select (count(*) filter (where retenu) > 0)::int nok, (:'mode' = 'importer')::int imp, (:'liq' = 'oui' and to_regclass('public.hl_liq') is not null)::int dol, (:'bg' = 'oui' and to_regclass('public.hl_candles_1h') is not null)::int dob from okc \gset
+          select (count(*) filter (where retenu) > 0)::int nok, (:'mode' = 'importer')::int imp, (:'liq' = 'oui' and to_regclass('public.hl_liq') is not null)::int dol from okc \gset
           \if :nok
           \else
             \echo 'ARRÊT : aucun marché ne colle avec les mesures de Pulse. Rien n écrit.'
@@ -195,14 +179,6 @@ jobs:
               \copy q from '/tmp/liq.csv' with (format csv, header true)
               insert into hl_liq select * from q on conflict (coin, t) do nothing;
               select count(distinct coin) marches_liq, count(*) heures_liq, to_char(min(t) at time zone 'UTC', 'YYYY-MM-DD') debut_liq from hl_liq;
-            \endif
-            \if :dob
-              -- bougies : écrites telles quelles ; le CONTRÔLE (clôture ± 0,05 %, haut et bas ± 0,2 % sur 99 % des heures communes,
-              -- volume médian ± 10 %, aucun trou > 24 h) est fait par le chercheur contre candleSnapshot, marché par marché
-              create temp table b (coin text, t timestamptz, o double precision, h double precision, l double precision, c double precision, v double precision);
-              \copy b from '/tmp/bougies.csv' with (format csv, header true)
-              insert into hl_candles_1h select * from b where o > 0 and h >= l and l > 0 and c > 0 on conflict (coin, t) do nothing;
-              select count(distinct coin) marches_bougies, count(*) bougies, to_char(min(t) at time zone 'UTC', 'YYYY-MM-DD') debut_bougies from hl_candles_1h;
             \endif
           \else
             \echo 'mode verifier : rien n écrit.'

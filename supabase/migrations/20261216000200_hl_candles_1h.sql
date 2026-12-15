@@ -1,7 +1,7 @@
 -- 15/12 (spécification 2 du directeur, proposition technicien) : bougies 1h Hyperliquid reconstruites depuis les exécutions
 -- publiques Hydromancer Reservoir (CC BY 4.0, crédit : Hydromancer, https://hydromancer.xyz), 18/11/2025 → 17/11/2026.
--- Remplie une fois par le workflow import-reservoir (bougies = oui) ; lue par le chercheur (reservoir.ts) après contrôle
--- contre candleSnapshot, marché par marché. Aucune adresse. Création seulement : aucune donnée existante n'est touchée.
+-- Remplie une fois par le workflow import-bougies (contrôle avant écriture contre candleSnapshot) ; lue par le chercheur (reservoir.ts),
+-- qui refait le contrôle marché par marché. Aucune adresse. Création seulement : aucune donnée existante n'est touchée.
 create table if not exists public.hl_candles_1h (
   coin text not null,
   t    timestamptz not null,           -- ouverture de l'heure
