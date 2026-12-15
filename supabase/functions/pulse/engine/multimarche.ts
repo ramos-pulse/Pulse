@@ -152,6 +152,19 @@ export function paperMulti(c: Candidate, sets: MultiSet[], sinceT: number): Pape
   return paperOf(dedupLog(logs), sinceT);
 }
 
+/**
+ * 15/12 (spécification 3 du directeur) : marchés sur lesquels le PAPIER d'un plan est compté.
+ * - Plan multi (own = marchés de son panier) : ceux de son panier encore chargés, au moins MULTI.min, sinon null (inchangé).
+ * - Plan seul : tout le panier chargé ce cycle, s'il est bien celui de son marché (marché étudié en tête) et complet
+ *   (au moins MULTI.min). Les 15 trades arrivent 3 à 5 fois plus vite ; même règle que le réel des plans multi (dedupLog :
+ *   un trade par côté dans la fenêtre glissante de 60 min, gain moyen du groupe, frais ×2). Sinon null : papier sur son marché.
+ */
+export function paperSetsOf(own: readonly string[] | undefined, sets: MultiSet[] | null, symbol: string): MultiSet[] | null {
+  if (!sets) return null;
+  if (own) { const rs = sets.filter((x) => own.includes(x.m.symbol)); return rs.length >= MULTI.min ? rs : null; }
+  return sets[0]?.m.symbol === symbol && sets.length >= MULTI.min ? sets : null;
+}
+
 /** Marchés sur lesquels un plan trade en réel : ceux de son panier encore listés aujourd'hui (une ligne simple : son marché). */
 export function multiAssets(r: { symbol?: string | null; test: { multi?: { markets: string[] } } | Record<string, unknown> }, listed: readonly { asset: string }[]): string[] {
   const ms = (r.test as { multi?: { markets?: string[] } }).multi?.markets;

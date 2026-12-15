@@ -18,7 +18,7 @@ import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffo
 import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webpush.ts";
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
-import { MULTI, affordable, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, worthMulti, type MultiSet } from "./engine/multimarche.ts";
+import { MULTI, affordable, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
 import { GATE, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
@@ -779,7 +779,11 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
     const keep = e.verdict !== "rejetée" || (r.live?.confirmed && e.test.profitFactor >= 1);
     // 13/12 : papier = trades entrés après la découverte du plan, rejoués avec les frais comptés deux fois (GATE.feeMult) ;
     // multi-marché : sur tous les marchés du panier, trades de même heure et même côté comptés une fois
-    const paper = rs ? paperMulti(c, rs, Date.parse(r.created_at)) : paperOf(simulate(c, cs, { ...m, feePct: m.feePct * GATE.feeMult }, ctx).log, Date.parse(r.created_at));
+    // 15/12 (spécification 3) : un plan seul compte aussi ses signaux sur son panier (paperSetsOf) ; « own » = son marché seul, pour mémoire
+    const ps = paperSetsOf(own, sets, m.symbol);
+    const paperOwn = !own && ps ? paperOf(simulate(c, cs, { ...m, feePct: m.feePct * GATE.feeMult }, ctx).log, Date.parse(r.created_at)) : null;
+    const paper0 = ps ? paperMulti(c, ps, Date.parse(r.created_at)) : paperOf(simulate(c, cs, { ...m, feePct: m.feePct * GATE.feeMult }, ctx).log, Date.parse(r.created_at));
+    const paper = paperOwn ? { ...paper0, basket: ps!.length, own: { trades: paperOwn.trades, meanPct: paperOwn.meanPct } } : paper0;
     const patch: Record<string, unknown> = { validated_at: new Date().toISOString(), train: e.train, test: { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, paper, ...(e.test.luck == null && r.test.luck != null ? { luck: r.test.luck } : {}) }, score: e.score };
     if (keep) patch.verdict = e.verdict === "rejetée" ? r.verdict : e.verdict;
     else { patch.verdict = "périmée"; patch.why = `ne tient plus sur les données récentes (${e.why})`; out.push(`#${r.id} ${r.market} périmée`); }
