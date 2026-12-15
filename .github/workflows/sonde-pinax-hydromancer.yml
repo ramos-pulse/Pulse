@@ -15,16 +15,16 @@ jobs:
         run: |
           curl -s -m 30 -o r.json -w "HTTP %{http_code}\n" "https://api.pinax.network/v1/hyperliquid/markets?limit=3" || true
           head -c 1200 r.json; echo
-      - name: Pinax - OI horaire sans clé (attendu : refus)
+      - name: Pinax - OI horaire sans clé (refus attendu)
         run: |
           curl -s -m 30 -D h.txt -o r.json -w "HTTP %{http_code}\n" "https://api.pinax.network/v1/hyperliquid/markets/oi?coin=BTC&interval=1h&start_time=2025-01-01&limit=3" || true
           grep -iE "^(www-authenticate|x-payment|content-type|x-402|payment)" h.txt || true
           head -c 1500 r.json; echo
-      - name: Pinax - liquidations sans clé (attendu : refus)
+      - name: Pinax - liquidations sans clé (refus attendu)
         run: |
           curl -s -m 30 -o r.json -w "HTTP %{http_code}\n" "https://api.pinax.network/v1/hyperliquid/markets/liquidations?coin=BTC&limit=3" || true
           head -c 600 r.json; echo
-      - name: Hydromancer - openInterestHistory sans clé (attendu : refus)
+      - name: Hydromancer - openInterestHistory sans clé (refus attendu)
         run: |
           for H in api.hydromancer.xyz hydromancer.xyz; do
             echo "== $H"
