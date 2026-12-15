@@ -1,0 +1,187 @@
+# PROPOSITION (chasseur de données, 15/12/2026), non installée : import UNIQUE et manuel de l'intérêt ouvert horaire
+# Hyperliquid vers hl_oi, et en option des liquidations horaires vers hl_liq, depuis le jeu public Hugging Face
+# Hydromancer/hyperliquid-reservoir (CC BY 4.0 ; crédit : Hydromancer, https://hydromancer.xyz ; gratuit, sans compte).
+# Méthode : l'OI n'est pas publié tel quel ; il est RECONSTRUIT. Photo exacte de toutes les positions (13 photos : 15/12/2025
+# puis le 1er de chaque mois, et le 17/11/2026) + variation de |position| de chaque exécution (fills_perp, 18/11/2025 →
+# 17/11/2026). Contrôle 1 : chaque mois, la reconstruction doit retomber sur la photo suivante à ± 2 % (sonde du 15/12 :
+# écart ≤ 0,08 % sur BTC, ETH, SOL, HYPE) ; un mois qui dérive n'est pas importé pour ce marché. Contrôle 2 : échelle
+# contre hl_oi, marché par marché (heures communes si ≥ 100, sinon jonction 17/11 → premières mesures de Pulse) ; le
+# facteur 1 ou 2 (un côté ou les deux, convention de l'API Hyperliquid) est choisi sur l'ensemble des marchés.
+# Seules les heures ANTÉRIEURES à la première mesure de Pulse pour chaque marché sont ajoutées (on conflict do nothing).
+# « verifier » fait tout sauf l'écriture. Données de marché publiques ; aucune adresse lue ni affichée.
+name: Import reservoir (proposition)
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "importer (vérifie puis écrit) ou verifier (n'écrit rien)"
+        required: true
+        default: verifier
+        type: choice
+        options: [verifier, importer]
+      jours:
+        description: "jours d'historique importés (garde actuelle de hl_oi : 220 j ; au-delà, relever la garde d'abord)"
+        required: true
+        default: "218"
+      liquidations:
+        description: "importer aussi les liquidations horaires dans hl_liq (migration 20261216000100 installée)"
+        required: true
+        default: non
+        type: choice
+        options: [non, oui]
+permissions:
+  contents: read
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+      MODE: ${{ inputs.mode }}
+      JOURS: ${{ inputs.jours }}
+      LIQ: ${{ inputs.liquidations }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.62.10
+      - run: pip install -q pandas pyarrow numpy
+      - name: Import
+        run: |
+          set -euo pipefail
+          supabase link --project-ref "$PROJECT_REF" --password "$PGPASSWORD" >/dev/null 2>&1 || true
+          URL=$(cat supabase/.temp/pooler-url 2>/dev/null || true)
+          [ -z "$URL" ] && URL="postgresql://postgres.$PROJECT_REF@aws-0-eu-central-1.pooler.supabase.com:5432/postgres"
+          URL=$(echo "$URL" | sed 's/:\[YOUR-PASSWORD\]//')
+          # 1. Marchés : les 30 plus gros OI mesurés par Pulse sur 7 jours
+          export COINS=$(psql "$URL" -X -At -v ON_ERROR_STOP=1 -c "select string_agg(coin, ',') from (select coin from hl_oi where t > now() - interval '7 days' group by coin order by avg(oi_usd) desc limit 30) s")
+          [ -n "$COINS" ] || { echo "::error::aucun marché dans hl_oi"; exit 1; }
+          echo "marchés demandés : $COINS"
+          # 2. Reconstruction de l'OI horaire (un côté, en pièces) + prix ; contrôle mensuel contre les photos
+          python3 - <<'PY'
+          import os, subprocess, numpy as np, pandas as pd, pyarrow.parquet as pq
+          D = "https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir/resolve/main/"
+          C = os.environ["COINS"].split(","); T0 = pd.Timestamp(os.environ.get("T0", "2025-11-18"), tz="UTC"); T1 = pd.Timestamp("2026-11-18", tz="UTC")
+          NH = int((T1 - T0) / pd.Timedelta(hours=1))
+          def dl(p):
+              f = "/tmp/" + p.split("/")[-1]
+              r = subprocess.run(["curl", "-sfL", "--retry", "4", "-m", "900", "-o", f, D + p])
+              return f if r.returncode == 0 else None
+          d = {c: np.zeros(NH) for c in C}; last = {c: np.full(NH, np.nan) for c in C}; bad = np.zeros(NH, bool)
+          for day in pd.date_range(T0, T1 - pd.Timedelta(days=1), freq="D"):
+              i0 = int((day - T0) / pd.Timedelta(hours=1))
+              f = dl(f"fills_perp/hyperliquid/fills_perp_hyperliquid_{day:%Y-%m-%d}.parquet")
+              if not f: bad[i0:i0 + 24] = True; print("jour manquant", day.date()); continue
+              t = pq.read_table(f, columns=["timestamp", "coin", "side", "size", "start_position", "price"], filters=[("coin", "in", C)]).to_pandas(); os.remove(f)
+              for k in ("size", "start_position", "price"): t[k] = t[k].astype(float)
+              sg = t["size"].where(t.side.str.lower().str.startswith("b"), -t["size"])
+              t["dd"] = ((t.start_position + sg).abs() - t.start_position.abs()) / 2
+              t["i"] = ((pd.to_datetime(t.timestamp, utc=True) - T0) // pd.Timedelta(hours=1)).astype(int)
+              t = t.sort_values("timestamp")
+              for (c, i), g in t.groupby(["coin", "i"]):
+                  if 0 <= i < NH: d[c][i] += g.dd.sum(); last[c][i] = g.price.iloc[-1]
+          print("jours manquants :", int(bad.sum() // 24))
+          snaps = {}
+          for s in ["2025-12-15"] + [f"2026-{m:02d}-01" for m in range(1, 12)] + ["2026-11-17"]:
+              f = dl(f"snapshots/positions_{s}.parquet")
+              if not f: print("photo manquante", s); continue
+              p = pq.read_table(f, columns=["market", "size"]).to_pandas(); os.remove(f); p["size"] = p["size"].astype(float)
+              snaps[pd.Timestamp(s, tz="UTC")] = p[p.market.isin(C)].assign(a=lambda x: x["size"].abs() / 2).groupby("market").a.sum()
+          ks = sorted(snaps); print("photos :", [str(k.date()) for k in ks])
+          rows, report = [], []
+          for c in C:
+              cum = np.concatenate([[0.0], np.cumsum(d[c])])     # cum[j] = somme des heures < j  → OI à l'instant T0 + j h
+              cb = np.concatenate([[False], np.cumsum(bad) > 0])
+              oi = np.full(NH + 1, np.nan); ok = np.zeros(NH + 1, bool); drifts = []
+              for n, k in enumerate(ks):
+                  if c not in snaps[k].index: continue
+                  j0 = int((k - T0) / pd.Timedelta(hours=1)); j1 = int((ks[n + 1] - T0) / pd.Timedelta(hours=1)) if n + 1 < len(ks) else NH + 1
+                  seg = snaps[k][c] + cum[j0:j1] - cum[j0]
+                  good = True
+                  if n + 1 < len(ks) and c in snaps[ks[n + 1]].index:
+                      pred = snaps[k][c] + cum[min(j1, NH)] - cum[j0]; rel = pred / snaps[ks[n + 1]][c] - 1
+                      drifts.append(rel); good = abs(rel) <= 0.02 and not bad[j0:min(j1, NH)].any()
+                  oi[j0:j1] = seg; ok[j0:j1] = good
+                  if n == 0:   # avant la 1re photo : à rebours, valable si le 1er mois tient
+                      oi[:j0] = snaps[k][c] - (cum[j0] - cum[:j0]); ok[:j0] = good and not bad[:j0].any()
+              px = pd.Series(np.concatenate([[np.nan], last[c]])).ffill().bfill().values   # prix = dernière exécution avant l'instant
+              for j in range(1, NH + 1):
+                  if ok[j] and oi[j] > 0 and px[j] > 0:
+                      rows.append((c, (T0 + pd.Timedelta(hours=j)).strftime("%Y-%m-%d %H:%M:%S+00"), oi[j], px[j]))
+              report.append(f"{c} : dérive max {max(map(abs, drifts)) * 100 if drifts else float('nan'):.2f} % sur {len(drifts)} mois, heures retenues {int(ok[1:].sum())}")
+          print("\n".join(report))
+          pd.DataFrame(rows, columns=["coin", "t", "u", "px"]).to_csv("/tmp/oi.csv", index=False); print("lignes reconstruites :", len(rows))
+          if os.environ.get("LIQ") == "oui":
+              out = []
+              for m in pd.period_range("2025-07", "2026-11", freq="M"):
+                  f = dl(f"liquidations/liquidations_{m}.parquet")
+                  if not f: print("liquidations manquantes", m); continue
+                  L = pq.read_table(f, columns=["timestamp", "coin", "dex", "direction", "price", "size"]).to_pandas(); os.remove(f)
+                  L = L[L.dex == "hyperliquid"]; L["usd"] = L.price.astype(float) * L["size"].astype(float)
+                  L["t"] = pd.to_datetime(L.timestamp, utc=True).dt.floor("h"); L["lg"] = L.direction.str.endswith("Long")
+                  g = L.groupby(["coin", "t"]).apply(lambda x: pd.Series({"long_usd": x.usd[x.lg].sum(), "short_usd": x.usd[~x.lg].sum(), "n_long": int(x.lg.sum()), "n_short": int((~x.lg).sum())}), include_groups=False)
+                  out.append(g.reset_index())
+              Q = pd.concat(out); Q["t"] = Q.t.dt.strftime("%Y-%m-%d %H:%M:%S+00"); Q.to_csv("/tmp/liq.csv", index=False); print("heures de liquidations :", len(Q))
+          PY
+          # 3. Vérification d'échelle contre hl_oi puis écriture (une seule session)
+          psql "$URL" -X -v ON_ERROR_STOP=1 -v mode="$MODE" -v jours="$JOURS" -v liq="$LIQ" > /tmp/import.txt 2>&1 <<'SQL' || { cat /tmp/import.txt; echo "::error::psql en échec, rien d'écrit (transaction annulée)"; exit 1; }
+          \pset footer off
+          create temp table d (coin text, t timestamptz, u double precision, px double precision);
+          \copy d from '/tmp/oi.csv' with (format csv, header true)
+          create temp table p as select coin, t, oi_usd / px c from hl_oi where px > 0 and oi_usd > 0 and coin in (select distinct coin from d);
+          -- heures communes (si hl_oi a déjà des heures avant le 18/11/2026)
+          create temp table ov as select d.coin, p.c / d.u r from d join p using (coin, t);
+          -- jonction : médiane des 24 premières mesures de Pulse ÷ dernière heure reconstruite
+          create temp table jn as
+            select l.coin, f.m / l.u r from (select distinct on (coin) coin, u from d order by coin, t desc) l
+            join (select coin, percentile_cont(0.5) within group (order by c) m from (select coin, c, row_number() over (partition by coin order by t) k from p) z where k <= 24 group by coin) f using (coin);
+          create temp table ech as
+            select coin, coalesce(o.n, 0) n, o.med, o.part, j.r rj from jn j
+            left join (select coin, count(*) n, percentile_cont(0.5) within group (order by r) med, null::float part from ov group by coin) o using (coin);
+          -- facteur global 1 (un côté) ou 2 (deux côtés), choisi sur la médiane des marchés
+          select case when abs(ln(percentile_cont(0.5) within group (order by coalesce(med, rj)))) <= abs(ln(percentile_cont(0.5) within group (order by coalesce(med, rj)) / 2)) then 1 else 2 end f,
+                 round(percentile_cont(0.5) within group (order by coalesce(med, rj))::numeric, 3) brut from ech \gset
+          \echo 'rapport médian brut Pulse ÷ reconstruit :' :brut ' → facteur retenu :' :f
+          update ov set r = r / :f; update ech set med = med / :f, rj = rj / :f;
+          update ech e set part = (select avg((abs(r - 1) <= 0.02)::int) from ov where ov.coin = e.coin) where n > 0;
+          select (abs(percentile_cont(0.5) within group (order by coalesce(med, rj)) - 1) <= 0.25)::int fok from ech \gset
+          \if :fok
+          \else
+            \echo 'ARRÊT : échelle globale incohérente avec les mesures de Pulse. Rien n écrit.'
+            \quit
+          \endif
+          create temp table okc as select coin, n, med, part, rj,
+            case when n >= 100 then abs(med - 1) <= 0.02 and part >= 0.8 else rj between 0.67 and 1.5 end retenu,
+            case when n >= 100 then 'heures communes' else 'jonction' end controle from ech;
+          \echo '=== vérification par marché ==='
+          select coin, controle, n, round(med::numeric, 4) mediane, round(part::numeric, 3) part_2pct, round(rj::numeric, 3) jonction, retenu from okc order by coin;
+          select (count(*) filter (where retenu) > 0)::int nok, (:'mode' = 'importer')::int imp, (:'liq' = 'oui' and to_regclass('public.hl_liq') is not null)::int dol from okc \gset
+          \if :nok
+          \else
+            \echo 'ARRÊT : aucun marché ne colle avec les mesures de Pulse. Rien n écrit.'
+            \quit
+          \endif
+          \if :imp
+            begin;
+            insert into hl_oi (coin, t, oi_usd, px, funding)
+              select d.coin, d.t, d.u * :f * d.px, d.px, null from d join okc using (coin)
+              where okc.retenu and d.t >= now() - make_interval(days => :jours)
+                and d.t < (select min(o.t) from hl_oi o where o.coin = d.coin)
+              on conflict (coin, t) do nothing;
+            commit;
+            \echo '=== hl_oi après import (marchés retenus) ==='
+            select count(distinct coin) marches, count(*) lignes, to_char(min(t) at time zone 'UTC', 'YYYY-MM-DD') debut from hl_oi where coin in (select coin from okc where retenu);
+            \if :dol
+              create temp table q (coin text, t timestamptz, long_usd double precision, short_usd double precision, n_long int, n_short int);
+              \copy q from '/tmp/liq.csv' with (format csv, header true)
+              insert into hl_liq select * from q on conflict (coin, t) do nothing;
+              select count(distinct coin) marches_liq, count(*) heures_liq, to_char(min(t) at time zone 'UTC', 'YYYY-MM-DD') debut_liq from hl_liq;
+            \endif
+          \else
+            \echo 'mode verifier : rien n écrit.'
+          \endif
+          SQL
+          cat /tmp/import.txt
+          if grep -q '^ARRÊT' /tmp/import.txt; then echo "::error::import arrêté par la vérification"; exit 1; fi
