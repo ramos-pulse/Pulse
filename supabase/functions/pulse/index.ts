@@ -18,7 +18,7 @@ import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffo
 import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webpush.ts";
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
-import { MULTI, adoptBasket, affordable, applyPlans, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
+import { MULTI, adoptBasket, applyPlans, fitCount, mergeTail, planBasketLoad, snapSets, tailBars, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
 import { GATE, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
@@ -544,7 +544,7 @@ async function loadFundPanel(coins: readonly string[], sinceMs: number): Promise
   return new Map(await Promise.all([...new Set(coins)].map(one)));
 }
 /** Panier du funding relatif d'un marché : lui + les plus échangés du jour (même liste que le multi-marché). */
-const fundPanelCoins = (coin: string): string[] => basketOf(perpsMarkets(), coin, MULTI.size + 2)?.map((x) => x.asset) ?? [coin];
+const fundPanelCoins = (coin: string): string[] => basketOf(perpsMarkets(), coin, MULTI.fundPanel)?.map((x) => x.asset) ?? [coin];
 /** 15/12 (pivot P2) : contexte d'un marché perps 1h complété par le funding du panier (rien si moins de 5 marchés présents). */
 function withFundBasket(m: Market, candles: Candle[], ctx: { extra?: Extra }, panel: FundPanel | null): { extra?: Extra } {
   if (!panel || m.kind !== "perps" || m.interval !== "1h" || !candles.length) return ctx;
@@ -589,17 +589,39 @@ async function recordHlFunding(): Promise<string> {
   if (new Date(now).getUTCHours() === 3 && new Date(now).getUTCMinutes() < 5) await db.from("hl_funding").delete().lt("t", new Date(now - FUNDREL.keepDays * 86_400_000).toISOString());
   return done.length ? `${done.length} marché(s) à jour` : "rien à relire";
 }
+/** 16/12 (panier 12) : bougies des marchés du panier gardées en mémoire (MULTI.cacheMs), puis complétées par les dernières heures. */
+const BASKET_CANDLES = new Map<string, { at: number; count: number; candles: Candle[] }>();
+const BASKET_LOAD = { weight: 0, warm: 0 };
+async function basketCandles(mm: Market, count: number, bars: number | null): Promise<Candle[] | null> {
+  const k = `${mm.symbol}|${mm.interval}`, hit = BASKET_CANDLES.get(k), step = mm.interval === "1h" ? 3_600_000 : 900_000;
+  if (bars != null && hit) {
+    const fresh = await getCandles(mm.product, mm.interval, bars).catch(() => null);
+    const merged = fresh ? mergeTail(hit.candles, fresh, count, step) : null;
+    if (!merged) { BASKET_CANDLES.delete(k); return null; } // trou ou refus : rechargé en entier à un prochain cycle (jamais hors budget)
+    BASKET_CANDLES.set(k, { ...hit, candles: merged });
+    return merged;
+  }
+  const c = await getCandles(mm.product, mm.interval, count).catch(() => null);
+  if (c?.length) BASKET_CANDLES.set(k, { at: Date.now(), count, candles: c });
+  return c;
+}
 async function loadBasket(m: Market, candles: Candle[], ctx: { extra?: Extra }, budget: number, panel: FundPanel | null = null, long: Candle[] = candles): Promise<MultiSet[] | null> {
-  const basket = basketOf(perpsMarkets(), m.symbol, MULTI.size + 2); // 2 de réserve si un historique manque
+  const basket = basketOf(perpsMarkets(), m.symbol, MULTI.size + 2, MULTI.size + 2); // 2 de réserve si un historique manque
   if (!basket) return null;
   // 13/12 tour 2 (correction 3) : jamais plus de bougies que Hyperliquid n'en sert (pas de demande vide payée), budget = 600 − déjà dépensé
   const all = perpsResearchMarkets().filter((x) => x.interval === m.interval), count = basketCount(historyOf("perps", m.interval));
   // l'un après l'autre et dans la limite de poids Hyperliquid du cycle (le bot partage la limite par adresse IP)
   const sets: MultiSet[] = [{ m, candles, ...(long !== candles ? { long } : {}), ctx: { ...ctx } }];
-  for (const a of affordable(basket.slice(1), count, budget)) {
+  // 16/12 (panier 12) : un marché en mémoire (moins de MULTI.cacheMs) ne relit que ses dernières bougies (≈ 21 de poids au lieu de 100)
+  const now = Date.now(), step = m.interval === "1h" ? 3_600_000 : 900_000;
+  const plan = planBasketLoad(basket.slice(1).map((a) => { const h = BASKET_CANDLES.get(`${a.asset}|${m.interval}`);
+    return { asset: a.asset, bars: h && h.count === count && now - h.at < MULTI.cacheMs && h.candles.length ? tailBars(h.candles.at(-1)!.t, now, step) : null }; }), count, budget, MULTI.size + 1);
+  BASKET_LOAD.weight = 0; BASKET_LOAD.warm = 0;
+  for (const a of plan) {
     if (sets.length >= MULTI.size) break;
     const mm = all.find((x) => x.symbol === a.asset); if (!mm) continue;
-    const c = await getCandles(mm.product, mm.interval, count).catch(() => null);
+    BASKET_LOAD.weight += a.weight; if (a.bars != null) BASKET_LOAD.warm++;
+    const c = await basketCandles(mm, count, a.bars);
     if (c && c.length >= historyMin(mm.interval)) { const x = await withReservoir(mm, c); sets.push({ m: mm, candles: c, ...(x?.ok ? { long: x.candles } : {}), ctx: withFundBasket(mm, c, await withOi(mm, c, {}), panel) }); } // sans financement (voir MULTI.weightPerCycle) ; intérêt ouvert lu en base (15/12)
   }
   return sets.length >= MULTI.min ? sets : null;
@@ -666,12 +688,17 @@ async function runResearch() {
   const left = () => BUDGET - (performance.now() - t0);
   // 13/12 (multi-marché) : d'abord le marché étudié (rapide) ; si le réglage n'y perd pas déjà sur l'entraînement ou la validation,
   // il est jugé sur tout le panier (trades de même heure et même côté comptés une fois). null = budget épuisé (rien d'écrit).
-  let multiMs = 0, multiN = 0;
+  let multiMs = 0, multiN = 0, multiTrim = 0;
   const assess = (c: Candidate): { key: string; e: Evaluation } | null => {
+    const a0 = performance.now();
     const e = evaluate(c, candlesFor(c, candles, long), m, { ...ctx, trials: trialsOf() });
     if (!sets || !worthMulti(e) || needsFunding(c.family, c.params)) return { key: candidateKey(c), e }; // financement non chargé pour le panier : jugé seul
+    // 16/12 (panier 12) : panier réduit à ce qui tient dans le temps restant (le marché étudié sert d'estimation), jamais sous MULTI.min
+    const ss = setsFor(c, sets)!, k = fitCount(performance.now() - a0, left(), ss.length);
+    if (!k) return null;
+    if (k < ss.length) multiTrim++;
     const a = performance.now();
-    const em = evaluateMulti(c, setsFor(c, sets)!, trialsOf(), () => left() > 0);
+    const em = evaluateMulti(c, ss.slice(0, k), trialsOf(), () => left() > 0);
     if (!em) return null;
     multiMs += performance.now() - a; multiN++;
     return { key: multiKey(c), e: em };
@@ -743,7 +770,7 @@ async function runResearch() {
   const learned = await learnFromBots().catch(() => [] as string[]);
   const pilot = await autopilot().catch((e) => `pilote : ${(e as Error).message}`);
   const math = rows.filter((r) => r.origin === "mathématicien");
-  return { market: m.name, tested: rows.length, ...(ext ? { reservoir: { ok: ext.ok, added: ext.added, why: ext.why, budgetMs: BUDGET, ...(ext.check ? { common: ext.check.common, close: ext.check.closeShare, hl: ext.check.hlShare, vol: ext.check.volRatio } : {}) } } : {}), ...(sets ? { multi: { markets: sets.map((x) => x.m.symbol), loadMs, judged: multiN, msPerPlan: multiN ? Math.round(multiMs / multiN) : null } } : {}), revalidated, promising: rows.filter((r) => r.verdict === "prometteuse").length, math: { regime: insight.regime, proposed: math.length, promising: math.filter((r) => r.verdict === "prometteuse").length }, learned, pilot };
+  return { market: m.name, tested: rows.length, ...(ext ? { reservoir: { ok: ext.ok, added: ext.added, why: ext.why, budgetMs: BUDGET, ...(ext.check ? { common: ext.check.common, close: ext.check.closeShare, hl: ext.check.hlShare, vol: ext.check.volRatio } : {}) } } : {}), ...(sets ? { multi: { markets: sets.map((x) => x.m.symbol), loadMs, weight: BASKET_LOAD.weight, warm: BASKET_LOAD.warm, judged: multiN, trimmed: multiTrim, msPerPlan: multiN ? Math.round(multiMs / multiN) : null } } : {}), revalidated, promising: rows.filter((r) => r.verdict === "prometteuse").length, math: { regime: insight.regime, proposed: math.length, promising: math.filter((r) => r.verdict === "prometteuse").length }, learned, pilot };
 }
 
 async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: number) => boolean; extra?: Extra; trials?: number }, more: () => boolean, sets0: MultiSet[] | null = null, long: Candle[] = candles): Promise<string[]> {
@@ -769,7 +796,9 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
   for (const r of rows) {
     if (!more()) break;
     const c: Candidate = { market: r.market, product: r.product, symbol: m.symbol, kind: r.kind, interval: m.interval, family: r.family, params: r.params };
-    const cs = candlesFor(c, candles, long), sets = setsFor(c, sets0); // 15/12 (spécification 2) : historique allongé sauf familles à données datées
+    const cs = candlesFor(c, candles, long), sets1 = setsFor(c, sets0); // 15/12 (spécification 2) : historique allongé sauf familles à données datées
+    // 16/12 (panier 12) : panier jugé sur une photo figée par tranche de 6 h → une évaluation coupée reprend au cycle suivant (snapSets)
+    const sets = sets1 ? snapSets(sets1) : null;
     if ((needsOi(c.family) && !ctx.extra?.oi) || (needsFundBasket(c.family) && !ctx.extra?.fundBasket)) continue; // 15/12 : données non lues ce cycle → rejugée plus tard
     if (needsFunding(c.family, c.params) && !ctx.extra?.funding) continue; // 13/12 tour 2 : financement non chargé ce cycle → rejugée plus tard, jamais « périmée » à tort
     // 13/12 (multi-marché) : une ligne multi-marché est rejugée sur les marchés de son panier encore chargés (au moins MULTI.min)
@@ -789,7 +818,8 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
     // 13/12 : papier = trades entrés après la découverte du plan, rejoués avec les frais comptés deux fois (GATE.feeMult) ;
     // multi-marché : sur tous les marchés du panier, trades de même heure et même côté comptés une fois
     const pset = rs ?? (basket ? ps : null);
-    const paper = pset ? paperMulti(c, pset, Date.parse(r.created_at)) : paperOf(simulate(c, cs, { ...m, feePct: m.feePct * GATE.feeMult }, ctx).log, Date.parse(r.created_at));
+    const paper = pset ? paperMulti(c, pset, Date.parse(r.created_at), more) : paperOf(simulate(c, cs, { ...m, feePct: m.feePct * GATE.feeMult }, ctx).log, Date.parse(r.created_at));
+    if (!paper) break; // 16/12 : budget épuisé au milieu du papier du panier : rien d'écrit, repris plus tard (simulations gardées)
     const patch: Record<string, unknown> = { validated_at: new Date().toISOString(), train: e.train, test: { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, paper, ...(e.test.luck == null && r.test.luck != null ? { luck: r.test.luck } : {}) }, score: e.score };
     if (keep) patch.verdict = e.verdict === "rejetée" ? r.verdict : e.verdict;
     else { patch.verdict = "périmée"; patch.why = `ne tient plus sur les données récentes (${e.why})`; out.push(`#${r.id} ${r.market} périmée`); }

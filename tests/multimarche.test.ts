@@ -31,7 +31,7 @@ test("panier : marché principal d'abord, distinct, 5 à 10 marchés ; trop peu 
   assert.equal(b[0]!.asset, "DDD");
   assert.equal(b.length, MULTI.size);
   assert.equal(new Set(b.map((x) => x.asset)).size, b.length);
-  assert.ok(MULTI.size >= MULTI.min && MULTI.size <= MULTI.max && MULTI.min >= 5 && MULTI.max <= 10);
+  assert.ok(MULTI.size >= MULTI.min && MULTI.size <= MULTI.max && MULTI.min >= 5 && MULTI.max <= 12); // 16/12 : panier relevé à 12 (choix B de Ramos, changement voulu)
   assert.equal(basketOf(list.slice(0, 4), "AAA"), null);
   assert.equal(basketOf(list, "ZZZ"), null, "marché principal absent de la liste");
 });

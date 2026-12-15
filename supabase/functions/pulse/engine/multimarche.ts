@@ -12,8 +12,13 @@ import { GATE, HL_MAX_CANDLES, paperOf, planIdOf, type Paper } from "./selection
 import type { BacktestResult, Candle } from "./strategy.ts";
 
 export const MULTI = {
-  size: 6,            // marchés par panier (le marché étudié + les plus échangés du jour)
-  min: 5, max: 10,    // bornes demandées par Ramos
+  size: 12,           // marchés par panier (le marché étudié + les plus échangés du jour) ; 16/12 : 6 → 12 (choix B de Ramos)
+  min: 5, max: 12,    // bornes demandées par Ramos (16/12 : max 10 → 12)
+  // 16/12 : bougies des marchés du panier gardées en mémoire cacheMs ; ensuite seules les dernières heures sont relues
+  // (≈ 21 de poids au lieu de 100), pour charger 11 marchés dans le budget du cycle (600 − 100 du marché étudié)
+  cacheMs: 6 * 3_600_000,
+  // 16/12 : le panel du funding relatif (P2) garde ses 8 marchés : le relever changerait le signal des lignes déjà jugées
+  fundPanel: 8,
   bucketMs: 3_600_000, // fenêtre de regroupement : 1 h après le premier trade du groupe
   // Hyperliquid : 1 200 de poids par minute et par adresse IP, partagés avec le bot. candleSnapshot = 20 + 1 par tranche de
   // 60 bougies (4 800 bougies 1h ≈ 100). Les marchés du panier sont chargés dans la limite de ce poids par cycle (toutes les
@@ -48,10 +53,44 @@ export function cyclePlan(cycle: number, count: number): { funding: boolean; bas
   return { funding: false, basketBudget: Math.max(0, MULTI.cycleMax - candleWeight(count)) };
 }
 /** Poids total d'un cycle perps (bougies du marché étudié + financement + panier chargé dans son budget). */
-export function cycleWeight(cycle: number, count: number, iv: "1h" | "15m", others: number = MULTI.size + 1): number {
+export function cycleWeight(cycle: number, count: number, iv: "1h" | "15m", others: number = MULTI.size + 1, warm = 0): number {
   const p = cyclePlan(cycle, count), bc = basketCount(count);
-  const loaded = affordable([...Array(others)], bc, p.basketBudget).length;
-  return candleWeight(count) + (p.funding ? fundingWeight(fundingPoints(count, iv)) : 0) + loaded * candleWeight(bc);
+  if (!warm) { const loaded = affordable([...Array(others)], bc, p.basketBudget).length; return candleWeight(count) + (p.funding ? fundingWeight(fundingPoints(count, iv)) : 0) + loaded * candleWeight(bc); }
+  // 16/12 : `warm` marchés du panier ont leurs bougies en mémoire (≤ cacheMs : au plus 6 h + 2 bougies à relire)
+  const step = iv === "1h" ? 3_600_000 : 900_000, tail = Math.ceil(MULTI.cacheMs / step) + 2;
+  const plan = planBasketLoad([...Array(others)].map((_, i) => ({ asset: String(i), bars: i < warm ? tail : null })), bc, p.basketBudget, MULTI.size - 1);
+  return candleWeight(count) + (p.funding ? fundingWeight(fundingPoints(count, iv)) : 0) + plan.reduce((a, x) => a + x.weight, 0);
+}
+/**
+ * 16/12 (panier 12) : quels marchés du panier charger ce cycle. `bars` = bougies à relire si le marché est en mémoire (null :
+ * à charger en entier). Dans l'ordre de la liste ; un marché trop cher pour ce qui reste du budget est sauté (les suivants en
+ * mémoire peuvent encore passer). Au plus `want` marchés.
+ */
+export function planBasketLoad<A extends string>(others: readonly { asset: A; bars: number | null }[], count: number, budget: number, want: number): { asset: A; bars: number | null; weight: number }[] {
+  const out: { asset: A; bars: number | null; weight: number }[] = []; let spent = 0;
+  for (const o of others) {
+    if (out.length >= want) break;
+    const w = o.bars != null ? candleWeight(o.bars) : candleWeight(count);
+    if (spent + w > budget) continue;
+    spent += w; out.push({ ...o, weight: w });
+  }
+  return out;
+}
+/** Bougies à relire pour compléter une mémoire dont la dernière bougie commence à `lastT` (+2 de marge). */
+export const tailBars = (lastT: number, now: number, step: number): number => Math.max(0, Math.ceil((Math.floor(now / step) * step - lastT - step) / step)) + 2;
+/** Complète `cached` par `fresh` (dernières bougies relues) : sans doublon, les `count` plus récentes ; un trou → null. */
+export function mergeTail(cached: readonly Candle[], fresh: readonly Candle[], count: number, step: number): Candle[] | null {
+  if (!cached.length) return null;
+  const last = cached.at(-1)!.t, add = fresh.filter((x) => x.t > last).sort((a, b) => a.t - b.t);
+  if (add.length && add[0]!.t !== last + step) return null;
+  for (let i = 1; i < add.length; i++) if (add[i]!.t - add[i - 1]!.t !== step) return null;
+  return [...cached, ...add].slice(-count);
+}
+/** 16/12 : nombre de marchés du panier qu'on peut simuler dans `leftMs` (au moins MULTI.min, sinon 0 = repris plus tard). */
+export function fitCount(perMarketMs: number, leftMs: number, n: number): number {
+  const k = perMarketMs > 0 ? Math.floor(leftMs / perMarketMs) : n;
+  const out = Math.min(n, k);
+  return out >= MULTI.min ? out : 0;
 }
 /** Marchés du panier qu'on peut charger avec ce budget (le marché étudié est déjà chargé). */
 export function affordable<T>(others: readonly T[], count: number, budget: number = MULTI.weightPerCycle): T[] {
@@ -84,10 +123,10 @@ type Log = BacktestResult["log"];
 export interface MultiSet { m: Market; candles: Candle[]; long?: Candle[]; ctx?: EvalContext } // long : historique allongé (reservoir.ts), 1h seulement
 
 /** Panier : le marché étudié d'abord, puis les suivants de la liste (triée par volume du jour). null s'il manque des marchés. */
-export function basketOf<T extends { asset: string }>(list: readonly T[], main: string, n: number = MULTI.size): T[] | null {
+export function basketOf<T extends { asset: string }>(list: readonly T[], main: string, n: number = MULTI.size, cap: number = MULTI.max): T[] | null {
   const first = list.find((x) => x.asset === main);
   if (!first) return null;
-  const out = [first, ...list.filter((x, i) => x.asset !== main && list.findIndex((y) => y.asset === x.asset) === i)].slice(0, Math.min(Math.max(n, MULTI.min), MULTI.max));
+  const out = [first, ...list.filter((x, i) => x.asset !== main && list.findIndex((y) => y.asset === x.asset) === i)].slice(0, Math.min(Math.max(n, MULTI.min), cap)); // 16/12 : cap > max = candidats de réserve
   return out.length >= MULTI.min ? out : null;
 }
 
@@ -123,6 +162,41 @@ export function dedupLog(logs: Log[], windowMs: number = MULTI.bucketMs): Log {
 export const worthMulti = (e: Pick<Evaluation, "train" | "valid">): boolean =>
   !(e.train.trades >= 3 && e.train.profitFactor < 1.05) && !(e.valid.trades >= 2 && e.valid.profitFactor < 1);
 
+/**
+ * 16/12 (panier 12) : simulations mémorisées par (réglage, marché, frais, bougies, données). Une évaluation coupée par le budget
+ * reprend au cycle suivant sans refaire les marchés déjà simulés ; le papier du panier aussi. Résultat identique (même entrée).
+ */
+export const SIM_CACHE = new Map<string, Log>();
+const SIM_MAX = 400;
+const ctxSig = (ctx: EvalContext | undefined) => { const x = (ctx ?? {}) as { extra?: Record<string, unknown>; blockedAt?: unknown };
+  return `${x.blockedAt ? "b" : ""}${Object.entries(x.extra ?? {}).map(([k, v]) => `${k}:${Array.isArray(v) ? v.length : v ? 1 : 0}`).sort().join(",")}`; };
+export const simKey = (c: Candidate, m: Market, candles: readonly Candle[], ctx?: EvalContext): string =>
+  `${candidateKey(c)}|${m.symbol}|${m.feePct}|${candles.length}|${candles[0]?.t ?? 0}|${candles.at(-1)?.t ?? 0}|${candles.at(-1)?.c ?? 0}|${ctxSig(ctx)}`;
+function simOnce(c: Candidate, s: MultiSet, m: Market, onMs?: (ms: number) => void): Log {
+  const k = simKey(c, m, s.candles, s.ctx), hit = SIM_CACHE.get(k);
+  if (hit) return hit;
+  const a = performance.now();
+  const log = simulate(onMarket(c, m), s.candles, m, s.ctx ?? {}).log;
+  onMs?.(performance.now() - a);
+  if (SIM_CACHE.size >= SIM_MAX) SIM_CACHE.delete(SIM_CACHE.keys().next().value!);
+  SIM_CACHE.set(k, log);
+  return log;
+}
+
+/**
+ * 16/12 (panier 12) : photo des bougies pour la revalidation, figée par tranche de `g` (6 h). Fin : la dernière limite de
+ * tranche ; début : la limite qui suit la 1re bougie. Une fenêtre glissante (Hyperliquid : toujours les N dernières bougies,
+ * N × intervalle multiple de 6 h) donne la même photo pendant toute la tranche : les simulations mémorisées restent valables
+ * d'un cycle à l'autre, et un panier de 12 trop long pour un cycle se termine en quelques cycles. Au plus 2 tranches retirées.
+ */
+export function snapSets(sets: MultiSet[], g: number = MULTI.cacheMs): MultiSet[] {
+  return sets.map((s) => {
+    const c = s.candles; if (c.length < 2) return s;
+    const step = c[1]!.t - c[0]!.t, cut = Math.floor((c.at(-1)!.t + step) / g) * g, lo = Math.floor(c[0]!.t / g) * g + g;
+    return { ...s, candles: c.filter((x) => x.t >= lo && x.t < cut) };
+  });
+}
+
 /** Le même réglage, posé sur un autre marché du panier. */
 const onMarket = (c: Candidate, m: Market): Candidate => ({ ...c, market: m.name, product: m.product, symbol: m.symbol, interval: m.interval });
 
@@ -134,10 +208,9 @@ export function evaluateMulti(c: Candidate, sets: MultiSet[], trials: number, mo
   if (!sets.length) return null;
   const logs: Log[] = [];
   for (const s of sets) {
+    if (SIM_CACHE.has(simKey(c, s.m, s.candles, s.ctx))) { logs.push(simOnce(c, s, s.m)); continue; } // 16/12 : déjà simulé (cycle précédent)
     if (!more()) return null;
-    const a = performance.now();
-    logs.push(simulate(onMarket(c, s.m), s.candles, s.m, s.ctx ?? {}).log);
-    onMarketMs?.(performance.now() - a);
+    logs.push(simOnce(c, s, s.m, onMarketMs));
   }
   const { third, split } = splitsOf(sets[0]!.candles);
   const all = dedupLog(logs);
@@ -147,8 +220,13 @@ export function evaluateMulti(c: Candidate, sets: MultiSet[], trials: number, mo
 }
 
 /** Papier d'un plan multi-marché : trades entrés après la découverte, sur tous les marchés, frais ×2, même dédoublonnage. */
-export function paperMulti(c: Candidate, sets: MultiSet[], sinceT: number): Paper {
-  const logs = sets.map((s) => simulate(onMarket(c, s.m), s.candles, { ...s.m, feePct: s.m.feePct * GATE.feeMult }, s.ctx ?? {}).log);
+export function paperMulti(c: Candidate, sets: MultiSet[], sinceT: number, more: () => boolean = () => true): Paper | null {
+  const logs: Log[] = [];
+  for (const s of sets) { // 16/12 : budget vérifié avant chaque marché (avant : 12 simulations d'un coup, sans contrôle)
+    const m = { ...s.m, feePct: s.m.feePct * GATE.feeMult };
+    if (!SIM_CACHE.has(simKey(c, m, s.candles, s.ctx)) && !more()) return null;
+    logs.push(simOnce(c, s, m));
+  }
   return paperOf(dedupLog(logs), sinceT);
 }
 
