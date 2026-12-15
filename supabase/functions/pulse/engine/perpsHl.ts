@@ -19,7 +19,7 @@ import {
   hlAccount, hlAsset, hlCancel, hlCredentials, hlFills, hlMarketOrder, hlMids, hlOpenOrders, hlPlaceStop, hlSetLeverage, hlTransfers, HL_RULES,
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
-import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, EDGE_FAMILIES, FAMILY_NAMES, expectedMove, needsFunding, needsOi, runnerStop, keepStop, RUNNER, type FundingParams } from "./setups.ts";
+import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, EDGE_FAMILIES, FAMILY_NAMES, expectedMove, needsFunding, needsOi, needsFundBasket, runnerStop, keepStop, RUNNER, type FundingParams } from "./setups.ts";
 import { planIdOf } from "./selection.ts";
 import { multiBlocked, multiMark } from "./multimarche.ts";
 import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, snapPush, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, reculR, reculSignal, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
@@ -356,7 +356,8 @@ export async function runHlTick(admin: Admin): Promise<string> {
           p.stopCandle = closed;
           // durée maximale atteinte mais signal toujours valable dans le même sens : on prolonge (28/11)
           if (rangeOut?.endsWith("_temps")) {
-            const extra: Extra | undefined = needsFunding(fam, p.posParams) ? { funding: await fundingHistory(p.key, c[0]!.t - 86_400_000).catch(() => []) } : needsOi(fam) ? { oi: await admin.oiOf?.(p.key, now - 6 * 3_600_000).catch(() => []) ?? [] } : undefined; // 15/12 : prolongation du désendettement
+            const extra: Extra | undefined = needsFunding(fam, p.posParams) ? { funding: await fundingHistory(p.key, c[0]!.t - 86_400_000).catch(() => []) } : needsOi(fam) ? { oi: await admin.oiOf?.(p.key, now - 6 * 3_600_000).catch(() => []) ?? [] }
+              : needsFundBasket(fam) ? { fundBasket: await admin.fundBasketOf?.(p.key, now).catch(() => []) ?? [] } : undefined; // 15/12 : prolongation (pivots P1, P2)
             const ext = extendOnTime(rangeOut, fam!, c, p.side, sideMult(cfg.bias, "short") > 0, p.posParams as SetupParams, extra);
             if (ext) {
               p.holdSince = now; p.stop = keepStop(p.side, p.stop, ext.stop + (price - ext.price)); if (ext.target != null) p.target = ext.target + (price - ext.price); // 28/11 : stop et objectif décalés pareil (bougies d'une autre source que le prix Hyperliquid) ; 1/12 : le stop ne s'éloigne jamais
@@ -536,6 +537,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       mem.lastCandleBy[plan.asset] = closed;
       const extra: Extra = needsFunding(setup, plan.params) ? { funding: await fundingHistory(plan.asset, now - 2 * 86_400_000, now).catch(() => []) } : {};
       if (needsOi(setup)) extra.oi = await admin.oiOf?.(plan.asset, now - 6 * 3_600_000).catch(() => []) ?? []; // 15/12 (pivot P1) : table hl_oi ; absente → aucun signal
+      if (needsFundBasket(setup)) extra.fundBasket = await admin.fundBasketOf?.(plan.asset, now).catch(() => []) ?? []; // 15/12 (pivot P2) : table hl_funding ; absente → aucun signal
       // 10/12 tour 2 (P1, E-L) : un long en attente est jugé sur sa bougie de confirmation, désormais close (entreeLong.ts)
       let el: ElPending | null = null;
       const pend = mem.elPending?.[plan.asset];
@@ -720,7 +722,7 @@ function label(reason?: string) {
   return reason === "stop_hl" ? "stop posé chez Hyperliquid" : reason === "fermee_ailleurs" ? "fermée hors du bot (ou liquidée)" : reason === "objectif" ? "objectif atteint"
     : reason === "trailing_stop" ? "stop suiveur, gain protégé" : reason === "stop_loss" ? "stop loss" : reason === "time_stop" ? "position sans élan"
     : reason === "orb_temps" ? "ORB : objectif non atteint à temps" : reason === "vwap_atteint" ? "retour au prix moyen du jour (VWAP) atteint" : reason === "vwap_temps" ? "VWAP : fin de journée sans retour"
-    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "objectif_faiseur" ? "objectif atteint (ordre faiseur chez Hyperliquid)" : reason === "rebond_temps" ? "rebond : délai écoulé" : reason === "retournement_temps" ? "retournement en V : délai écoulé" : reason === "arrondi_temps" ? "fond arrondi : délai écoulé" : reason === "tasse_temps" ? "tasse avec anse : délai écoulé" : reason === "bump_temps" ? "bump-and-run : délai écoulé" : reason === "desendettement_temps" ? "désendettement : délai écoulé (12 h)" : reason === "funding_suiveur_temps" ? "funding laissé courir : durée maximale" : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason === "recul" ? "recul depuis le meilleur gain (règle P7)" : reason ?? "sortie";
+    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "objectif_faiseur" ? "objectif atteint (ordre faiseur chez Hyperliquid)" : reason === "rebond_temps" ? "rebond : délai écoulé" : reason === "retournement_temps" ? "retournement en V : délai écoulé" : reason === "arrondi_temps" ? "fond arrondi : délai écoulé" : reason === "tasse_temps" ? "tasse avec anse : délai écoulé" : reason === "bump_temps" ? "bump-and-run : délai écoulé" : reason === "desendettement_temps" ? "désendettement : délai écoulé (12 h)" : reason === "fundrel_temps" ? "funding relatif : délai écoulé (24 h)" : reason === "funding_suiveur_temps" ? "funding laissé courir : durée maximale" : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason === "recul" ? "recul depuis le meilleur gain (règle P7)" : reason ?? "sortie";
 }
 function errStreak(admin: Admin, mem: Memory, who: string, msg: string) {
   mem.errStreak = (mem.errStreak ?? 0) + 1;

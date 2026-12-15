@@ -26,7 +26,8 @@ import { BOT1, bot1Agent, tickKinds } from "./engine/bot1.ts";
 import { dexPrices } from "./engine/dex.ts";
 import { mergePartials, type TradeRow } from "./engine/trades.ts";
 import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engine/bandit.ts";
-import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams, needsFunding, needsOi, oiFromRows, type OiPoint } from "./engine/setups.ts";
+import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams, needsFunding, needsOi, oiFromRows, type OiPoint, needsFundBasket } from "./engine/setups.ts";
+import { fundBasket, planFundingFetch, FUNDREL, type FundBasketPoint, type FundPoint } from "./engine/fundrel.ts";
 import { fundingHistory } from "./engine/funding.ts";
 import { backtestGrid, gridStale, type GridParams } from "./engine/grid.ts";
 import { gridLiveView, gridPlanOf, type GridPlanIn } from "./engine/grilleReel.ts";
@@ -151,7 +152,8 @@ async function tickBot(kind: BotKind): Promise<string> {
   store.closeRequests = new Set(Object.entries(reqs ?? {}).filter(([, at]) => Date.parse(at) >= fresh).map(([k]) => k));
   store.closeDone = (key) => { done.push(key); };
   if (kind === "perps" && onHl()) store.extraPlans = await carouselPlans(store).catch(() => []);
-  if (kind === "perps" && onHl()) store.oiOf = loadOi; // 15/12 (pivot P1) : intérêt ouvert lu en base, seulement si un plan désendettement donne un signal
+  if (kind === "perps" && onHl()) store.oiOf = loadOi;
+  if (kind === "perps" && onHl()) store.fundBasketOf = liveFundBasket; // 15/12 (pivot P2) : funding du panier lu en base, seulement pour un plan funding relatif // 15/12 (pivot P1) : intérêt ouvert lu en base, seulement si un plan désendettement donne un signal
   if (kind === "perps" && onHl() && loadPerpsConfig(store.bot("perps").config).gridLive) store.gridPlans = await gridPlansLive().catch(() => []); // 14/12 : lu seulement si la grille en réel est allumée
   { const ev = newsBlock(await calendar().catch(() => []), Date.now()); store.news = ev ? newsText(ev, Date.now()) : null; } // 30/11 : desk calendrier économique
   try {
@@ -499,7 +501,68 @@ async function withOi(m: Market, candles: Candle[], ctx: { extra?: Extra }): Pro
   const oi = await loadOi(m.symbol, candles[0]!.t - 3_600_000).catch(() => null);
   return oi && oi.length >= 24 ? { ...ctx, extra: { ...ctx.extra, oi } } : ctx;
 }
-async function loadBasket(m: Market, candles: Candle[], ctx: { extra?: Extra }, budget: number): Promise<MultiSet[] | null> {
+/** 15/12 (pivot P2) : funding réglé de plusieurs marchés depuis la table hl_funding (pages de 1 000, ≤ 6 par marché, 0 de débit Hyperliquid). */
+type FundPanel = Map<string, FundPoint[]>;
+async function loadFundPanel(coins: readonly string[], sinceMs: number): Promise<FundPanel> {
+  const one = async (coin: string): Promise<[string, FundPoint[]]> => {
+    const out: FundPoint[] = [];
+    for (let page = 0; page < 6; page++) {
+      const { data, error } = await db.from("hl_funding").select("t, r").eq("coin", coin).gte("t", new Date(sinceMs).toISOString()).order("t").range(page * 1000, page * 1000 + 999);
+      if (error) throw new Error(error.message);
+      for (const x of (data ?? []) as { t: string; r: number }[]) { const t = Date.parse(x.t), r = Number(x.r); if (Number.isFinite(t) && Number.isFinite(r)) out.push({ t, r }); }
+      if ((data ?? []).length < 1000) break;
+    }
+    return [coin, out];
+  };
+  return new Map(await Promise.all([...new Set(coins)].map(one)));
+}
+/** Panier du funding relatif d'un marché : lui + les plus échangés du jour (même liste que le multi-marché). */
+const fundPanelCoins = (coin: string): string[] => basketOf(perpsMarkets(), coin, MULTI.size + 2)?.map((x) => x.asset) ?? [coin];
+/** 15/12 (pivot P2) : contexte d'un marché perps 1h complété par le funding du panier (rien si moins de 5 marchés présents). */
+function withFundBasket(m: Market, candles: Candle[], ctx: { extra?: Extra }, panel: FundPanel | null): { extra?: Extra } {
+  if (!panel || m.kind !== "perps" || m.interval !== "1h" || !candles.length) return ctx;
+  const own = panel.get(m.symbol);
+  if (!own?.length) return ctx;
+  const fb = fundBasket(own, [...panel].filter(([k]) => k !== m.symbol).map(([, v]) => v), candles[0]!.t, candles.at(-1)!.t + 3_600_000);
+  return fb.length ? { ...ctx, extra: { ...ctx.extra, fundBasket: fb } } : ctx;
+}
+/** Réel (bot 2) : funding du panier des 4 derniers jours pour un marché. */
+async function liveFundBasket(coin: string, now: number): Promise<FundBasketPoint[]> {
+  const panel = await loadFundPanel(fundPanelCoins(coin), now - 4 * 86_400_000);
+  const own = panel.get(coin) ?? [];
+  return fundBasket(own, [...panel].filter(([k]) => k !== coin).map(([, v]) => v), now - 2 * 86_400_000, now);
+}
+/** 15/12 (pivot P2) : range des fundings réglés dans hl_funding et note le dernier point par marché (app_kv « hl_funding_last »). */
+async function storeFunding(coin: string, pts: readonly FundPoint[], upTo?: number): Promise<void> {
+  for (let i = 0; i < pts.length; i += 1000) {
+    const { error } = await db.from("hl_funding").upsert(pts.slice(i, i + 1000).map((p) => ({ coin, t: new Date(p.t).toISOString(), r: p.r })), { onConflict: "coin,t" });
+    if (error) throw new Error(error.message);
+  }
+  const top = Math.max(pts.at(-1)?.t ?? 0, upTo ?? 0); // tranche lue sans point (marché pas encore listé) : on avance quand même
+  if (!top) return;
+  const { data } = await db.from("app_kv").select("value").eq("key", "hl_funding_last").limit(1);
+  const last = { ...((data?.[0]?.value as Record<string, number> | undefined) ?? {}) };
+  last[coin] = Math.max(last[coin] ?? 0, top);
+  await db.from("app_kv").upsert({ key: "hl_funding_last", value: last, updated_at: new Date().toISOString() }, { onConflict: "key" });
+}
+/**
+ * 15/12 (pivot P2) : ENREGISTREUR du funding réglé des marchés perps suivis (toutes les 5 min, avec l'agent). Un marché à jour
+ * est sauté ; ≤ FUNDREL.budget (250) de poids Hyperliquid par passage, rattrapage de 200 jours par tranches de 40 (planFundingFetch).
+ */
+async function recordHlFunding(): Promise<string> {
+  if (!onHl()) return "plateforme Jupiter : rien à faire";
+  const { data } = await db.from("app_kv").select("value").eq("key", "hl_funding_last").limit(1);
+  const last = (data?.[0]?.value as Record<string, number> | undefined) ?? {};
+  const now = Date.now(), plan = planFundingFetch(perpsMarkets().map((x) => x.asset), last, now);
+  const done: string[] = [];
+  for (const p of plan) { // l'un après l'autre (limite partagée avec le bot)
+    const pts = await fundingHistory(p.coin, p.from, p.to).catch(() => null);
+    if (pts) { await storeFunding(p.coin, pts, pts.length ? undefined : p.to); done.push(p.coin); }
+  }
+  if (new Date(now).getUTCHours() === 3 && new Date(now).getUTCMinutes() < 5) await db.from("hl_funding").delete().lt("t", new Date(now - FUNDREL.keepDays * 86_400_000).toISOString());
+  return done.length ? `${done.length} marché(s) à jour` : "rien à relire";
+}
+async function loadBasket(m: Market, candles: Candle[], ctx: { extra?: Extra }, budget: number, panel: FundPanel | null = null): Promise<MultiSet[] | null> {
   const basket = basketOf(perpsMarkets(), m.symbol, MULTI.size + 2); // 2 de réserve si un historique manque
   if (!basket) return null;
   // 13/12 tour 2 (correction 3) : jamais plus de bougies que Hyperliquid n'en sert (pas de demande vide payée), budget = 600 − déjà dépensé
@@ -510,7 +573,7 @@ async function loadBasket(m: Market, candles: Candle[], ctx: { extra?: Extra }, 
     if (sets.length >= MULTI.size) break;
     const mm = all.find((x) => x.symbol === a.asset); if (!mm) continue;
     const c = await getCandles(mm.product, mm.interval, count).catch(() => null);
-    if (c && c.length >= historyMin(mm.interval)) sets.push({ m: mm, candles: c, ctx: await withOi(mm, c, {}) }); // sans financement (voir MULTI.weightPerCycle) ; intérêt ouvert lu en base (15/12)
+    if (c && c.length >= historyMin(mm.interval)) sets.push({ m: mm, candles: c, ctx: withFundBasket(mm, c, await withOi(mm, c, {}), panel) }); // sans financement (voir MULTI.weightPerCycle) ; intérêt ouvert lu en base (15/12)
   }
   return sets.length >= MULTI.min ? sets : null;
 }
@@ -544,13 +607,17 @@ async function runResearch() {
   // SOIT le financement du marché étudié (1 cycle sur MULTI.fundingEvery, sans panier), SOIT le panier (familles funding sautées).
   const cp = m.kind === "perps" ? cyclePlan(cycle, historyOf("perps", m.interval)) : null;
   if (cp?.funding) { const f = await fundingHistory(m.symbol, candles[0]!.t - 86_400_000).catch(() => null); if (f && f.length > 100) ctx.extra = { funding: f }; }
+  // 15/12 (pivot P2) : funding du panier, lu en base (0 de débit) ; le financement chargé ce cycle est rangé au passage (gratuit)
+  if (ctx.extra?.funding) await storeFunding(m.symbol, ctx.extra.funding).catch(() => null);
+  const panel = m.kind === "perps" && m.interval === "1h" && onHl() ? await loadFundPanel(fundPanelCoins(m.symbol), candles[0]!.t - 4 * 86_400_000).catch(() => null) : null;
+  Object.assign(ctx, withFundBasket(m, candles, ctx, panel));
   Object.assign(ctx, await withOi(m, candles, ctx)); // 15/12 (pivot P1) : intérêt ouvert, lu en base à chaque cycle perps 1h (0 de débit Hyperliquid)
   // 13/12 MULTI-MARCHÉ (go de Ramos 13:20) : en perps, chaque réglage est jugé sur un panier de 5 à 10 marchés liquides (le marché
   // étudié + les plus échangés du jour). Chargés l'un après l'autre, dans la limite de poids Hyperliquid du cycle, hors budget de calcul.
   const tLoad = performance.now();
-  const sets = cp && !cp.funding ? await loadBasket(m, candles, ctx, cp.basketBudget).catch(() => null) : null;
+  const sets = cp && !cp.funding ? await loadBasket(m, candles, ctx, cp.basketBudget, panel).catch(() => null) : null;
   // sans historique du financement ce cycle : aucun réglage qui en a besoin n'est jugé (il serait jugé à tort sans signal)
-  const noFunding = (c: { family: string; params: unknown }) => (needsFunding(c.family as never, c.params as never) && !ctx.extra?.funding) || (needsOi(c.family) && !ctx.extra?.oi); // 15/12 : idem sans intérêt ouvert
+  const noFunding = (c: { family: string; params: unknown }) => (needsFunding(c.family as never, c.params as never) && !ctx.extra?.funding) || (needsOi(c.family) && !ctx.extra?.oi) || (needsFundBasket(c.family) && !ctx.extra?.fundBasket); // 15/12 : idem sans intérêt ouvert ni funding du panier
   const loadMs = Math.round(performance.now() - tLoad);
   const [{ data: known }, { data: best }] = await Promise.all([
     db.from("research").select("key").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval).limit(20000),
@@ -623,7 +690,7 @@ async function runResearch() {
   while (rows.length < RESEARCH_MAX && left() > 0 && tries < RESEARCH_MAX * 5) {
     tries++;
     // moitié améliorations des meilleures, moitié idées nouvelles
-    const c = parents.length && rnd() < 0.5 ? mutate(rnd, parents[Math.floor(rnd() * parents.length)]!, fast) : randomCandidate(rnd, m, fast, !!ctx.extra?.funding, weights, !!ctx.extra?.oi);
+    const c = parents.length && rnd() < 0.5 ? mutate(rnd, parents[Math.floor(rnd() * parents.length)]!, fast) : randomCandidate(rnd, m, fast, !!ctx.extra?.funding, weights, !!ctx.extra?.oi, !!ctx.extra?.fundBasket);
     if (seen.has(candidateKey(c)) || seen.has(multiKey(c)) || noFunding(c)) continue;
     const got = assess(c); if (!got) break; // 13/12 : budget épuisé au milieu du panier
     const { key, e } = got;
@@ -670,7 +737,7 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
   for (const r of rows) {
     if (!more()) break;
     const c: Candidate = { market: r.market, product: r.product, symbol: m.symbol, kind: r.kind, interval: m.interval, family: r.family, params: r.params };
-    if (needsOi(c.family) && !ctx.extra?.oi) continue; // 15/12 : intérêt ouvert non lu ce cycle → rejugée plus tard
+    if ((needsOi(c.family) && !ctx.extra?.oi) || (needsFundBasket(c.family) && !ctx.extra?.fundBasket)) continue; // 15/12 : données non lues ce cycle → rejugée plus tard
     if (needsFunding(c.family, c.params) && !ctx.extra?.funding) continue; // 13/12 tour 2 : financement non chargé ce cycle → rejugée plus tard, jamais « périmée » à tort
     // 13/12 (multi-marché) : une ligne multi-marché est rejugée sur les marchés de son panier encore chargés (au moins MULTI.min)
     const own = (r.test as unknown as { multi?: { markets?: string[] } }).multi?.markets, rs = own && sets ? sets.filter((x) => own.includes(x.m.symbol)) : null;
@@ -1838,7 +1905,8 @@ async function researchSim(id: number) {
   if (!m) throw new Error("marché introuvable");
   const candles = await getCandles(m.product, iv, historyOf(m.kind, iv));
   const ctx0: { extra?: Extra } = needsFunding(r.family, r.params) ? { extra: { funding: await fundingHistory(m.symbol, candles[0]!.t - 86_400_000).catch(() => []) } } : {};
-  const ctx = needsOi(r.family) ? await withOi(m, candles, ctx0) : ctx0; // 15/12 (pivot P1)
+  const ctx = needsOi(r.family) ? await withOi(m, candles, ctx0)
+    : needsFundBasket(r.family) ? withFundBasket(m, candles, ctx0, await loadFundPanel(fundPanelCoins(m.symbol), candles[0]!.t - 4 * 86_400_000).catch(() => null)) : ctx0; // 15/12 (pivots P1, P2)
   const res = simulate({ market: r.market, product: r.product, symbol: m.symbol, kind: r.kind, interval: iv, family: r.family, params: r.params }, candles, m, ctx);
   let eq = 1; const curve = res.log.map((t) => ({ t: t.t, v: Math.round((eq *= 1 + t.pnlPct / 100) * 10000) / 10000 }));
   const step = Math.max(1, Math.floor(candles.length / 300));
@@ -1951,11 +2019,12 @@ async function handle(req: Request): Promise<Response> {
       const arb = await bot1Agent("arb", () => runArbScout()).catch(err);
       const hl = onHl() ? await runHlSelector().catch(err) : undefined;
       const oi = onHl() ? await recordHlOi().catch(err) : undefined;
+      const fund = onHl() ? await recordHlFunding().catch(err) : undefined; // 15/12 (pivot P2)
       const costs = await bot1Agent("costs", () => runCostScout()).catch(err);
       const bandit = await runBandit().catch(err);
       const sorties = await runExitLab().catch(err);
       const retro = await runExitRetro().catch(err);
-      return json({ watchdog, research, swap, bilan, semaine, selector, fresh, arb, costs, bandit, sorties, retro, ...(hl ? { hl } : {}), ...(oi ? { oi } : {}) });
+      return json({ watchdog, research, swap, bilan, semaine, selector, fresh, arb, costs, bandit, sorties, retro, ...(hl ? { hl } : {}), ...(oi ? { oi } : {}), ...(fund ? { fund } : {}) });
     }
     if (route === "/carousel" && req.method === "POST") {
       if (!TOKEN || !safeEqual(req.headers.get("x-cron-secret") ?? "", await cronSecret())) return json({ error: "interdit" }, 403);

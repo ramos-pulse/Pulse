@@ -10,10 +10,11 @@
 // Deux types de gestion :
 //  - « à objectif » (range, orb, vwap, funding) : stop fixe, sortie à l'objectif ou après un délai ;
 //  - « suiveuses » (squeeze, volume) : gérées comme la tendance (stop suiveur chandelier, prise partielle, sortie si ça stagne).
+import { basketAt, FUNDREL, type FundBasketPoint } from "./fundrel.ts";
 import { isWeekendUtc, SESSION_RULES, activeHour, atr, beStop, exitParams, barMsOf, bollinger, ema, HALF, PARTIAL, perpsChange, rangeExit, rangeSignal, RISK, sanitizeRange, STRATEGY, summarize, tfOf, trailStop, volScale, type BacktestResult, type Candle, type Params, type RangeParams, type Side, type Signal, type SimOpts, lossPause, stopProtects } from "./strategy.ts";
 
-export type SetupFamily = "range" | "orb" | "vwap" | "squeeze" | "volume" | "funding" | "rebond" | "retournement" | "arrondi" | "tasse" | "bump" | "desendettement";
-export const SETUP_FAMILIES: readonly SetupFamily[] = ["range", "orb", "vwap", "squeeze", "volume", "funding", "rebond", "retournement", "arrondi", "tasse", "bump", "desendettement"];
+export type SetupFamily = "range" | "orb" | "vwap" | "squeeze" | "volume" | "funding" | "rebond" | "retournement" | "arrondi" | "tasse" | "bump" | "desendettement" | "fundrel";
+export const SETUP_FAMILIES: readonly SetupFamily[] = ["range", "orb", "vwap", "squeeze", "volume", "funding", "rebond", "retournement", "arrondi", "tasse", "bump", "desendettement", "fundrel"];
 /** 30/11 : figures de Bulkowski (fond arrondi, tasse avec anse, bump-and-run) — à objectif, comme le retournement en V. */
 export const FIGURES: readonly SetupFamily[] = ["arrondi", "tasse", "bump"];
 /** Familles à objectif dont le bot 2 exige aussi un objectif ≥ 4 × les frais (bot 1 : toutes les familles à objectif). */
@@ -22,7 +23,7 @@ export const isSetup = (f: unknown): f is SetupFamily => SETUP_FAMILIES.includes
 /** Familles gérées avec un stop suiveur (comme la tendance). */
 export const TRAILING: readonly SetupFamily[] = ["squeeze", "volume"];
 /** Familles réservées aux perps (elles parient aussi à la baisse, ou utilisent des données perps). */
-export const PERPS_ONLY: readonly SetupFamily[] = ["range", "funding", "desendettement"];
+export const PERPS_ONLY: readonly SetupFamily[] = ["range", "funding", "desendettement", "fundrel"];
 
 export type Session = "utc" | "eu" | "us";
 export interface OrbParams { session: Session; zoneMin: number; target: number; window: number; hours?: "actives" }
@@ -88,12 +89,16 @@ export interface BumpParams { look: number; steep: number; depth: number; stopAt
  */
 export interface DesendParams { oiDrop: number; move: number }
 export const DESEND = { hold: 12, stopAtr: 1, tgt: 0.5 };
-export type SetupParams = RangeParams | OrbParams | VwapParams | SqueezeParams | VolumeParams | FundingParams | RebondParams | RetournementParams | ArrondiParams | TasseParams | BumpParams | DesendParams;
+/** 15/12 (pivot P2 du directeur) : FUNDING RELATIF, voir fundrel.ts. spread = écart minimal (par heure) au funding médian du panier. */
+export interface FundrelParams { spread: number }
+export type SetupParams = RangeParams | OrbParams | VwapParams | SqueezeParams | VolumeParams | FundingParams | RebondParams | RetournementParams | ArrondiParams | TasseParams | BumpParams | DesendParams | FundrelParams;
 /** 30/11 : la stratégie a besoin de l'historique du funding (perps). */
 export const needsFunding = (family: string | null | undefined, P: unknown) => family === "funding" || ((family === "rebond" || family === "retournement") && Number((P as { fund?: number } | null)?.fund) > 0);
 
 /** Données externes : taux de financement horaires (Hyperliquid, indicateur du positionnement de la foule). */
-export interface Extra { funding?: { t: number; r: number }[]; oi?: OiPoint[] }
+export interface Extra { funding?: { t: number; r: number }[]; oi?: OiPoint[]; fundBasket?: FundBasketPoint[] }
+/** 15/12 (pivot P2) : la stratégie a besoin du funding du panier (table hl_funding). */
+export const needsFundBasket = (family: string | null | undefined) => family === "fundrel";
 /** 15/12 : une mesure horaire de la table hl_oi : t = début de l'heure mesurée (ms), oi = intérêt ouvert EN PIÈCES, px = prix mark. */
 export interface OiPoint { t: number; oi: number; px: number }
 /** 15/12 : la stratégie a besoin de l'historique de l'intérêt ouvert (table hl_oi, 0 de débit Hyperliquid). */
@@ -183,6 +188,10 @@ export function sanitizeSetup(family: SetupFamily, raw: unknown): SetupParams | 
     case "funding": {
       const l = num(x.level, 0.000001, 0.001), s = num(x.stopAtr, 0.5, 5), h = num(x.hold, 2, 200);
       return l && s && h ? { level: l, stopAtr: s, hold: Math.round(h), ...(Number(x.run) === 1 ? { run: 1 as const } : {}) } : null;
+    }
+    case "fundrel": {
+      const sp = num(x.spread, 0.000001, 0.001);
+      return sp ? { spread: sp } : null;
     }
     case "desendettement": {
       const o = num(x.oiDrop, 0.005, 0.5), m = num(x.move, 0.5, 6);
@@ -351,6 +360,25 @@ function desendSignal(c: Candle[], allowShort: boolean, P: DesendParams, extra?:
   if (!allowShort) return noSig(c, "désendettement : hausse purgée, pas de short ici");
   return { side: "short", reason: `désendettement : intérêt ouvert ${pct} % en 1 h et envolée de ${moved} ATR (liquidations des vendeurs à levier), pari sur un repli partiel`,
     price: last.c, atr: a, stop: Math.max(last.h, prev.h) + DESEND.stopAtr * a, target: last.c - DESEND.tgt * Math.abs(dPx), candleTime: last.t, score };
+}
+
+/** 15/12 (pivot P2) : funding relatif, voir fundrel.ts. À la clôture des bougies de 0 h, 8 h et 16 h UTC seulement. */
+function fundrelSignal(c: Candle[], allowShort: boolean, P: FundrelParams, extra?: Extra): SetupSignal {
+  if (barMsOf(c) !== 3_600_000) return noSig(c, "funding relatif : bougies d'1 h seulement");
+  const t = closeTime(c);
+  if (t % FUNDREL.everyMs !== 0) return noSig(c, "funding relatif : jugé à 0 h, 8 h et 16 h UTC seulement");
+  const b = basketAt(extra?.fundBasket, t);
+  if (!b) return noSig(c, "funding relatif : funding du panier indisponible (moins de 5 marchés ou données en retard)");
+  const last = c.at(-1)!, e = b.f72 - b.med72, a = atr(c, STRATEGY.atrPeriod).at(-1)!, m = ema(c.map((x) => x.c), FUNDREL.ema).at(-1)!;
+  const yr = (x: number) => (x * 24 * 365 * 100).toFixed(0);
+  const txt = `funding 72 h ${yr(b.f72)} %/an contre ${yr(b.med72)} %/an pour la médiane du panier (${b.n} marchés)`;
+  if (e >= P.spread && last.c < m) {
+    if (!allowShort) return noSig(c, `funding relatif : ${txt}, pas de short ici`);
+    return { side: "short", reason: `funding relatif : ${txt}, trop d'acheteurs à levier et le prix passe sous sa moyenne`, price: last.c, atr: a, stop: last.c + FUNDREL.stopAtr * a, candleTime: last.t, score: e / P.spread };
+  }
+  if (e <= -P.spread && last.c > m)
+    return { side: "long", reason: `funding relatif : ${txt}, trop de vendeurs à levier et le prix passe au-dessus de sa moyenne`, price: last.c, atr: a, stop: last.c - FUNDREL.stopAtr * a, candleTime: last.t, score: -e / P.spread };
+  return noSig(c, `funding relatif : ${txt}, pas d'écart exploitable`);
 }
 
 /**
@@ -558,6 +586,7 @@ export function setupSignal(family: SetupFamily, c: Candle[], allowShort: boolea
     case "tasse": return tasseSignal(c, allowShort, P as TasseParams);
     case "bump": return bumpSignal(c, allowShort, P as BumpParams);
     case "desendettement": return desendSignal(c, allowShort, P as DesendParams, extra);
+    case "fundrel": return fundrelSignal(c, allowShort, P as FundrelParams, extra);
   }
 }
 
@@ -581,6 +610,7 @@ export function setupExit(family: SetupFamily, c: Candle[], side: Side, P: Setup
     case "retournement": return heldBars >= (P as RetournementParams).hold ? "retournement_temps" : null;
     case "arrondi": case "tasse": case "bump": return heldBars >= (P as { hold: number }).hold ? `${family}_temps` : null;
     case "desendettement": return heldBars >= DESEND.hold ? "desendettement_temps" : null;
+    case "fundrel": return heldBars >= FUNDREL.hold ? "fundrel_temps" : null;
     default: return null; // familles suiveuses : gérées comme la tendance
   }
 }
@@ -704,12 +734,13 @@ export function describeSetup(family: SetupFamily, P: SetupParams, kind: "spot" 
     case "arrondi": { const p = P as ArrondiParams; return `fond arrondi${kind === "perps" ? " (sommet arrondi pour un short)" : ""} sur ${p.look} bougies, forme régulière (R² ≥ ${p.r2}), profondeur ≥ ${p.depth} ATR, entrée à la cassure du bord, stop ${p.stopAtr} ATR, objectif bord + ${Math.round(p.tgt * 100)} % de la profondeur, ${p.hold} bougies maximum${both}${h}`; }
     case "tasse": { const p = P as TasseParams; return `tasse avec anse : tasse arrondie de ${p.look} bougies (R² ≥ ${p.r2}, ≥ ${p.depth} ATR), anse de ${p.hb} bougies, entrée à la cassure du bord, stop sous l'anse, objectif bord + ${Math.round(p.tgt * 100)} % de la profondeur, ${p.hold} bougies maximum${both}${h}`; }
     case "bump": { const p = P as BumpParams; return `bump-and-run : tendance douce puis chute ≥ ${p.steep} fois plus raide (≥ ${p.depth} ATR sous la droite), entrée quand le prix repasse la droite, stop ${p.stopAtr} ATR, objectif ${Math.round(p.tgt * 100)} % de la bosse, ${p.hold} bougies maximum${both}${h}`; }
+    case "fundrel": { const p = P as FundrelParams; return `funding relatif : funding moyen 72 h écarté d'au moins ${(p.spread * 24 * 365 * 100).toFixed(0)} %/an de la médiane du panier, contre la foule si le prix confirme (EMA ${FUNDREL.ema}), jugé à 0 h, 8 h et 16 h UTC, stop ${FUNDREL.stopAtr} ATR, ${FUNDREL.hold} bougies maximum${both}`; }
     case "desendettement": { const p = P as DesendParams; return `désendettement : intérêt ouvert (en pièces) −${(p.oiDrop * 100).toFixed(0)} % ou plus en 1 h et prix ≥ ${p.move} ATR, pari sur une reprise de la moitié du mouvement, stop au-delà de l'extrême + ${DESEND.stopAtr} ATR, ${DESEND.hold} bougies maximum${both}`; }
     case "funding": { const p = P as FundingParams; return `funding extrême ≥ ${(p.level * 24 * 365 * 100).toFixed(0)} %/an : pari contre la foule si le prix confirme, stop ${p.stopAtr} ATR, objectif 2 × le risque, ${p.hold} bougies maximum`; }
   }
 }
 
-export const FAMILY_NAMES: Record<string, string> = { tendance: "tendance", rsi: "RSI", range: "range", orb: "ORB", vwap: "VWAP", squeeze: "compression", volume: "volume", funding: "funding", rebond: "rebond", retournement: "retournement en V", arrondi: "fond arrondi", tasse: "tasse avec anse", bump: "bump-and-run", desendettement: "désendettement" };
+export const FAMILY_NAMES: Record<string, string> = { tendance: "tendance", rsi: "RSI", range: "range", orb: "ORB", vwap: "VWAP", squeeze: "compression", volume: "volume", funding: "funding", rebond: "rebond", retournement: "retournement en V", arrondi: "fond arrondi", tasse: "tasse avec anse", bump: "bump-and-run", desendettement: "désendettement", fundrel: "funding relatif" };
 
 /** 29/11 : réglages de sortie en clair (descriptions des stratégies). */
 export function exitText(p: { half?: number; hr?: number; hf?: number; tight?: number; tr?: number; tm?: number }): string {
