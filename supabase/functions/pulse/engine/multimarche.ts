@@ -152,6 +152,32 @@ export function paperMulti(c: Candidate, sets: MultiSet[], sinceT: number): Pape
   return paperOf(dedupLog(logs), sinceT);
 }
 
+/**
+ * 15/12 (spécification 3 du directeur, boucle données tour 1) : marchés sur lesquels le PAPIER d'un plan est compté.
+ * - Plan multi (own = marchés de son panier) : ceux de son panier encore chargés, au moins MULTI.min, sinon null (inchangé).
+ * - Plan seul : tout le panier chargé ce cycle, s'il est bien celui de son marché (marché étudié en tête) et complet. Jamais
+ *   pour un plan qui a déjà tradé en réel (son marché ne change pas en cours de route) ni pour une famille qui lit le
+ *   financement (non chargé avec le panier). Le panier n'est ADOPTÉ que s'il passe la porte v2 (adoptBasket) : le plan devient
+ *   alors multi (test.multi) et trade en réel exactement les marchés de son papier. Sinon, papier sur son marché, comme avant.
+ */
+export function paperSetsOf(own: readonly string[] | undefined, sets: MultiSet[] | null, symbol: string, o: { liveTrades?: number; funding?: boolean } = {}): MultiSet[] | null {
+  if (!sets) return null;
+  if (own) { const rs = sets.filter((x) => own.includes(x.m.symbol)); return rs.length >= MULTI.min ? rs : null; }
+  if ((o.liveTrades ?? 0) > 0 || o.funding) return null;
+  return sets[0]?.m.symbol === symbol && sets.length >= MULTI.min ? sets : null;
+}
+/** Le panier remplace le marché seul seulement si son évaluation passe la porte v2 (verdict « prometteuse »). */
+export const adoptBasket = (e: Pick<Evaluation, "verdict"> | null | undefined): boolean => e?.verdict === "prometteuse";
+
+/**
+ * « Appliquer » à la main (15/12) : un plan multi est posé sur TOUS les marchés de son panier (avant : un seul, sans la règle
+ * « une position par côté et par heure »). Les nouveaux d'abord, les anciens plans des mêmes marchés remplacés, plafond `max`.
+ */
+export function applyPlans<P extends { asset: string }>(news: P[], cur: readonly P[], max: number): P[] {
+  if (!news.length) throw new Error("aucun marché de ce plan n'est listé aujourd'hui");
+  return [...news, ...cur.filter((p) => !news.some((n) => n.asset === p.asset))].slice(0, max);
+}
+
 /** Marchés sur lesquels un plan trade en réel : ceux de son panier encore listés aujourd'hui (une ligne simple : son marché). */
 export function multiAssets(r: { symbol?: string | null; test: { multi?: { markets: string[] } } | Record<string, unknown> }, listed: readonly { asset: string }[]): string[] {
   const ms = (r.test as { multi?: { markets?: string[] } }).multi?.markets;

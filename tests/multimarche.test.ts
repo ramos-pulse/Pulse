@@ -208,3 +208,44 @@ test("plan multi : 3 signaux du même côté dans la même heure → 1 position 
   assert.equal(slog, undefined, "plan simple : rien noté");
   assert.deepEqual(Object.keys(multiMark({ "#7|long": now - 2 * H }, multi, "short", now)!), ["#7|short"], "vieilles traces retirées");
 });
+
+// 15/12 (spécification 3 du directeur, boucle données tour 1) : papier sur le panier, cohérent avec le réel.
+import { adoptBasket, applyPlans, paperSetsOf } from "../supabase/functions/pulse/engine/multimarche.ts";
+import { paperOf } from "../supabase/functions/pulse/engine/selection.ts";
+const fakeSet = (symbol: string): MultiSet => ({ m: { symbol } as Market, candles: [] });
+test("papier sur le panier : marchés retenus (plan seul : panier de son marché, au moins MULTI.min ; jamais s'il a déjà tradé en réel ou lit le financement)", () => {
+  const sets = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"].map(fakeSet);
+  assert.deepEqual(paperSetsOf(undefined, sets, "AAA")?.map((s) => s.m.symbol), ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"]);
+  assert.equal(paperSetsOf(undefined, sets.slice(0, MULTI.min - 1), "AAA"), null, "panier incomplet");
+  assert.equal(paperSetsOf(undefined, sets, "BBB"), null, "panier d'un autre marché");
+  assert.equal(paperSetsOf(undefined, null, "AAA"), null);
+  assert.equal(paperSetsOf(undefined, sets, "AAA", { liveTrades: 3 }), null, "plan déjà en réel sur son marché : inchangé");
+  assert.equal(paperSetsOf(undefined, sets, "AAA", { funding: true }), null, "financement non chargé pour le panier");
+  assert.deepEqual(paperSetsOf(["AAA", "CCC", "DDD", "EEE", "FFF"], sets, "AAA")?.map((s) => s.m.symbol), ["AAA", "CCC", "DDD", "EEE", "FFF"], "plan multi : inchangé");
+  assert.equal(paperSetsOf(["AAA", "ZZZ", "YYY", "XXX", "CCC"], sets, "AAA"), null);
+});
+test("papier sur le panier : deux signaux du même côté à 20 min sur deux marchés = 1 trade ; à 90 min = 2 trades", () => {
+  const t0 = Date.UTC(2026, 11, 1), tr = (t: number) => ({ t: t + 3_600_000, t0: t, side: "long", pnlPct: 0.01 } as never);
+  assert.equal(paperOf(dedupLog([[tr(t0)], [tr(t0 + 20 * 60_000)]]), t0 - 1).trades, 1);
+  assert.equal(paperOf(dedupLog([[tr(t0)], [tr(t0 + 90 * 60_000)]]), t0 - 1).trades, 2);
+});
+test("papier = réel : le panier n'est adopté que s'il passe la porte v2 ; adopté, le plan trade en réel les marchés de son papier (multi)", () => {
+  assert.equal(adoptBasket(null), false);
+  assert.equal(adoptBasket({ verdict: "à surveiller" }), false);
+  assert.equal(adoptBasket({ verdict: "prometteuse" }), true);
+  const gen = (s: number): Candle[] => { const r = seeded(s); let p = 1.02; return [...Array(600)].map((_, i) => { const o = p; p *= 1 + (r() - 0.5) * 0.02; return { t: Date.UTC(2026, 0, 1) + i * 3_600_000, o, h: Math.max(o, p) * 1.002, l: Math.min(o, p) * 0.998, c: p, v: 100 }; }); };
+  const mk = (sym: string): Market => ({ name: `Perps ${sym}`, product: `${sym}-USD`, symbol: sym, kind: "perps", interval: "1h", feePct: 0.0012, hourlyCost: 0.00008, cap: 3 });
+  const ps: MultiSet[] = ["AAA", "BBB", "CCC", "DDD", "EEE"].map((x, i) => ({ m: mk(x), candles: gen(i + 1) }));
+  const c: Candidate = { market: "Perps AAA", product: "AAA-USD", symbol: "AAA", kind: "perps", interval: "1h", family: "tendance", params: { fast: 10, slow: 40 } as never };
+  const e = evaluateMulti(c, ps, 10)!;
+  assert.deepEqual(e.test.multi?.markets, ["AAA", "BBB", "CCC", "DDD", "EEE"]);
+  assert.deepEqual(multiAssets({ symbol: "AAA", test: e.test as never }, ps.map((s) => ({ asset: s.m.symbol }))), ["AAA", "BBB", "CCC", "DDD", "EEE"], "marchés du réel = marchés du papier");
+});
+test("« Appliquer » un plan multi pose TOUS les marchés de son panier (avant : un seul)", () => {
+  const cur = [{ asset: "BBB", id: 1 }, { asset: "ZZZ", id: 2 }];
+  const news = ["AAA", "BBB", "CCC"].map((a) => ({ asset: a, id: 9, multi: 1 as const }));
+  const out = applyPlans(news, cur as never[], 20);
+  assert.deepEqual(out.map((p: { asset: string }) => p.asset), ["AAA", "BBB", "CCC", "ZZZ"]);
+  assert.equal(applyPlans(news, cur as never[], 2).length, 2, "plafond PERPS_PLANS_MAX");
+  assert.throws(() => applyPlans([], cur as never[], 20), /aucun marché/);
+});

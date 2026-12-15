@@ -18,7 +18,7 @@ import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffo
 import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webpush.ts";
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
-import { MULTI, affordable, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, worthMulti, type MultiSet } from "./engine/multimarche.ts";
+import { MULTI, adoptBasket, affordable, applyPlans, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
 import { GATE, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
@@ -745,14 +745,23 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
     if (own && (!rs || rs.length < MULTI.min)) continue; // panier incomplet ce cycle : rejugée plus tard
     const em = rs ? evaluateMulti(c, rs, ctx.trials ?? 1, more) : null;
     if (rs && !em) break;
-    const e = em ?? evaluate(c, candles, m, ctx);
+    let e = em ?? evaluate(c, candles, m, ctx);
+    // 15/12 (spécification 3) : plan seul — jugé aussi sur son panier ; adopté seulement s'il passe la porte v2 : il devient
+    // multi (test.multi) et son papier compte le panier, exactement les marchés qu'il tradera en réel (toPerpsPlans)
+    const ps = own ? null : paperSetsOf(undefined, sets, m.symbol, { liveTrades: r.live?.trades ?? 0, funding: needsFunding(c.family, c.params) });
+    const eb = ps ? evaluateMulti(c, ps, ctx.trials ?? 1, more) : null;
+    if (ps && !eb) break; // budget épuisé au milieu du panier : rien d'écrit, repris plus tard
+    const basket = adoptBasket(eb);
+    if (basket) e = eb!;
     const keep = e.verdict !== "rejetée" || (r.live?.confirmed && e.test.profitFactor >= 1);
     // 13/12 : papier = trades entrés après la découverte du plan, rejoués avec les frais comptés deux fois (GATE.feeMult) ;
     // multi-marché : sur tous les marchés du panier, trades de même heure et même côté comptés une fois
-    const paper = rs ? paperMulti(c, rs, Date.parse(r.created_at)) : paperOf(simulate(c, candles, { ...m, feePct: m.feePct * GATE.feeMult }, ctx).log, Date.parse(r.created_at));
+    const pset = rs ?? (basket ? ps : null);
+    const paper = pset ? paperMulti(c, pset, Date.parse(r.created_at)) : paperOf(simulate(c, candles, { ...m, feePct: m.feePct * GATE.feeMult }, ctx).log, Date.parse(r.created_at));
     const patch: Record<string, unknown> = { validated_at: new Date().toISOString(), train: e.train, test: { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, paper, ...(e.test.luck == null && r.test.luck != null ? { luck: r.test.luck } : {}) }, score: e.score };
     if (keep) patch.verdict = e.verdict === "rejetée" ? r.verdict : e.verdict;
     else { patch.verdict = "périmée"; patch.why = `ne tient plus sur les données récentes (${e.why})`; out.push(`#${r.id} ${r.market} périmée`); }
+    if (basket) { patch.why = `panier ${ps!.length} marchés : ${e.why}`; out.push(`#${r.id} ${r.market} passe au panier`); }
     await db.from("research").update(patch).eq("id", r.id);
   }
   return out;
@@ -1039,11 +1048,12 @@ async function applyResearch(id: number) {
     return { ok: true, kind: "spot", config };
   }
   const cur = loadPerpsConfig(bots.perps.config);
-  const plan = toPerpsPlan(r);
-  const plans = [plan, ...cur.plans.filter((p) => p.asset !== plan.asset)].slice(0, PERPS_PLANS_MAX); // 30/11 (relecture) : avant 3, les autres plans étaient perdus
+  // 15/12 (spécification 3) : un plan multi est posé sur tous les marchés de son panier, avec multi = 1 (avant : un seul marché)
+  const news = toPerpsPlans(r);
+  const plans = applyPlans(news, cur.plans, PERPS_PLANS_MAX); // 30/11 (relecture) : avant 3, les autres plans étaient perdus
   const config = { ...cur, plans, plan: plans[0]! };
   await setBot("perps", { config });
-  await notify(`Chercheur : stratégie #${r.id} appliquée au bot perps (${plan.asset}, ${desc})`);
+  await notify(`Chercheur : stratégie #${r.id} appliquée au bot perps (${news.map((p) => p.asset).join(", ")}, ${desc})`);
   return { ok: true, kind: "perps", config };
 }
 
