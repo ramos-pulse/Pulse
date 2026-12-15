@@ -91,3 +91,23 @@ test("enregistreur hl_funding : à jour → sauté ; jamais lu → rattrapage pa
   assert.deepEqual(p2.map((x) => x.coin), ["SOL", "ETH", "XRP", "DOGE"]);
   assert.ok(p2.every((x) => x.weight <= 41));
 });
+
+test("funding relatif : aucune donnée future — changer les fundings réglés à t ou après ne change ni le panier ni le signal à t", () => {
+  const from = D0, T = from + 160 * H; // 16 h UTC
+  const mk = (r: number) => flat(r, from, 200);
+  const target = mk(-0.00002), others = [0.00001, 0.00001, 0.00001, 0.00002].map(mk);
+  const spoil = (f: FundPoint[]) => f.map((p) => (p.t >= T ? { ...p, r: p.r + 0.01 } : p));
+  const a = basketAt(fundBasket(target, others, from + 72 * H, T + 40 * H), T)!, b = basketAt(fundBasket(spoil(target), others.map(spoil), from + 72 * H, T + 40 * H), T)!;
+  assert.deepEqual(a, b);
+  const c = candles(T, 0.01);
+  assert.deepEqual(setupSignal("fundrel", c, true, P, { fundBasket: [a] }), setupSignal("fundrel", c, true, P, { fundBasket: [b] }));
+  assert.equal(setupSignal("fundrel", c, true, P, { fundBasket: [a] }).side, "long");
+});
+
+test("débit Hyperliquid : cycle du chercheur (≤ 600) + enregistreur hl_funding (≤ 250) ≤ 850 par passage, sous la limite de 1 200 / min", async () => {
+  const { cycleWeight } = await import("../supabase/functions/pulse/engine/multimarche.ts");
+  const { historyOf } = await import("../supabase/functions/pulse/engine/selection.ts");
+  const worst = Math.max(...[...Array(8)].map((_, k) => Math.max(cycleWeight(k, historyOf("perps", "1h"), "1h"), cycleWeight(k, historyOf("perps", "15m"), "15m"))));
+  assert.ok(worst <= 600, `chercheur ${worst}`);
+  assert.ok(worst + FUNDREL.budget <= 850);
+});
