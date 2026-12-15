@@ -81,7 +81,7 @@ export function multiMark(log: MultiOpen | undefined, plan: { multi?: 1; source?
 }
 
 type Log = BacktestResult["log"];
-export interface MultiSet { m: Market; candles: Candle[]; ctx?: EvalContext }
+export interface MultiSet { m: Market; candles: Candle[]; long?: Candle[]; ctx?: EvalContext } // long : historique allongé (reservoir.ts), 1h seulement
 
 /** Panier : le marché étudié d'abord, puis les suivants de la liste (triée par volume du jour). null s'il manque des marchés. */
 export function basketOf<T extends { asset: string }>(list: readonly T[], main: string, n: number = MULTI.size): T[] | null {
