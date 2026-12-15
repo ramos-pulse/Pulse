@@ -27,7 +27,7 @@ import { dexPrices } from "./engine/dex.ts";
 import { mergePartials, type TradeRow } from "./engine/trades.ts";
 import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engine/bandit.ts";
 import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams, needsFunding, needsOi, oiFromRows, type OiPoint, needsFundBasket } from "./engine/setups.ts";
-import { fundBasket, planFundingFetch, FUNDREL, type FundBasketPoint, type FundPoint } from "./engine/fundrel.ts";
+import { fundBasket, planFundingFetch, emptyAdvance, FUNDREL, type FundBasketPoint, type FundPoint } from "./engine/fundrel.ts";
 import { fundingHistory } from "./engine/funding.ts";
 import { backtestGrid, gridStale, type GridParams } from "./engine/grid.ts";
 import { gridLiveView, gridPlanOf, type GridPlanIn } from "./engine/grilleReel.ts";
@@ -538,7 +538,7 @@ async function storeFunding(coin: string, pts: readonly FundPoint[], upTo?: numb
     const { error } = await db.from("hl_funding").upsert(pts.slice(i, i + 1000).map((p) => ({ coin, t: new Date(p.t).toISOString(), r: p.r })), { onConflict: "coin,t" });
     if (error) throw new Error(error.message);
   }
-  const top = Math.max(pts.at(-1)?.t ?? 0, upTo ?? 0); // tranche lue sans point (marché pas encore listé) : on avance quand même
+  const top = Math.max(pts.at(-1)?.t ?? 0, upTo ?? 0); // tranche ANCIENNE lue sans point (marché pas encore listé) : on avance quand même (emptyAdvance)
   if (!top) return;
   const { data } = await db.from("app_kv").select("value").eq("key", "hl_funding_last").limit(1);
   const last = { ...((data?.[0]?.value as Record<string, number> | undefined) ?? {}) };
@@ -557,7 +557,7 @@ async function recordHlFunding(): Promise<string> {
   const done: string[] = [];
   for (const p of plan) { // l'un après l'autre (limite partagée avec le bot)
     const pts = await fundingHistory(p.coin, p.from, p.to).catch(() => null);
-    if (pts) { await storeFunding(p.coin, pts, pts.length ? undefined : p.to); done.push(p.coin); }
+    if (pts) { await storeFunding(p.coin, pts, pts.length ? undefined : emptyAdvance(p.to, now)); done.push(p.coin); } // 15/12 : lecture vide récente → on relira
   }
   if (new Date(now).getUTCHours() === 3 && new Date(now).getUTCMinutes() < 5) await db.from("hl_funding").delete().lt("t", new Date(now - FUNDREL.keepDays * 86_400_000).toISOString());
   return done.length ? `${done.length} marché(s) à jour` : "rien à relire";

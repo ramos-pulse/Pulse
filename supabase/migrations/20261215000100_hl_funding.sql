@@ -1,6 +1,6 @@
 -- 15/12 (pivot P2 du directeur, go A de Ramos) : funding horaire RÉGLÉ des marchés Hyperliquid (fundingHistory), pour la famille
 -- « funding relatif » (écart du funding moyen 72 h d'un marché à la médiane du panier). Nouvelle table seulement : rien d'existant
--- n'est modifié. Remplie par recordHlFunding (≤ 470 de poids Hyperliquid par passage), gardée 220 jours.
+-- n'est modifié. Remplie par recordHlFunding (≤ 120 de poids Hyperliquid par passage, FUNDREL.budget), gardée 220 jours.
 create table if not exists public.hl_funding (
   coin  text not null,
   t     timestamptz not null,           -- heure de règlement du funding

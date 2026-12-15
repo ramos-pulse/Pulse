@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { type Candle } from "../supabase/functions/pulse/engine/strategy.ts";
-import { f72Of, fundBasket, basketAt, planFundingFetch, FUNDREL, type FundPoint } from "../supabase/functions/pulse/engine/fundrel.ts";
+import { f72Of, fundBasket, basketAt, planFundingFetch, emptyAdvance, FUNDREL, type FundPoint } from "../supabase/functions/pulse/engine/fundrel.ts";
 import { fundingWeight } from "../supabase/functions/pulse/engine/multimarche.ts";
 import { backtestSetup, needsFundBasket, sanitizeSetup, setupExit, setupSignal, describeSetup, PERPS_ONLY, type FundrelParams } from "../supabase/functions/pulse/engine/setups.ts";
 import { FAMILIES, randomCandidate, SPACE } from "../supabase/functions/pulse/engine/research.ts";
@@ -76,20 +76,21 @@ test("funding relatif : réglages, 2 essais, perps 1h seulement, jamais tiré sa
   assert.match(describeSetup("fundrel", P, "perps"), /médiane/);
 });
 
-test("enregistreur hl_funding : à jour → sauté ; jamais lu → rattrapage par tranches de 40 jours d'abord ; budget ≤ 250 ; poids = fundingWeight", () => {
+test("enregistreur hl_funding : à jour → sauté ; jamais lu → rattrapage par tranches de 40 jours d'abord ; budget ≤ 120 ; poids = fundingWeight", () => {
   const now = D0 + 300 * 24 * H + 20 * 60_000, hour = Math.floor(now / H) * H;
   assert.equal(fundingWeight(4824), 20 * 11 + 242);
   const last = { BTC: hour, ETH: hour - H, SOL: hour - 2 * H, XRP: hour - H, DOGE: hour - H };
   const p = planFundingFetch(["BTC", "ETH", "SOL", "XRP", "DOGE", "NEW"], last, now);
   assert.ok(!p.some((x) => x.coin === "BTC"), "à jour");
   assert.ok(p.reduce((a, x) => a + x.weight, 0) <= FUNDREL.budget);
-  assert.deepEqual(p.map((x) => x.coin), ["NEW", "SOL", "ETH", "XRP"], "le rattrapage (le plus en retard) d'abord, puis les plus en retard dans le budget");
+  assert.deepEqual(p.map((x) => x.coin), ["NEW"], "le rattrapage (le plus en retard) d'abord : une tranche de 40 jours par passage, rien d'autre ne tient dans 120");
   assert.equal(p[0]!.to - p[0]!.from, FUNDREL.chunkDays * 24 * H); assert.equal(p[0]!.from, now - FUNDREL.backfillDays * 24 * H);
   assert.equal(p[0]!.weight, fundingWeight(FUNDREL.chunkDays * 24));
   assert.equal(planFundingFetch(["BTC"], { BTC: now - 500 * 24 * H }, now)[0]!.from, now - FUNDREL.backfillDays * 24 * H, "jamais plus de 200 jours");
   const p2 = planFundingFetch(["BTC", "ETH", "SOL", "XRP", "DOGE"], last, now);
-  assert.deepEqual(p2.map((x) => x.coin), ["SOL", "ETH", "XRP", "DOGE"]);
+  assert.deepEqual(p2.map((x) => x.coin), ["SOL", "ETH"], "à jour : 2 marchés par passage, les plus en retard d'abord");
   assert.ok(p2.every((x) => x.weight <= 41));
+  assert.ok(Math.floor(FUNDREL.budget / 41) * 12 >= 20, "12 passages par heure × 2 marchés ≥ les 20 marchés suivis (HL_SELECT.keep)");
 });
 
 test("funding relatif : aucune donnée future — changer les fundings réglés à t ou après ne change ni le panier ni le signal à t", () => {
@@ -104,10 +105,20 @@ test("funding relatif : aucune donnée future — changer les fundings réglés 
   assert.equal(setupSignal("fundrel", c, true, P, { fundBasket: [a] }).side, "long");
 });
 
-test("débit Hyperliquid : cycle du chercheur (≤ 600) + enregistreur hl_funding (≤ 250) ≤ 850 par passage, sous la limite de 1 200 / min", async () => {
+test("lecture vide : « dernier point » n'avance que pendant le rattrapage (tranche finie depuis plus de 2 h) — relecture du directeur 15/12", () => {
+  const now = D0 + 300 * 24 * H + 60_000; // h:01
+  assert.equal(emptyAdvance(now, now), undefined, "funding de h:00 pas encore publié : on relira au passage suivant");
+  assert.equal(emptyAdvance(now - H, now), undefined);
+  assert.equal(emptyAdvance(now - 3 * H, now), now - 3 * H, "tranche ancienne vide (marché pas encore listé) : on avance");
+});
+
+test("débit Hyperliquid : chercheur (≤ 600) + enregistreur hl_funding (≤ 120) + sélecteur et hl_oi (≈ 40) + bot 2 (estimé ≤ 200) ≤ 1 000 par minute, sous la limite de 1 200", async () => {
   const { cycleWeight } = await import("../supabase/functions/pulse/engine/multimarche.ts");
   const { historyOf } = await import("../supabase/functions/pulse/engine/selection.ts");
   const worst = Math.max(...[...Array(8)].map((_, k) => Math.max(cycleWeight(k, historyOf("perps", "1h"), "1h"), cycleWeight(k, historyOf("perps", "15m"), "15m"))));
   assert.ok(worst <= 600, `chercheur ${worst}`);
-  assert.ok(worst + FUNDREL.budget <= 850);
+  // Bot 2 : ESTIMATION des lectures d'un passage (compte 2, ordres 20, prix 2, exécutions 20+, transferts 20, réserve 20,
+  // bougies des plans 20+ chacune) ; non mesurée ici : le contrôle réel est « 0 refus 429 sur 24 h » après l'installation.
+  const BOT_TICK_EST = 200, SELECTOR_OI = 40;
+  assert.ok(worst + FUNDREL.budget + SELECTOR_OI + BOT_TICK_EST <= 1000, `pire minute ${worst + FUNDREL.budget + SELECTOR_OI + BOT_TICK_EST}`);
 });

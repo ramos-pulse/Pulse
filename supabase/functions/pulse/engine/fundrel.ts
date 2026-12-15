@@ -8,6 +8,13 @@
 // le chercheur et le bot la lisent en base (0 de débit).
 // Aucun import : setups.ts importe ce fichier (pas de cycle avec research.ts / multimarche.ts).
 
+/**
+ * 15/12 (relecture du directeur) : jusqu'où avancer « dernier point » après une lecture VIDE. Seulement pendant le rattrapage
+ * (tranche finie depuis plus de FUNDREL.lateMs) ; sinon rien : si Hyperliquid n'a pas encore publié le funding de h:00 quand
+ * l'enregistreur passe à h:01, ce point est relu au passage suivant au lieu d'être sauté pour toujours.
+ */
+export const emptyAdvance = (to: number, now: number): number | undefined => (to < now - FUNDREL.lateMs ? to : undefined);
+
 /** Poids de fundingHistory, copie de multimarche.fundingWeight (égalité vérifiée par les tests). */
 const fundingWeight = (points: number): number => 20 * (Math.ceil(points / 500) + 1) + Math.ceil(points / 20);
 
@@ -19,7 +26,9 @@ export const FUNDREL = {
   stopAtr: 2, hold: 24, ema: 24,
   backfillDays: 200,        // rattrapage unique par marché, par tranches de chunkDays
   chunkDays: 40,            // une tranche de 40 jours (960 points) pèse 108
-  budget: 250,              // poids Hyperliquid au plus par passage de l'enregistreur (toutes les 5 min), à côté du cycle du chercheur (≤ 600)
+  budget: 120,              // poids Hyperliquid au plus par passage de l'enregistreur (toutes les 5 min), à côté du cycle du chercheur (≤ 600).
+                            // 15/12 relecture du directeur : 250 → 120 (une tranche de 40 jours, ou 2 marchés à jour, par passage ; rattrapage ≈ 8 h)
+  lateMs: 2 * 3_600_000,    // lecture vide : « dernier point » n'avance que pour une tranche finie depuis plus de 2 h (rattrapage)
   keepDays: 220,
 };
 
