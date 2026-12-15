@@ -1,0 +1,43 @@
+# Sonde (chasseur de données, 15/12/2026) : jeu public Hugging Face Hydromancer/hyperliquid-reservoir (liquidations,
+# exécutions, positions quotidiennes). Lecture seule, aucun secret, aucune écriture. Licence, fichiers, colonnes, échantillon.
+name: Sonde reservoir
+on:
+  push:
+    branches: ['donnees/**']
+permissions:
+  contents: read
+jobs:
+  sonde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - run: pip install -q pandas pyarrow
+      - name: Fiche, licence, arborescence
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request, collections
+          D = "Hydromancer/hyperliquid-reservoir"
+          d = json.load(urllib.request.urlopen(f"https://huggingface.co/api/datasets/{D}", timeout=60))
+          print("licence fiche:", (d.get("cardData") or {}).get("license"), "| gated:", d.get("gated"))
+          fs = sorted(s["rfilename"] for s in d["siblings"]); print("fichiers:", len(fs))
+          g = collections.defaultdict(list)
+          for f in fs: g["/".join(f.split("/")[:-1])].append(f.split("/")[-1])
+          for k, v in sorted(g.items()): print(f"  {k} : {len(v)} fichiers, {v[0]} … {v[-1]}")
+          json.dump(fs, open("fs.json", "w"))
+          PY
+          curl -sL -m 60 "https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir/raw/main/README.md" -o readme.md
+          grep -inE "licen|commercial|cc.by|snapshot|liquidat|open.interest|position|gap|missing" readme.md | cut -c1-260 | head -40
+      - name: Échantillons (colonnes + 3 lignes) d'un fichier par dossier
+        run: |
+          python3 - <<'PY'
+          import json, pandas as pd, collections
+          fs = json.load(open("fs.json")); seen = collections.OrderedDict()
+          for f in fs:
+              if f.endswith(".parquet"): seen.setdefault("/".join(f.split("/")[:-1]), f)
+          for k, f in list(seen.items())[:14]:
+              try:
+                  df = pd.read_parquet(f"https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir/resolve/main/{f}")
+                  print(f"\n== {f} : {len(df)} lignes ; colonnes {list(df.columns)}")
+                  print(df.head(2).to_string()[:900])
+              except Exception as e: print("ERREUR", f, str(e)[:200])
+          PY
