@@ -89,7 +89,7 @@ jobs:
               if not f: print("photo manquante", s); continue
               p = pq.read_table(f, columns=["market", "size"]).to_pandas(); os.remove(f); p["size"] = p["size"].astype(float)
               snaps[pd.Timestamp(s, tz="UTC")] = p[p.market.isin(C)].assign(a=lambda x: x["size"].abs() / 2).groupby("market").a.sum()
-          ks = sorted(snaps); print("photos :", [str(k.date()) for k in ks])
+          ks = sorted(k for k in snaps if T0 <= k <= T1); print("photos :", [str(k.date()) for k in ks])
           rows, report = [], []
           for c in C:
               cum = np.concatenate([[0.0], np.cumsum(d[c])])     # cum[j] = somme des heures < j  → OI à l'instant T0 + j h
