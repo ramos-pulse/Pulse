@@ -1,6 +1,5 @@
-# Sonde (chasseur de données, 15/12/2026) : jeu public CC BY 4.0 Hydromancer/hyperliquid-reservoir (crédit : Hydromancer,
-# https://hydromancer.xyz). Preuve : OI reconstruit avec les exécutions du 01/11 au 17/11/2026, comparé aux photos exactes
-# des positions. Lecture seule, aucun secret, aucune écriture. Les colonnes d'adresse ne sont JAMAIS lues (journal public).
+# Sonde (chasseur de données, 15/12/2026) : exécute la reconstruction de la branche proposition/2026-12-15-import-reservoir
+# sur octobre-novembre 2026 (4 marchés), SANS base de données ni secret. Jeu public CC BY 4.0 (crédit : Hydromancer).
 name: Sonde reservoir
 on:
   push:
@@ -10,52 +9,19 @@ permissions:
 jobs:
   sonde:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
-      - run: pip install -q pandas pyarrow
-      - name: Reconstruction et contrôle
+      - uses: actions/checkout@v5
+        with:
+          ref: proposition/2026-12-15-import-reservoir
+      - run: pip install -q pandas pyarrow numpy
+      - name: Reconstruction (T0 = 01/10/2026)
+        env:
+          COINS: BTC,ETH,SOL,HYPE
+          T0: "2026-10-01"
+          LIQ: oui
         run: |
-          python3 - <<'PY'
-          import json, os, subprocess, urllib.request, pandas as pd, pyarrow.parquet as pq
-          D = "https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir/resolve/main/"
-          T = "https://huggingface.co/api/datasets/Hydromancer/hyperliquid-reservoir/tree/main/"
-          def tree(p): return json.load(urllib.request.urlopen(T + p, timeout=60))
-          fl = tree("fills_perp/hyperliquid"); tot = sum(x.get("size", 0) for x in fl)
-          print(f"fills_perp/hyperliquid : {len(fl)} fichiers, {tot/1e9:.1f} Go, médiane {sorted(x['size'] for x in fl)[len(fl)//2]/1e6:.0f} Mo")
-          for x in tree("liquidations"): print("  liq", x["path"], f"{x.get('size',0)/1e6:.1f} Mo")
-          def dl(p):
-              f = "/tmp/" + p.split("/")[-1]; subprocess.run(["curl", "-sL", "-m", "600", "-o", f, D + p], check=True); return f
-          C = ["BTC", "ETH", "SOL", "HYPE"]
-          def oi(p):
-              f = dl(p); s = pq.read_schema(f); print("  schéma", p, [n for n in s.names if n not in ("user", "address")])
-              df = pq.read_table(f, columns=["market", "size"]).to_pandas(); os.remove(f)
-              df = df[df.market.isin(C)]
-              return {c: (df[(df.market == c) & (df["size"] > 0)]["size"].sum(), -df[(df.market == c) & (df["size"] < 0)]["size"].sum()) for c in C}
-          a = oi("snapshots/positions_2026-11-01.parquet"); b = oi("snapshots/positions_2026-11-17.parquet")
-          for c in C: print(f"photo {c} : 01/11 longs {a[c][0]:.2f} shorts {a[c][1]:.2f} | 17/11 longs {b[c][0]:.2f} shorts {b[c][1]:.2f}")
-          cols = ["timestamp", "coin", "side", "size", "start_position", "crossed", "direction"]
-          hourly = []
-          for day in range(1, 18):
-              p = f"fills_perp/hyperliquid/fills_perp_hyperliquid_2026-11-{day:02d}.parquet"
-              f = dl(p)
-              if day == 1:
-                  print("  schéma fills", [n for n in pq.read_schema(f).names if n not in ("user", "address")])
-              t = pq.read_table(f, columns=cols, filters=[("coin", "in", C)]).to_pandas(); os.remove(f)
-              if day == 1: print(t.dtypes.to_string()); print(t.head(3).to_string())
-              t["size"] = t["size"].astype(float); t["start_position"] = t["start_position"].astype(float)
-              sg = t["size"].where(t.side.str.lower().str.startswith("b"), -t["size"])
-              t["d"] = ((t.start_position + sg).abs() - t.start_position.abs()) / 2
-              ts = pd.to_datetime(t.timestamp, unit="ms", utc=True) if t.timestamp.dtype.kind in "iuf" else pd.to_datetime(t.timestamp, utc=True)
-              t["h"] = ts.dt.floor("h")
-              hourly.append(t.groupby(["coin", "h"]).d.sum())
-              print(f"  jour {day:02d} : {len(t)} lignes, de {ts.min()} à {ts.max()}")
-          H = pd.concat(hourly).groupby(level=[0, 1]).sum()
-          for c in C:
-              s = H.loc[c]; end16 = s[s.index < pd.Timestamp("2026-11-17", tz="UTC")].sum(); end17 = s.sum()
-              base = (a[c][0] + a[c][1]) / 2
-              print(f"CONTROLE {c} : photo 01/11 {base:.2f} + Δ jusqu'au 17/11 00h = {base+end16:.2f} | + Δ jusqu'au 18/11 00h = {base+end17:.2f} | photo 17/11 {(b[c][0]+b[c][1])/2:.2f}")
-              r = base + s.cumsum(); print("   OI horaire reconstruit, 3 heures :", [(str(i), round(v, 2)) for i, v in r.iloc[[0, len(r)//2, -1]].items()])
-          f = dl("liquidations/liquidations_2026-11.parquet")
-          L = pq.read_table(f, columns=["timestamp", "coin", "side", "direction", "liquidation_method", "price", "size", "liquidation_mark_px"]).to_pandas()
-          print(f"\nliquidations 2026-11 : {len(L)} lignes ; {L.timestamp.min()} → {L.timestamp.max()}"); print(L.head(3).to_string())
-          PY
+          awk "/python3 - <<'PY'/{f=1;next}/^ *PY\$/{f=0}f" .github/workflows/import-reservoir.yml | sed 's/^          //' > /tmp/rec.py
+          python3 /tmp/rec.py
+          python3 -c "import pandas as pd;d=pd.read_csv('/tmp/oi.csv');print(d.groupby('coin').t.agg(['count','min','max']));print(d[d.coin=='BTC'].iloc[[0,500,-1]])"
+          python3 -c "import pandas as pd;q=pd.read_csv('/tmp/liq.csv');print(len(q),q.t.min(),q.t.max());print(q[q.coin=='BTC'].sort_values('long_usd').tail(3))"
