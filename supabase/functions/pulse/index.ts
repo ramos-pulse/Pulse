@@ -483,11 +483,12 @@ async function saveResearchStats(st: ResearchStats) {
  */
 /**
  * 15/12 (pivot P1) : intérêt ouvert horaire d'un marché Hyperliquid, lu dans la table hl_oi (0 de débit Hyperliquid), OI en pièces.
- * Lu par pages de 1 000 lignes (plafond de l'API Supabase), au plus 4 pages (120 jours gardés = 2 880 lignes).
+ * Lu par pages de 1 000 lignes (plafond de l'API Supabase), au plus 5 pages (15/12 : 200 jours de bougies 1h = 4 800 lignes,
+ * historique importé de Dune par import-oi.yml).
  */
 async function loadOi(coin: string, sinceMs: number): Promise<OiPoint[]> {
   const rows: { t: string; oi_usd: number; px: number }[] = [];
-  for (let page = 0; page < 4; page++) {
+  for (let page = 0; page < 5; page++) {
     const { data, error } = await db.from("hl_oi").select("t, oi_usd, px").eq("coin", coin).gte("t", new Date(sinceMs).toISOString()).order("t").range(page * 1000, page * 1000 + 999);
     if (error) throw new Error(error.message);
     rows.push(...((data ?? []) as typeof rows));
@@ -1237,7 +1238,7 @@ async function recordHlOi(): Promise<string> {
   if (!rows.length) return "aucune donnée";
   const { error } = await db.from("hl_oi").upsert(rows, { onConflict: "coin,t" });
   if (error) throw new Error(error.message);
-  if (new Date().getUTCHours() === 3) await db.from("hl_oi").delete().lt("t", new Date(Date.now() - 120 * 86_400_000).toISOString());
+  if (new Date().getUTCHours() === 3) await db.from("hl_oi").delete().lt("t", new Date(Date.now() - 220 * 86_400_000).toISOString()); // 15/12 : 120 → 220 jours (historique Dune importé, chercheur sur 200 jours)
   return `${rows.length} marché(s) enregistré(s)`;
 }
 async function runHlSelector(force = false): Promise<string> {

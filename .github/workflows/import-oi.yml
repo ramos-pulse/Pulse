@@ -1,0 +1,117 @@
+# Import UNIQUE (15/12, go A de Ramos) : historique horaire de l'intérêt ouvert Hyperliquid depuis Dune
+# (hyperliquid.perp_market_metrics_hourly : OI en pièces au règlement du funding de l'heure, depuis le 27/09/2025) vers hl_oi,
+# pour juger la famille « désendettement » (pivot P1) sur ~200 jours au lieu de 17.
+# Données de marché publiques : aucun montant du compte, aucune position, aucune adresse dans le journal.
+# Sécurité : l'échelle et le décalage horaire sont vérifiés sur les heures communes avec les mesures de Pulse (rapport médian
+# à 1 ± 2 %, au moins 80 % des heures à ± 2 %) ; sinon rien n'est écrit. Seules les heures ANTÉRIEURES à la première mesure
+# de Pulse pour chaque marché sont ajoutées (on conflict do nothing) : les mesures existantes ne sont jamais modifiées.
+# « verifier » fait tout sauf l'écriture. Chaque passage consomme des crédits Dune : un seul passage « importer » suffit.
+name: Import intérêt ouvert (Dune)
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "importer (vérifie puis écrit) ou verifier (n'écrit rien)"
+        required: true
+        default: importer
+        type: choice
+        options: [importer, verifier]
+permissions:
+  contents: read
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+      DUNE_API_KEY: ${{ secrets.DUNE_API_KEY }}
+      MODE: ${{ inputs.mode }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.62.10
+      - name: Import
+        run: |
+          set -euo pipefail
+          [ -n "${DUNE_API_KEY:-}" ] || { echo "::error::secret DUNE_API_KEY absent"; exit 1; }
+          supabase link --project-ref "$PROJECT_REF" --password "$PGPASSWORD" >/dev/null 2>&1 || true
+          URL=$(cat supabase/.temp/pooler-url 2>/dev/null || true)
+          [ -z "$URL" ] && URL="postgresql://postgres.$PROJECT_REF@aws-0-eu-central-1.pooler.supabase.com:5432/postgres"
+          URL=$(echo "$URL" | sed 's/:\[YOUR-PASSWORD\]//')
+          # 1. Marchés : les 30 plus gros intérêts ouverts mesurés par Pulse sur 7 jours (le panier du multi-marché en fait partie)
+          COINS=$(psql "$URL" -X -At -v ON_ERROR_STOP=1 -c "select string_agg(quote_literal(coin), ',') from (select coin from hl_oi where t > now() - interval '7 days' group by coin order by avg(oi_usd) desc limit 30) s")
+          [ -n "$COINS" ] || { echo "::error::aucun marché dans hl_oi"; exit 1; }
+          echo "marchés : $(echo "$COINS" | tr -d "'")"
+          # 2. Requête Dune (215 jours, heures complètes seulement)
+          SQL="select coin, block_hour, open_interest_units u, open_interest_usd usd from hyperliquid.perp_market_metrics_hourly where block_month >= date_trunc('month', current_date - interval '215' day) and block_hour >= current_timestamp - interval '215' day and block_hour < current_timestamp - interval '3' hour and open_interest_units > 0 and open_interest_usd > 0 and coin in ($COINS) order by coin, block_hour"
+          EX=$(curl -sS -X POST https://api.dune.com/api/v1/sql/execute -H "X-Dune-Api-Key: $DUNE_API_KEY" -H "Content-Type: application/json" -d "$(jq -n --arg sql "$SQL" '{sql: $sql, performance: "medium"}')")
+          ID=$(echo "$EX" | jq -r '.execution_id // empty')
+          [ -n "$ID" ] || { echo "::error::Dune a refusé la requête : $(echo "$EX" | jq -c '.error // .' | cut -c1-300)"; exit 1; }
+          ST=""
+          for i in $(seq 1 120); do
+            ST=$(curl -sS "https://api.dune.com/api/v1/execution/$ID/status" -H "X-Dune-Api-Key: $DUNE_API_KEY" | jq -r '.state // empty')
+            case "$ST" in
+              QUERY_STATE_COMPLETED) break ;;
+              QUERY_STATE_FAILED|QUERY_STATE_CANCELLED|QUERY_STATE_EXPIRED) echo "::error::exécution Dune : $ST"; exit 1 ;;
+            esac
+            sleep 10
+          done
+          [ "$ST" = QUERY_STATE_COMPLETED ] || { echo "::error::Dune trop long ($ST)"; exit 1; }
+          # 3. Résultat en CSV, par pages de 100 000 lignes
+          : > /tmp/oi.csv; OFF=0
+          while :; do
+            curl -sS -f "https://api.dune.com/api/v1/execution/$ID/results/csv?limit=100000&offset=$OFF" -H "X-Dune-Api-Key: $DUNE_API_KEY" -o /tmp/page.csv
+            N=$(( $(grep -c '' /tmp/page.csv) - 1 ))
+            if [ "$OFF" -eq 0 ]; then cat /tmp/page.csv >> /tmp/oi.csv; else tail -n +2 /tmp/page.csv >> /tmp/oi.csv; fi
+            if [ "$N" -lt 100000 ]; then break; fi
+            OFF=$((OFF + 100000))
+          done
+          echo "lignes Dune : $(( $(grep -c '' /tmp/oi.csv) - 1 )) ; taille $(du -h /tmp/oi.csv | cut -f1)"
+          # 4. Vérification de l'échelle puis écriture (une seule session : table temporaire)
+          psql "$URL" -X -v ON_ERROR_STOP=1 -v mode="$MODE" > /tmp/import.txt 2>&1 <<'SQL' || { cat /tmp/import.txt; echo "::error::psql en échec, rien d'écrit (transaction annulée)"; exit 1; }
+          \pset footer off
+          create temp table d (coin text, t timestamptz, u double precision, usd double precision);
+          \copy d from '/tmp/oi.csv' with (format csv, header true)
+          create temp table ov as
+            select k.h, d.coin, d.u / (o.oi_usd / o.px) r
+            from d cross join (values (-1), (0), (1)) k(h)
+            join hl_oi o on o.coin = d.coin and o.t = d.t + make_interval(hours => k.h)
+            where o.px > 0 and o.oi_usd > 0;
+          \echo '=== heures communes Dune / Pulse, par décalage (rapport des OI en pièces) ==='
+          select h decalage_h, count(*) n, round((percentile_cont(0.5) within group (order by r))::numeric, 4) mediane,
+                 round(avg((abs(r - 1) <= 0.02)::int)::numeric, 3) part_2pct, round(avg(abs(r - 1))::numeric, 5) ecart_moyen
+            from ov group by h order by h;
+          select h best, ((count(*) >= 200 and abs(percentile_cont(0.5) within group (order by r) - 1) <= 0.02
+                 and avg((abs(r - 1) <= 0.02)::int) >= 0.8))::int ok, (:'mode' = 'importer')::int imp
+            from ov group by h having count(*) >= 200 order by avg(abs(r - 1)), h limit 1 \gset
+          \if :{?ok}
+          \else
+            \echo 'ARRÊT : aucune heure commune entre Dune et Pulse. Rien n écrit.'
+            \quit
+          \endif
+          \if :ok
+            \echo 'échelle vérifiée, décalage retenu (h) :' :best
+          \else
+            \echo 'ARRÊT : échelle ou décalage non vérifiés. Rien n écrit.'
+            \quit
+          \endif
+          \if :imp
+            begin;
+            insert into hl_oi (coin, t, oi_usd, px, funding)
+              select d.coin, d.t + make_interval(hours => :best), d.usd, d.usd / d.u, null
+              from d
+              where d.t + make_interval(hours => :best) < (select min(o.t) from hl_oi o where o.coin = d.coin)
+              on conflict (coin, t) do nothing;
+            commit;
+            \echo '=== hl_oi après import (marchés importés) ==='
+            select count(distinct coin) marches, count(*) lignes, to_char(min(t) at time zone 'UTC', 'YYYY-MM-DD') debut
+              from hl_oi where coin in (select distinct coin from d);
+          \else
+            \echo 'mode verifier : rien n écrit.'
+          \endif
+          SQL
+          cat /tmp/import.txt
+          if grep -q '^ARRÊT' /tmp/import.txt; then echo "::error::import arrêté par la vérification"; exit 1; fi
