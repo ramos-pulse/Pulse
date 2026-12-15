@@ -32,3 +32,17 @@ jobs:
               -d '{"type":"openInterestHistory","coin":"BTC","interval":"1h","startTime":1754006400000,"limit":3}' || true
             head -c 600 r.json; echo
           done
+      - name: Pinax avec cle - profondeur OI horaire et liquidations (si secret PINAX_API_KEY pose par Ramos)
+        env:
+          PINAX_API_KEY: ${{ secrets.PINAX_API_KEY }}
+        run: |
+          [ -n "${PINAX_API_KEY:-}" ] || { echo "cle PINAX_API_KEY absente : etape sautee"; exit 0; }
+          H="Authorization: Bearer $PINAX_API_KEY"; A="https://api.pinax.network/v1/hyperliquid/markets"
+          for C in BTC ETH SOL; do
+            for S in 2024-06-01 2025-03-01 2025-06-01; do
+              curl -s -m 30 -H "$H" -o r.json -w "$C depuis $S : HTTP %{http_code}\n" "$A/oi?coin=$C&interval=1h&start_time=$S&limit=3" || true
+              python3 -c "import json;d=json.load(open('r.json')).get('data',[]);print(len(d),'lignes', [(x.get('timestamp'),x.get('open_interest'),x.get('long_size'),x.get('short_size')) for x in d])" 2>/dev/null || head -c 300 r.json
+            done
+          done
+          curl -s -m 30 -H "$H" -o r.json -w "liquidations BTC : HTTP %{http_code}\n" "$A/liquidations?coin=BTC&start_time=2025-01-01&limit=3" || true
+          head -c 800 r.json; echo
