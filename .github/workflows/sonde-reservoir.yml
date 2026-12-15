@@ -1,6 +1,6 @@
-# Sonde (chasseur de données, 15/12/2026) : historique public des versions du jeu ironflow/hyperliquid-open-interest
-# (licence de chaque version, fichiers présents). Lecture seule, aucun secret, aucune écriture.
-name: Sonde ironflow versions
+# Sonde (chasseur de données, 15/12/2026) : carnets d'ordres minute du jeu public CC BY 4.0 Hydromancer/hyperliquid-reservoir
+# (crédit : Hydromancer, https://hydromancer.xyz). Format, poids, exemple BTC. Lecture seule, aucun secret, aucune écriture.
+name: Sonde carnets
 on:
   push:
     branches: ['donnees/**']
@@ -9,27 +9,21 @@ permissions:
 jobs:
   sonde:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
-      - name: Versions et licences
+      - run: pip install -q pandas pyarrow
+      - name: Carnets minute
         run: |
           python3 - <<'PY'
-          import json, re, urllib.request
-          D = "ironflow/hyperliquid-open-interest"
-          def get(u, raw=False):
-              with urllib.request.urlopen(u, timeout=60) as r: return r.read().decode() if raw else json.load(r)
-          cs = get(f"https://huggingface.co/api/datasets/{D}/commits/main")
-          print("versions :", len(cs))
-          for c in cs[:40]:
-              sha = c["id"]
-              try:
-                  rd = get(f"https://huggingface.co/datasets/{D}/raw/{sha}/README.md", raw=True)
-                  lic = (re.search(r"^license:\s*(\S+)", rd, re.M) or [None, "?"])[1]
-                  per = (re.search(r"(\d{1,2} \w+ 20\d\d) to (\d{1,2} \w+ 20\d\d)", rd) or [""])[0]
-              except Exception as e: lic, per = "erreur", str(e)[:60]
-              try:
-                  fs = [x["path"] for x in get(f"https://huggingface.co/api/datasets/{D}/tree/{sha}/data")]
-                  span = f"{len(fs)} fichiers {fs[0].split('/')[-1]} → {fs[-1].split('/')[-1]}" if fs else "aucun"
-              except Exception as e: span = "erreur " + str(e)[:60]
-              print(c["date"][:10], sha[:10], "| licence", lic, "|", per, "|", span, "|", c.get("title", "")[:70])
+          import json, os, subprocess, urllib.request, pandas as pd, pyarrow.parquet as pq
+          T = "https://huggingface.co/api/datasets/Hydromancer/hyperliquid-reservoir/tree/main/orderbooks_perps"
+          fl = json.load(urllib.request.urlopen(T, timeout=60)); s = sorted(x.get("size", 0) for x in fl)
+          print(f"orderbooks_perps : {len(fl)} fichiers, {sum(s)/1e9:.1f} Go, médiane {s[len(s)//2]/1e6:.0f} Mo")
+          p = "orderbooks_perps/orderbooks_perps_2026-11-10.parquet"
+          subprocess.run(["curl", "-sfL", "-o", "/tmp/ob.parquet", "https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir/resolve/main/" + p], check=True)
+          sc = pq.read_schema("/tmp/ob.parquet"); print("colonnes :", sc.names); print(sc)
+          f = pq.ParquetFile("/tmp/ob.parquet"); print("lignes :", f.metadata.num_rows, "groupes :", f.num_row_groups)
+          mk = [n for n in sc.names if n in ("coin", "market", "symbol")][0]
+          t = pq.read_table("/tmp/ob.parquet", filters=[(mk, "=", "BTC")]).to_pandas()
+          print("BTC lignes :", len(t)); print(t.head(2).T.to_string()[:2500])
           PY
