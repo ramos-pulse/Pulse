@@ -82,6 +82,21 @@ export function gatePassed(r: { verdict: string; test: Record<string, unknown>; 
   return r.verdict === "prometteuse" && t.gate === GATE.v && (t.trades ?? 0) >= GATE.minTestTrades && (t.luck ?? 1) <= GATE.maxLuck
     && paperOk(t.paper) && !r.live?.failed && !r.live?.demoted;
 }
+/**
+ * 16/12 : « Appliquer » à la main suit la même porte que le pilote. Avant, applyResearch ne vérifiait que l'ancien rodage
+ * de 3 jours : une ligne « déçue en réel », « périmée », déclassée ou sans papier validé repartait en réel d'un clic.
+ * Renvoie la raison du refus, ou null si la ligne passe gatePassed.
+ */
+export function manualApplyBlock(r: { verdict: string; test: Record<string, unknown>; live?: { failed?: boolean; demoted?: boolean } | null }): string | null {
+  if (gatePassed(r)) return null;
+  const t = r.test as { gate?: number; trades?: number; luck?: number; paper?: { trades?: number; meanPct?: number } };
+  if (r.live?.failed || r.live?.demoted) return "plan déclassé en réel : il ne repart pas en réel à la main";
+  if (r.verdict !== "prometteuse") return `verdict « ${r.verdict} » : seule une stratégie prometteuse peut aller en réel`;
+  if (t.gate !== GATE.v) return "jugée par l'ancienne porte : attendre sa revalidation par la porte v2";
+  if ((t.trades ?? 0) < GATE.minTestTrades) return `pas assez de trades sur le test (${t.trades ?? 0}/${GATE.minTestTrades})`;
+  if ((t.luck ?? 1) > GATE.maxLuck) return `probablement de la chance (${t.luck ?? "?"} > ${GATE.maxLuck})`;
+  return `papier pas encore validé (${t.paper?.trades ?? 0}/${GATE.paperTrades} trades, gain moyen ${t.paper?.meanPct ?? 0} > 0 exigé)`;
+}
 /** Déclassement en réel : R cumulé < −5 R dès 10 trades, ou PF < 0,8 dès 20 trades. `rs` = R de chaque trade quand il est connu. */
 export function demoted(pnl: number[], rs: (number | null)[]): boolean {
   if (pnl.length < GATE.demoteTrades) return false;

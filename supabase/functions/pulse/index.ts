@@ -19,7 +19,7 @@ import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webp
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
 import { MULTI, adoptBasket, applyPlans, fitCount, mergeTail, planBasketLoad, snapSets, tailBars, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
-import { GATE, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
+import { GATE, demoted, gatePassed, manualApplyBlock, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
 import { BOT1, bot1Agent, tickKinds } from "./engine/bot1.ts";
@@ -1098,6 +1098,9 @@ async function applyResearch(id: number) {
   // 30/11 : une grille n'est jamais appliquée en réel à la main (le bot ne sait pas encore trader une grille : elle est suivie à blanc)
   if (r.family === "grille") throw new Error("une grille est d'abord suivie à blanc : elle ne peut pas encore être appliquée en réel");
   // 30/11 (relecture) : le rodage vaut aussi pour « Appliquer » à la main
+  // 16/12 : et la porte v2 + papier 15 trades, comme le pilote (avant : une ligne refusée ou déçue repartait en réel d'un clic)
+  const blocked = manualApplyBlock(r);
+  if (blocked) throw new Error(`stratégie non appliquée : ${blocked}`);
   if (!paperPassed(r)) throw new Error(`stratégie en rodage : elle doit d'abord tenir ${PAPER.days} jours sur des données nouvelles avant l'argent réel`);
   const bots = await readBots();
   const desc = describe({ ...r, interval: r.interval === "15m" ? "15m" : "1h" });
