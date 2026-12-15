@@ -1,0 +1,34 @@
+# Sonde (chasseur de données, 15/12/2026) : accès SANS clé à Pinax (Token API The Graph) et Hydromancer depuis GitHub Actions.
+# Ne lit que des points d'accès publics ; aucun secret, aucune écriture. Affiche statut HTTP et début de réponse.
+name: Sonde pinax-hydromancer
+on:
+  push:
+    branches: ['donnees/**']
+permissions:
+  contents: read
+jobs:
+  sonde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Pinax - liste des marchés (gratuit, sans clé)
+        run: |
+          curl -s -m 30 -o r.json -w "HTTP %{http_code}\n" "https://api.pinax.network/v1/hyperliquid/markets?limit=3" || true
+          head -c 1200 r.json; echo
+      - name: Pinax - OI horaire sans clé (attendu : refus)
+        run: |
+          curl -s -m 30 -D h.txt -o r.json -w "HTTP %{http_code}\n" "https://api.pinax.network/v1/hyperliquid/markets/oi?coin=BTC&interval=1h&start_time=2025-01-01&limit=3" || true
+          grep -iE "^(www-authenticate|x-payment|content-type|x-402|payment)" h.txt || true
+          head -c 1500 r.json; echo
+      - name: Pinax - liquidations sans clé (attendu : refus)
+        run: |
+          curl -s -m 30 -o r.json -w "HTTP %{http_code}\n" "https://api.pinax.network/v1/hyperliquid/markets/liquidations?coin=BTC&limit=3" || true
+          head -c 600 r.json; echo
+      - name: Hydromancer - openInterestHistory sans clé (attendu : refus)
+        run: |
+          for H in api.hydromancer.xyz hydromancer.xyz; do
+            echo "== $H"
+            curl -s -m 30 -o r.json -w "HTTP %{http_code}\n" -X POST "https://$H/info" -H 'Content-Type: application/json' \
+              -d '{"type":"openInterestHistory","coin":"BTC","interval":"1h","startTime":1754006400000,"limit":3}' || true
+            head -c 600 r.json; echo
+          done
