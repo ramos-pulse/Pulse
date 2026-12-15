@@ -123,7 +123,8 @@ jobs:
                   L["t"] = pd.to_datetime(L.timestamp, utc=True).dt.floor("h"); L["lg"] = L.direction.str.endswith("Long")
                   g = L.groupby(["coin", "t"]).apply(lambda x: pd.Series({"long_usd": x.usd[x.lg].sum(), "short_usd": x.usd[~x.lg].sum(), "n_long": int(x.lg.sum()), "n_short": int((~x.lg).sum())}), include_groups=False)
                   out.append(g.reset_index())
-              Q = pd.concat(out); Q["t"] = Q.t.dt.strftime("%Y-%m-%d %H:%M:%S+00"); Q.to_csv("/tmp/liq.csv", index=False); print("heures de liquidations :", len(Q))
+              Q = pd.concat(out); Q["t"] = Q.t.dt.strftime("%Y-%m-%d %H:%M:%S+00"); Q[["n_long", "n_short"]] = Q[["n_long", "n_short"]].round().astype(int);  # 15/12 : entiers (sinon « 6.0 » refusé par n_long int)
+              Q.to_csv("/tmp/liq.csv", index=False); print("heures de liquidations :", len(Q))
           PY
           # 3. Vérification d'échelle contre hl_oi puis écriture (une seule session)
           psql "$URL" -X -v ON_ERROR_STOP=1 -v mode="$MODE" -v jours="$JOURS" -v liq="$LIQ" > /tmp/import.txt 2>&1 <<'SQL' || { cat /tmp/import.txt; echo "::error::psql en échec, rien d'écrit (transaction annulée)"; exit 1; }
