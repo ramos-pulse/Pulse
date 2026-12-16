@@ -148,7 +148,8 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
       case "candleSnapshot": return ok(body.req.coin === "SOL" || (hl.multiCoins && hl.mids[body.req.coin] != null) ? solCandles(body.req.startTime, body.req.endTime).map((c) => { const k = body.req.coin === "SOL" ? 1 : (hl.mids[body.req.coin]! / hl.mids.SOL!); return { t: c.t, o: String(c.o * k), h: String(c.h * k), l: String(c.l * k), c: String(c.c * k), v: String(c.v) }; }) : []);
       case "userFillsByTime": return ok(hl.fills.filter((f) => f.time >= body.startTime));
       case "userNonFundingLedgerUpdates": if ((hl as { ledgerDown?: boolean }).ledgerDown) return new Response("trop de requêtes", { status: 429 }); return ok(hl.ledger.filter((l) => l.time >= body.startTime));
-      case "frontendOpenOrders": return ok(hl.orders.map((o) => ({ coin: o.coin, oid: o.oid, isTrigger: true, triggerPx: String(o.trig), reduceOnly: true, side: o.isBuy ? "B" : "A", sz: String(o.sz), orderType: "Stop Market" })));
+      case "orderStatus": { const st = hl.orders.some((o) => o.oid === body.oid) ? "open" : (hl as { statusOf?: Record<number, string> }).statusOf?.[body.oid]; return ok(st ? { status: "order", order: { status: st } } : { status: "unknownOid" }); } // 16/12
+      case "frontendOpenOrders": if ((hl as { ordersDown?: boolean }).ordersDown) return new Response("trop de requêtes", { status: 429 }); return ok(hl.orders.map((o) => ({ coin: o.coin, oid: o.oid, isTrigger: true, triggerPx: String(o.trig), reduceOnly: true, side: o.isBuy ? "B" : "A", sz: String(o.sz), orderType: "Stop Market" })));
     }
     throw new Error(`info inconnue ${body.type}`);
   }
@@ -713,4 +714,37 @@ test("ligne rouge : registre illisible → pas de fermeture générale sur un re
     assert.deepEqual(rs.map((x) => x === "red_line"), [false, false, true], rs.join(","));
     assert.equal(b.status, "stopped");
   } finally { (hl as { ledgerDown?: boolean }).ledgerDown = false; }
+});
+
+// 16/12 (technicien) : un stop suivi par le bot disparaît chez Hyperliquid (annulé à la main, reduceOnlyCanceled, scheduledCancel…).
+// Avant : syncStop ne regardait que p.stopOid ; tant que le stop ne bougeait pas, la position restait SANS stop chez Hyperliquid
+// (seules les sorties logicielles la protégeaient, et seulement quand le serveur tourne). Prix inventés.
+test("stop disparu chez Hyperliquid : reposé au contrôle des 10 min ; rien si l'ordre a été exécuté ou si la liste est illisible", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
+  const setup = (status: string) => {
+    reset(); hl.mids.SOL = 70; hl.pos.SOL = { szi: 1, entryPx: 70, lev: 10 }; hl.cash = 60;
+    (hl as { statusOf?: Record<number, string> }).statusOf = { 7: status }; // le stop n° 7 n'est plus dans les ordres ouverts
+    const { s, b, alerts } = store({ autopilot: true, plans: [] });
+    const closed = Math.floor(Date.now() / 3_600_000) * 3_600_000 - 3_600_000;
+    b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now() - 60_000, positions: { SOL: { key: "SOL", symbol: "SOL", side: "long", entry: 70, stop: 66, best: 70, initialRisk: 4, openedAt: Date.now() - 3_600_000, coinSize: 1, stopOid: 7, stopPx: 66, stopCandle: closed, posInterval: "1h" } } };
+    return { s, b, alerts };
+  };
+  const pos = (b: Record<string, unknown>) => (b.price_history as { positions: Record<string, { stopOid?: number }> }).positions.SOL!;
+  try {
+    { const { s, b, alerts } = setup("canceled");
+      await runHlTick(s as never);
+      const st = hl.orders.filter((o) => o.coin === "SOL");
+      assert.equal(st.length, 1, "un stop reposé chez Hyperliquid");
+      assert.ok(Math.abs(st[0]!.trig - 66) < 1e-9 && st[0]!.sz === 1 && !st[0]!.isBuy, "au même prix, sur la taille réelle, côté vente");
+      assert.equal(pos(b).stopOid, st[0]!.oid, "le nouveau stop est suivi (pas annulé comme orphelin)");
+      assert.ok(alerts.some((a) => /stop/i.test(a) && /SOL/.test(a)), "alerte envoyée");
+      t.mock.timers.tick(11 * 60_000); await runHlTick(s as never);
+      assert.equal(hl.orders.filter((o) => o.coin === "SOL").length, 1, "toujours un seul stop au contrôle suivant"); }
+    { const { s, b } = setup("filled"); // le stop vient d'être exécuté : la réconciliation s'en charge, rien n'est reposé
+      await runHlTick(s as never);
+      assert.equal(hl.orders.length, 0); assert.equal(pos(b).stopOid, 7); }
+    { const { s, b } = setup("canceled"); (hl as { ordersDown?: boolean }).ordersDown = true; // liste illisible : on ne conclut rien
+      await runHlTick(s as never);
+      assert.equal(hl.orders.length, 0); assert.equal(pos(b).stopOid, 7); }
+  } finally { (hl as { ordersDown?: boolean }).ordersDown = false; (hl as { statusOf?: unknown }).statusOf = undefined; }
 });
