@@ -595,7 +595,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
         notes.push(`${plan.asset} : signal long en attente de confirmation (clôture au-dessus de ${fmt(price)} $)`); continue;
       }
       const elD = el ? elDist(el, price) : null;
-      if (el && elD == null) { notes.push(`${plan.asset} : long confirmé, mais le prix est déjà au stop du signal : pas d'entrée`); continue; }
+      if (el && elD == null) { notes.push(`${plan.asset} : long confirmé, mais le prix est retombé près du stop du signal (moins de la moitié de la distance) : pas d'entrée`); continue; }
       // 13/12 tour 2 (correction 2) : un plan multi n'ouvre pas 2 positions du même côté dans l'heure (même mouvement, marchés corrélés)
       if (multiBlocked(mem.multiOpen, plan, sig.side, now)) { notes.push(`${plan.asset} : signal ${sig.side} ignoré, ce plan multi-marché a déjà ouvert une position ${sideTxt === "longues" ? "longue" : "courte"} il y a moins d'1 h`); continue; }
       const asset = await hlAsset(plan.asset);

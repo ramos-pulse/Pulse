@@ -8,7 +8,7 @@
 // Tout est lu sur des bougies déjà closes : aucune donnée future.
 import { INTERVAL_MS, type Candle, type Interval } from "./strategy.ts";
 
-export const EL = { on: true, logMax: 100 };
+export const EL = { on: true, logMax: 100, minDistFrac: 0.5 }; // 16/12 : distance d'entrée ≥ la moitié de celle du signal
 
 /** Signal long en attente de sa bougie de confirmation. `candle` = ouverture de la dernière bougie close au moment du signal. */
 export interface ElPending { t: number; candle: number; iv: Interval; px: number; stop: number; sig: Record<string, unknown> }
@@ -34,10 +34,14 @@ export function elVerdict(p: ElPending, c: Candle[], closedNow: number): { d: El
   return { d: k.c > p.px ? "confirme" : "refuse", close: k.c };
 }
 
-/** Distance de stop pour l'entrée confirmée : stop au prix du signal. null si le prix actuel est déjà au stop ou dessous. */
-export function elDist(p: Pick<ElPending, "stop">, price: number): number | null {
-  const d = price - p.stop;
-  return price > 0 && d > 0 ? d : null;
+/**
+ * Distance de stop pour l'entrée confirmée : stop au prix du signal. null si le prix actuel est déjà au stop ou dessous.
+ * 16/12 : null aussi sous `minFrac` × la distance du signal (px − stop) : un prix retombé près du stop multiplierait la taille
+ * (même risque sur une distance minuscule) avec un stop à quelques ticks.
+ */
+export function elDist(p: Pick<ElPending, "stop"> & Partial<Pick<ElPending, "px">>, price: number, minFrac = EL.minDistFrac): number | null {
+  const d = price - p.stop, d0 = p.px != null ? p.px - p.stop : 0;
+  return price > 0 && d > 0 && d >= minFrac * d0 - 1e-12 ? d : null;
 }
 
 export function pushElLog(list: ElLog[] | undefined, rec: ElLog, max = EL.logMax): ElLog[] { return [...(list ?? []), rec].slice(-max); }
