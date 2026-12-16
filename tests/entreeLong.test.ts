@@ -37,6 +37,15 @@ test("E-L : stop au prix du signal — distance recalculée, refus si le prix es
   assert.equal(elDist(P, 0.98), null);
   assert.equal(elDist(P, 0), null);
 });
+// 16/12 (technicien) : le prix est retombé près du stop entre la clôture de confirmation et le passage. Avant : distance minuscule,
+// donc taille multipliée (jusqu'au plafond d'exposition) pour le même risque, et un stop à quelques ticks : la perte réelle dépend
+// alors surtout des frais et du glissement. Désormais : pas d'entrée sous la moitié de la distance du signal (px − stop).
+test("E-L : prix retombé sous la moitié de la distance du signal → pas d'entrée (taille jamais multipliée par un stop collé)", () => {
+  assert.equal(elDist(P, 0.994), null, "distance 0,004 < 0,005");
+  assert.ok(Math.abs(elDist(P, 0.996)! - 0.006) < 1e-12, "0,006 ≥ 0,005 : entrée");
+  assert.ok(Math.abs(elDist(P, 0.995)! - 0.005) < 1e-12, "pile la moitié : entrée");
+  assert.ok(Math.abs(elDist(P, 1.0)! - 0.01) < 1e-12);
+});
 test("E-L : journal plafonné", () => {
   let l: ReturnType<typeof pushElLog> | undefined;
   for (let i = 0; i < EL.logMax + 5; i++) l = pushElLog(l, { t: i, asset: "X", iv: "1h", px: 1, stop: 0.99, d: "signal" });
