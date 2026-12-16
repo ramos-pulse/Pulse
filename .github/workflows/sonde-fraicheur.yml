@@ -20,7 +20,7 @@ jobs:
       - run: pip install -q pandas pyarrow numpy
       - name: Reconstruction et contrôle
         run: |
-          python3 -I sonde_reservoir.py
+          python3 sonde_reservoir.py
           python3 -c "
           import pandas as pd; d=pd.read_csv('/tmp/oi.csv'); d['t']=pd.to_datetime(d.t)
           print('lignes', len(d), 'de', d.t.min(), 'à', d.t.max()); print(d.groupby('coin').size().to_string())
