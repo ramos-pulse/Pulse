@@ -18,7 +18,7 @@ import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffo
 import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webpush.ts";
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
-import { MULTI, adoptBasket, applyPlans, fitCount, mergeTail, planBasketLoad, snapSets, tailBars, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
+import { MULTI, SIM_TOUCH, adoptBasket, applyPlans, cacheBars, fitCount, mergeTail, packCandles, planBasketLoad, simExport, simImport, snapSets, unpackCandles, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
 import { GATE, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
@@ -589,20 +589,51 @@ async function recordHlFunding(): Promise<string> {
   if (new Date(now).getUTCHours() === 3 && new Date(now).getUTCMinutes() < 5) await db.from("hl_funding").delete().lt("t", new Date(now - FUNDREL.keepDays * 86_400_000).toISOString());
   return done.length ? `${done.length} marché(s) à jour` : "rien à relire";
 }
-/** 16/12 (panier 12) : bougies des marchés du panier gardées en mémoire (MULTI.cacheMs), puis complétées par les dernières heures. */
-const BASKET_CANDLES = new Map<string, { at: number; count: number; candles: Candle[] }>();
-const BASKET_LOAD = { weight: 0, warm: 0 };
+/**
+ * 16/12 (panier 12) : bougies des marchés du panier gardées en mémoire, puis complétées par les dernières bougies.
+ * 16/12 (bougies en base, choix A de Ramos) : la mémoire de l'instance est perdue à presque chaque appel (multi.warm = 0) ; les
+ * bougies sont donc aussi gardées dans hl_candles_cache (une ligne par marché et intervalle), lue AVANT Hyperliquid.
+ */
+type CandleHit = { n: number; candles: Candle[]; db?: boolean; dirty?: boolean };
+const BASKET_CANDLES = new Map<string, CandleHit>();
+const BASKET_LOAD = { weight: 0, warm: 0, fromDb: 0, dbMs: 0, saved: 0 };
+const stepOf = (iv: string) => (iv === "1h" ? 3_600_000 : 900_000);
+/** Lignes de hl_candles_cache des marchés demandés (une seule requête) ; erreur → rien (on charge chez Hyperliquid comme avant). */
+async function loadCandleCache(coins: readonly string[], iv: string): Promise<Map<string, CandleHit>> {
+  const out = new Map<string, CandleHit>();
+  if (!coins.length) return out;
+  const { data, error } = await db.from("hl_candles_cache").select("coin, n, candles").eq("iv", iv).in("coin", [...new Set(coins)]);
+  if (error) return out;
+  for (const r of (data ?? []) as { coin: string; n: number; candles: unknown }[]) { const c = unpackCandles(r.candles); if (c?.length) out.set(r.coin, { n: Number(r.n), candles: c, db: true }); }
+  return out;
+}
+/** Écrit les bougies relues ce cycle (seulement les lignes changées) ; nettoyage quotidien des lignes non relues depuis MULTI.keepDays. */
+async function saveCandleCache(iv: string): Promise<number> {
+  const rows = [...BASKET_CANDLES].filter(([k, h]) => h.dirty && k.endsWith(`|${iv}`)).map(([k, h]) => ({ coin: k.split("|")[0]!, iv, n: h.n, t_last: h.candles.at(-1)!.t, candles: packCandles(h.candles), updated_at: new Date().toISOString() }));
+  let ok = 0;
+  for (let i = 0; i < rows.length; i += 3) { // par paquets de 3 (~0,8 Mo) : jamais une requête de plusieurs Mo
+    const part = rows.slice(i, i + 3), { error } = await db.from("hl_candles_cache").upsert(part, { onConflict: "coin,iv" });
+    if (!error) { ok += part.length; for (const r of part) { const h = BASKET_CANDLES.get(`${r.coin}|${iv}`); if (h) h.dirty = false; } }
+  }
+  const now = new Date();
+  if (now.getUTCHours() === 3 && now.getUTCMinutes() < 5) await db.from("hl_candles_cache").delete().lt("updated_at", new Date(Date.now() - MULTI.keepDays * 86_400_000).toISOString()).then(() => null, () => null);
+  return ok;
+}
 async function basketCandles(mm: Market, count: number, bars: number | null): Promise<Candle[] | null> {
-  const k = `${mm.symbol}|${mm.interval}`, hit = BASKET_CANDLES.get(k), step = mm.interval === "1h" ? 3_600_000 : 900_000;
+  const k = `${mm.symbol}|${mm.interval}`, hit = BASKET_CANDLES.get(k), step = stepOf(mm.interval);
   if (bars != null && hit) {
     const fresh = await getCandles(mm.product, mm.interval, bars).catch(() => null);
     const merged = fresh ? mergeTail(hit.candles, fresh, count, step) : null;
-    if (!merged) { BASKET_CANDLES.delete(k); return null; } // trou ou refus : rechargé en entier à un prochain cycle (jamais hors budget)
-    BASKET_CANDLES.set(k, { ...hit, candles: merged });
+    if (!merged) { // trou ou refus : rechargé en entier à un prochain cycle (jamais hors budget) ; la ligne en base aussi
+      BASKET_CANDLES.delete(k);
+      if (fresh) await db.from("hl_candles_cache").delete().eq("coin", mm.symbol).eq("iv", mm.interval).then(() => null, () => null);
+      return null;
+    }
+    BASKET_CANDLES.set(k, { n: count, candles: merged, dirty: merged.at(-1)!.t !== hit.candles.at(-1)!.t || !!hit.dirty });
     return merged;
   }
   const c = await getCandles(mm.product, mm.interval, count).catch(() => null);
-  if (c?.length) BASKET_CANDLES.set(k, { at: Date.now(), count, candles: c });
+  if (c?.length) BASKET_CANDLES.set(k, { n: count, candles: c, dirty: true });
   return c;
 }
 async function loadBasket(m: Market, candles: Candle[], ctx: { extra?: Extra }, budget: number, panel: FundPanel | null = null, long: Candle[] = candles): Promise<MultiSet[] | null> {
@@ -610,21 +641,49 @@ async function loadBasket(m: Market, candles: Candle[], ctx: { extra?: Extra }, 
   if (!basket) return null;
   // 13/12 tour 2 (correction 3) : jamais plus de bougies que Hyperliquid n'en sert (pas de demande vide payée), budget = 600 − déjà dépensé
   const all = perpsResearchMarkets().filter((x) => x.interval === m.interval), count = basketCount(historyOf("perps", m.interval));
+  const now = Date.now(), step = stepOf(m.interval);
+  // 16/12 (bougies en base) : le marché étudié vient d'être chargé en entier chez Hyperliquid → rangé gratuitement pour les autres paniers
+  if (candles.length >= count) { const k = `${m.symbol}|${m.interval}`, last = BASKET_CANDLES.get(k)?.candles.at(-1)?.t; if (last !== candles.at(-1)!.t) BASKET_CANDLES.set(k, { n: count, candles: candles.slice(-count), dirty: true }); }
   // l'un après l'autre et dans la limite de poids Hyperliquid du cycle (le bot partage la limite par adresse IP)
   const sets: MultiSet[] = [{ m, candles, ...(long !== candles ? { long } : {}), ctx: { ...ctx } }];
-  // 16/12 (panier 12) : un marché en mémoire (moins de MULTI.cacheMs) ne relit que ses dernières bougies (≈ 21 de poids au lieu de 100)
-  const now = Date.now(), step = m.interval === "1h" ? 3_600_000 : 900_000;
-  const plan = planBasketLoad(basket.slice(1).map((a) => { const h = BASKET_CANDLES.get(`${a.asset}|${m.interval}`);
-    return { asset: a.asset, bars: h && h.count === count && now - h.at < MULTI.cacheMs && h.candles.length ? tailBars(h.candles.at(-1)!.t, now, step) : null }; }), count, budget, MULTI.size + 1);
-  BASKET_LOAD.weight = 0; BASKET_LOAD.warm = 0;
+  // 16/12 (bougies en base) : d'abord la mémoire de l'instance, sinon hl_candles_cache (une requête), sinon Hyperliquid en entier
+  const t0 = performance.now();
+  const missing = basket.slice(1).map((a) => a.asset).filter((a) => cacheBars(BASKET_CANDLES.get(`${a}|${m.interval}`), count, now, step) == null);
+  for (const [coin, h] of await loadCandleCache(missing, m.interval).catch(() => new Map<string, CandleHit>())) if (cacheBars(h, count, now, step) != null) BASKET_CANDLES.set(`${coin}|${m.interval}`, h);
+  BASKET_LOAD.dbMs = Math.round(performance.now() - t0);
+  // un marché en mémoire ou en base (moins de MULTI.tailMs) ne relit que ses dernières bougies (≤ 25 de poids au lieu de 100)
+  const plan = planBasketLoad(basket.slice(1).map((a) => ({ asset: a.asset, bars: cacheBars(BASKET_CANDLES.get(`${a.asset}|${m.interval}`), count, now, step) })), count, budget, MULTI.size + 1);
+  BASKET_LOAD.weight = 0; BASKET_LOAD.warm = 0; BASKET_LOAD.fromDb = 0;
   for (const a of plan) {
     if (sets.length >= MULTI.size) break;
     const mm = all.find((x) => x.symbol === a.asset); if (!mm) continue;
-    BASKET_LOAD.weight += a.weight; if (a.bars != null) BASKET_LOAD.warm++;
+    BASKET_LOAD.weight += a.weight;
+    const wasDb = !!BASKET_CANDLES.get(`${a.asset}|${m.interval}`)?.db;
     const c = await basketCandles(mm, count, a.bars);
+    if (c && a.bars != null) { BASKET_LOAD.warm++; if (wasDb) BASKET_LOAD.fromDb++; }
     if (c && c.length >= historyMin(mm.interval)) { const x = await withReservoir(mm, c); sets.push({ m: mm, candles: c, ...(x?.ok ? { long: x.candles } : {}), ctx: withFundBasket(mm, c, await withOi(mm, c, {}), panel) }); } // sans financement (voir MULTI.weightPerCycle) ; intérêt ouvert lu en base (15/12)
   }
+  BASKET_LOAD.saved = await saveCandleCache(m.interval).catch(() => 0);
   return sets.length >= MULTI.min ? sets : null;
+}
+/**
+ * 16/12 (bougies en base) : simulations d'une revalidation de panier coupée par le budget, gardées dans app_kv
+ * (« multi_resume », tranche de 6 h de la photo snapSets) : une instance neuve les relit et reprend où l'autre s'est arrêtée.
+ */
+const RESUME = { slice: -1, imported: 0, now: 0, cut: false };
+async function resumeLoad(): Promise<void> {
+  const slice = Math.floor(Date.now() / MULTI.cacheMs);
+  if (RESUME.slice === slice) return;
+  RESUME.slice = slice; RESUME.imported = 0;
+  const { data } = await db.from("app_kv").select("value").eq("key", "multi_resume").limit(1);
+  const v = data?.[0]?.value as { slice?: number; entries?: unknown } | undefined;
+  if (v?.slice === slice) RESUME.imported = RESUME.now = simImport(v.entries);
+}
+async function resumeSave(cut: boolean): Promise<void> {
+  const slice = Math.floor(Date.now() / MULTI.cacheMs), entries = cut ? simExport(SIM_TOUCH.keys) : [];
+  if (!cut && !RESUME.imported) return; // rien à garder ni à effacer
+  await db.from("app_kv").upsert({ key: "multi_resume", value: { slice, entries }, updated_at: new Date().toISOString() }, { onConflict: "key" });
+  if (!cut) RESUME.imported = 0;
 }
 
 async function runResearch() {
@@ -770,7 +829,7 @@ async function runResearch() {
   const learned = await learnFromBots().catch(() => [] as string[]);
   const pilot = await autopilot().catch((e) => `pilote : ${(e as Error).message}`);
   const math = rows.filter((r) => r.origin === "mathématicien");
-  return { market: m.name, tested: rows.length, ...(ext ? { reservoir: { ok: ext.ok, added: ext.added, why: ext.why, budgetMs: BUDGET, ...(ext.check ? { common: ext.check.common, close: ext.check.closeShare, hl: ext.check.hlShare, vol: ext.check.volRatio } : {}) } } : {}), ...(sets ? { multi: { markets: sets.map((x) => x.m.symbol), loadMs, weight: BASKET_LOAD.weight, warm: BASKET_LOAD.warm, judged: multiN, trimmed: multiTrim, msPerPlan: multiN ? Math.round(multiMs / multiN) : null } } : {}), revalidated, promising: rows.filter((r) => r.verdict === "prometteuse").length, math: { regime: insight.regime, proposed: math.length, promising: math.filter((r) => r.verdict === "prometteuse").length }, learned, pilot };
+  return { market: m.name, tested: rows.length, ...(ext ? { reservoir: { ok: ext.ok, added: ext.added, why: ext.why, budgetMs: BUDGET, ...(ext.check ? { common: ext.check.common, close: ext.check.closeShare, hl: ext.check.hlShare, vol: ext.check.volRatio } : {}) } } : {}), ...(sets ? { multi: { markets: sets.map((x) => x.m.symbol), loadMs, weight: BASKET_LOAD.weight, warm: BASKET_LOAD.warm, fromDb: BASKET_LOAD.fromDb, dbMs: BASKET_LOAD.dbMs, saved: BASKET_LOAD.saved, resumed: RESUME.now, cut: RESUME.cut, judged: multiN, trimmed: multiTrim, msPerPlan: multiN ? Math.round(multiMs / multiN) : null } } : {}), revalidated, promising: rows.filter((r) => r.verdict === "prometteuse").length, math: { regime: insight.regime, proposed: math.length, promising: math.filter((r) => r.verdict === "prometteuse").length }, learned, pilot };
 }
 
 async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: number) => boolean; extra?: Extra; trials?: number }, more: () => boolean, sets0: MultiSet[] | null = null, long: Candle[] = candles): Promise<string[]> {
@@ -793,6 +852,11 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
   const rows = [...onPaper, ...((data ?? []) as ResearchRow[]).filter((r) => !onPaper.some((x) => x.id === r.id))].filter((r) => r.verdict === "prometteuse" || r.verdict === "à surveiller")
     .filter((r) => regate.some((x) => x.id === r.id) || (r.validated_at ?? r.created_at) < (doubtful(r) && !r.validated_at ? paperBefore : before)).slice(0, REVALIDATE.perCycle);
   const out: string[] = [];
+  // 16/12 (bougies en base) : reprise d'une revalidation de panier coupée, même sur une instance neuve (app_kv « multi_resume »)
+  RESUME.now = 0; RESUME.cut = false;
+  if (sets0) { await resumeLoad().catch(() => null); SIM_TOUCH.keys.clear(); SIM_TOUCH.on = true; }
+  let cut = false;
+  try {
   for (const r of rows) {
     if (!more()) break;
     const c: Candidate = { market: r.market, product: r.product, symbol: m.symbol, kind: r.kind, interval: m.interval, family: r.family, params: r.params };
@@ -805,13 +869,13 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
     const own = (r.test as unknown as { multi?: { markets?: string[] } }).multi?.markets, rs = own && sets ? sets.filter((x) => own.includes(x.m.symbol)) : null;
     if (own && (!rs || rs.length < MULTI.min)) continue; // panier incomplet ce cycle : rejugée plus tard
     const em = rs ? evaluateMulti(c, rs, ctx.trials ?? 1, more) : null;
-    if (rs && !em) break;
+    if (rs && !em) { cut = true; break; }
     let e = em ?? evaluate(c, cs, m, ctx);
     // 15/12 (spécification 3) : plan seul — jugé aussi sur son panier ; adopté seulement s'il passe la porte v2 : il devient
     // multi (test.multi) et son papier compte le panier, exactement les marchés qu'il tradera en réel (toPerpsPlans)
     const ps = own ? null : paperSetsOf(undefined, sets, m.symbol, { liveTrades: r.live?.trades ?? 0, funding: needsFunding(c.family, c.params) });
     const eb = ps ? evaluateMulti(c, ps, ctx.trials ?? 1, more) : null;
-    if (ps && !eb) break; // budget épuisé au milieu du panier : rien d'écrit, repris plus tard
+    if (ps && !eb) { cut = true; break; } // budget épuisé au milieu du panier : rien d'écrit, repris plus tard
     const basket = adoptBasket(eb);
     if (basket) e = eb!;
     const keep = e.verdict !== "rejetée" || (r.live?.confirmed && e.test.profitFactor >= 1);
@@ -819,12 +883,16 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
     // multi-marché : sur tous les marchés du panier, trades de même heure et même côté comptés une fois
     const pset = rs ?? (basket ? ps : null);
     const paper = pset ? paperMulti(c, pset, Date.parse(r.created_at), more) : paperOf(simulate(c, cs, { ...m, feePct: m.feePct * GATE.feeMult }, ctx).log, Date.parse(r.created_at));
-    if (!paper) break; // 16/12 : budget épuisé au milieu du papier du panier : rien d'écrit, repris plus tard (simulations gardées)
+    if (!paper) { cut = !!pset; break; } // 16/12 : budget épuisé au milieu du papier du panier : rien d'écrit, repris plus tard (simulations gardées)
     const patch: Record<string, unknown> = { validated_at: new Date().toISOString(), train: e.train, test: { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, paper, ...(e.test.luck == null && r.test.luck != null ? { luck: r.test.luck } : {}) }, score: e.score };
     if (keep) patch.verdict = e.verdict === "rejetée" ? r.verdict : e.verdict;
     else { patch.verdict = "périmée"; patch.why = `ne tient plus sur les données récentes (${e.why})`; out.push(`#${r.id} ${r.market} périmée`); }
     if (basket) { patch.why = `panier ${ps!.length} marchés : ${e.why}`; out.push(`#${r.id} ${r.market} passe au panier`); }
     await db.from("research").update(patch).eq("id", r.id);
+  }
+  } finally {
+    SIM_TOUCH.on = false; RESUME.cut = cut;
+    if (sets0) await resumeSave(cut).catch(() => null);
   }
   return out;
 }

@@ -17,6 +17,11 @@ export const MULTI = {
   // 16/12 : bougies des marchés du panier gardées en mémoire cacheMs ; ensuite seules les dernières heures sont relues
   // (≈ 21 de poids au lieu de 100), pour charger 11 marchés dans le budget du cycle (600 − 100 du marché étudié)
   cacheMs: 6 * 3_600_000,
+  // 16/12 (bougies en base) : bougies du panier gardées dans la table hl_candles_cache ; une ligne de moins de tailMs n'est
+  // complétée que par ses dernières bougies (15m : ≤ 290 bougies = 25 de poids). Au-delà : rechargement complet (dans le budget).
+  tailMs: 3 * 86_400_000,
+  resumeMax: 60,      // simulations d'une revalidation coupée gardées en base (app_kv « multi_resume »), au plus
+  keepDays: 7,        // ligne de hl_candles_cache non relue depuis keepDays → effacée (marché sorti du panier)
   // 16/12 : le panel du funding relatif (P2) garde ses 8 marchés : le relever changerait le signal des lignes déjà jugées
   fundPanel: 8,
   bucketMs: 3_600_000, // fenêtre de regroupement : 1 h après le premier trade du groupe
@@ -57,7 +62,7 @@ export function cycleWeight(cycle: number, count: number, iv: "1h" | "15m", othe
   const p = cyclePlan(cycle, count), bc = basketCount(count);
   if (!warm) { const loaded = affordable([...Array(others)], bc, p.basketBudget).length; return candleWeight(count) + (p.funding ? fundingWeight(fundingPoints(count, iv)) : 0) + loaded * candleWeight(bc); }
   // 16/12 : `warm` marchés du panier ont leurs bougies en mémoire (≤ cacheMs : au plus 6 h + 2 bougies à relire)
-  const step = iv === "1h" ? 3_600_000 : 900_000, tail = Math.ceil(MULTI.cacheMs / step) + 2;
+  const step = iv === "1h" ? 3_600_000 : 900_000, tail = Math.ceil(MULTI.tailMs / step) + 2; // 16/12 : pire relecture depuis la base
   const plan = planBasketLoad([...Array(others)].map((_, i) => ({ asset: String(i), bars: i < warm ? tail : null })), bc, p.basketBudget, MULTI.size - 1);
   return candleWeight(count) + (p.funding ? fundingWeight(fundingPoints(count, iv)) : 0) + plan.reduce((a, x) => a + x.weight, 0);
 }
@@ -85,6 +90,28 @@ export function mergeTail(cached: readonly Candle[], fresh: readonly Candle[], c
   if (add.length && add[0]!.t !== last + step) return null;
   for (let i = 1; i < add.length; i++) if (add[i]!.t - add[i - 1]!.t !== step) return null;
   return [...cached, ...add].slice(-count);
+}
+/** 16/12 (bougies en base) : codage compact [t, o, h, l, c, v] pour la colonne jsonb de hl_candles_cache. */
+export const packCandles = (c: readonly Candle[]): number[][] => c.map((x) => [x.t, x.o, x.h, x.l, x.c, x.v ?? 0]);
+/** Décodage ; null si une ligne est invalide (jamais de bougie inventée). */
+export function unpackCandles(rows: unknown): Candle[] | null {
+  if (!Array.isArray(rows)) return null;
+  const out: Candle[] = [];
+  for (const r of rows) {
+    if (!Array.isArray(r) || r.length !== 6 || !r.every((x) => typeof x === "number" && Number.isFinite(x))) return null;
+    out.push({ t: r[0], o: r[1], h: r[2], l: r[3], c: r[4], v: r[5] });
+  }
+  return out;
+}
+/**
+ * 16/12 : bougies à relire chez Hyperliquid pour compléter une mémoire (instance ou base) ; null = à charger en entier
+ * (rien, autre longueur demandée, ou dernière bougie plus vieille que MULTI.tailMs).
+ */
+export function cacheBars(hit: { n: number; candles: readonly Candle[] } | undefined, count: number, now: number, step: number, maxMs: number = MULTI.tailMs): number | null {
+  if (!hit || hit.n !== count || !hit.candles.length) return null;
+  const last = hit.candles.at(-1)!.t, closedEnd = Math.floor(now / step) * step;
+  if (closedEnd - step - last > maxMs) return null;
+  return tailBars(last, now, step);
 }
 /** 16/12 : nombre de marchés du panier qu'on peut simuler dans `leftMs` (au moins MULTI.min, sinon 0 = repris plus tard). */
 export function fitCount(perMarketMs: number, leftMs: number, n: number): number {
@@ -172,8 +199,28 @@ const ctxSig = (ctx: EvalContext | undefined) => { const x = (ctx ?? {}) as { ex
   return `${x.blockedAt ? "b" : ""}${Object.entries(x.extra ?? {}).map(([k, v]) => `${k}:${Array.isArray(v) ? v.length : v ? 1 : 0}`).sort().join(",")}`; };
 export const simKey = (c: Candidate, m: Market, candles: readonly Candle[], ctx?: EvalContext): string =>
   `${candidateKey(c)}|${m.symbol}|${m.feePct}|${candles.length}|${candles[0]?.t ?? 0}|${candles.at(-1)?.t ?? 0}|${candles.at(-1)?.c ?? 0}|${ctxSig(ctx)}`;
+/** 16/12 (bougies en base) : clés des simulations utilisées pendant une revalidation (gardées en base si elle est coupée). */
+export const SIM_TOUCH = { on: false, keys: new Set<string>() };
+/** Simulations à garder en base : les plus récentes d'abord retenues, au plus `max`. */
+export function simExport(keys: Iterable<string>, max: number = MULTI.resumeMax): [string, Log][] {
+  const out: [string, Log][] = [];
+  for (const k of keys) { const v = SIM_CACHE.get(k); if (v) out.push([k, v]); }
+  return out.slice(-max);
+}
+/** Relit des simulations gardées en base (instance neuve) ; entrées invalides ignorées. Rend le nombre d'entrées reprises. */
+export function simImport(entries: unknown): number {
+  if (!Array.isArray(entries)) return 0;
+  let n = 0;
+  for (const e of entries) {
+    if (!Array.isArray(e) || typeof e[0] !== "string" || !Array.isArray(e[1])) continue;
+    if (SIM_CACHE.size >= SIM_MAX) SIM_CACHE.delete(SIM_CACHE.keys().next().value!);
+    SIM_CACHE.set(e[0], e[1] as Log); n++;
+  }
+  return n;
+}
 function simOnce(c: Candidate, s: MultiSet, m: Market, onMs?: (ms: number) => void): Log {
   const k = simKey(c, m, s.candles, s.ctx), hit = SIM_CACHE.get(k);
+  if (SIM_TOUCH.on) SIM_TOUCH.keys.add(k);
   if (hit) return hit;
   const a = performance.now();
   const log = simulate(onMarket(c, m), s.candles, m, s.ctx ?? {}).log;
