@@ -185,6 +185,12 @@ export function stopAtr(entry: number, stop: number, atr: number): number | null
   return Math.round((Math.abs(entry - stop) / atr) * 100) / 100;
 }
 
+/** 16/12 : positions dont le stop suivi (stopOid) n'est plus dans les ordres ouverts de Hyperliquid. */
+export function lostStops<P extends { stopOid?: number }>(positions: readonly P[], orders: readonly { oid: number }[]): P[] {
+  const open = new Set(orders.map((o) => o.oid));
+  return positions.filter((p) => p.stopOid != null && !open.has(p.stopOid));
+}
+
 /** Pose (ou déplace) le stop chez Hyperliquid : le nouveau d'abord, l'ancien annulé ensuite (jamais sans stop). */
 async function syncStop(key: string, asset: HlAsset, p: Position, real: HlPosition): Promise<string | null> {
   if (p.stop == null) return null;
@@ -496,12 +502,22 @@ export async function runHlTick(admin: Admin): Promise<string> {
     // nouvelle position du même sens sur le même marché)
     if (now - (mem.hlOrphanAt ?? 0) > 10 * 60_000) {
       mem.hlOrphanAt = now;
-      const tracked = new Set(Object.values(mine).flatMap((p) => [p.stopOid, p.tpOid]).filter((x): x is number => x != null));
-      const orders = await hlOpenOrders(creds.account).catch(() => []);
+      const orders = await hlOpenOrders(creds.account).catch(() => null); // 16/12 : illisible → rien n'est conclu (ni reposé ni annulé)
+      // 16/12 : un stop suivi qui n'est plus chez Hyperliquid (annulé à la main, reduceOnlyCanceled, scheduledCancel…) est reposé.
+      // Avant : syncStop ne regardait que p.stopOid, la position restait sans stop tant que le stop ne bougeait pas.
+      for (const p of orders ? lostStops(Object.values(mine).filter((x) => realOf(x.key) && !onGrid(x.key)), orders) : []) {
+        const st = await hlOrderStatus(creds.account, p.stopOid!);
+        if (st === "filled" || st === "triggered" || st === "open") continue; // exécuté (réconciliation au passage suivant) ou encore là
+        const was = p.stopOid; p.stopOid = undefined;
+        const note = await syncStop(creds.key, await hlAsset(p.key), p, realOf(p.key)!).catch((e) => { p.stopOid = was; return `échec (${(e as Error).message.slice(0, 80)}), nouvel essai dans 10 min`; });
+        admin.alert?.(`⚠ Bot perps : stop ${p.key} disparu chez Hyperliquid (${st ?? "introuvable"}) : ${note ?? "reposé"}.`);
+        if (note && !message) message = note;
+      }
+      const tracked = new Set(Object.values(mine).flatMap((p) => [p.stopOid, p.tpOid]).filter((x): x is number => x != null)); // après le repos d'un stop
       // sécurité : une position suivie SANS stop connu garde tous les stops de son marché (ils sont peut-être sa seule protection)
       const unprotected = new Set(Object.values(mine).filter((p) => !p.stopOid).map((p) => p.key));
       // 29/11 : aussi les objectifs « faiseur » (ordres limites réduction seulement) qui ne sont plus suivis
-      for (const od of orders) if (!onGrid(od.coin) && od.reduceOnly && !tracked.has(od.oid) && (!od.isTrigger || !unprotected.has(od.coin))) await hlCancel(creds.key, await hlAsset(od.coin), od.oid).catch(() => null);
+      for (const od of orders ?? []) if (!onGrid(od.coin) && od.reduceOnly && !tracked.has(od.oid) && (!od.isTrigger || !unprotected.has(od.coin))) await hlCancel(creds.key, await hlAsset(od.coin), od.oid).catch(() => null);
     }
     const held = Object.values(mine);
     const posText = held.map((p) => `${p.side === "long" ? "long" : "short"} ${p.key} ${p.live ? `${p.live.pnlPct >= 0 ? "+" : ""}${p.live.pnlPct.toFixed(2)} %` : ""}`).join(", ");
