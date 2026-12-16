@@ -1,0 +1,57 @@
+# Sonde (chasseur de données, 16/12/2026) : données Hyperliquid APRÈS le 17/11/2026.
+# 1) Reservoir (Hugging Face) a-t-il publié des jours plus récents ? 2) statistiques publiques Hyperliquid
+# (stats-data) : OI et liquidations ? 3) Pinax si Ramos a posé PINAX_API_KEY. Aucun secret Supabase, aucune écriture.
+name: Sonde fraicheur
+on:
+  push:
+    branches: ['donnees/**']
+permissions:
+  contents: read
+jobs:
+  sonde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Reservoir - derniers fichiers par dossier
+        run: |
+          A="https://huggingface.co/api/datasets/Hydromancer/hyperliquid-reservoir"
+          curl -s -m 30 "$A" | python3 -c "import json,sys;d=json.load(sys.stdin);print('lastModified',d.get('lastModified'),'sha',d.get('sha'))" || true
+          curl -s -m 30 "$A/tree/main" | python3 -c "import json,sys;[print(x['type'],x['path']) for x in json.load(sys.stdin)]" || true
+          for P in fills_perp/hyperliquid snapshots liquidations; do
+            echo "== $P"
+            curl -s -m 60 "$A/tree/main/$P?expand=false" -o t.json
+            python3 - "$P" <<'PY'
+          import json,sys
+          d=json.load(open('t.json')); f=sorted(x['path'] for x in d if x['type']=='file')
+          print(len(f),'fichiers ; derniers :', f[-4:])
+          PY
+          done
+      - name: Reservoir - échantillon de liquidations le plus récent
+        run: |
+          pip install -q pandas pyarrow
+          A="https://huggingface.co/api/datasets/Hydromancer/hyperliquid-reservoir/tree/main/liquidations"
+          L=$(curl -s -m 60 "$A" | python3 -c "import json,sys;print(sorted(x['path'] for x in json.load(sys.stdin) if x['type']=='file')[-1])")
+          echo "fichier : $L"
+          curl -sfL -m 300 -o l.parquet "https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir/resolve/main/$L"
+          python3 -c "
+          import pandas as pd; t=pd.read_parquet('l.parquet'); print(len(t),'lignes', list(t.columns)); c=[x for x in t.columns if 'time' in x.lower()][0]
+          ts=pd.to_datetime(t[c], utc=True, unit='ms') if t[c].dtype.kind in 'iu' else pd.to_datetime(t[c], utc=True); print('de', ts.min(), 'à', ts.max())"
+      - name: Statistiques publiques Hyperliquid (stats-data)
+        run: |
+          for P in open_interest daily_notional_liquidated_by_coin cumulative_liquidated_notional daily_notional_liquidated_total funding_rate; do
+            curl -s -m 30 -o r.json -w "$P : HTTP %{http_code}, %{size_download} octets\n" "https://stats-data.hyperliquid.xyz/Mainnet/$P" || true
+            head -c 300 r.json; echo
+            python3 -c "
+          import json; d=json.load(open('r.json')); k=next(iter(d)) if isinstance(d,dict) else None; v=d[k] if k else d
+          print('clé', k, '; n =', len(v), '; premier', v[0] if v else None, '; dernier', v[-1] if v else None)" 2>/dev/null || true
+          done
+      - name: Pinax avec cle (si PINAX_API_KEY posee par Ramos)
+        env:
+          PINAX_API_KEY: ${{ secrets.PINAX_API_KEY }}
+        run: |
+          [ -n "${PINAX_API_KEY:-}" ] || { echo "cle PINAX_API_KEY absente : etape sautee"; exit 0; }
+          H="Authorization: Bearer $PINAX_API_KEY"; A="https://api.pinax.network/v1/hyperliquid/markets"
+          curl -s -m 30 -H "$H" -o r.json -w "OI BTC depuis 2026-11-15 : HTTP %{http_code}\n" "$A/oi?coin=BTC&interval=1h&start_time=2026-11-15&limit=3" || true
+          head -c 600 r.json; echo
+          curl -s -m 30 -H "$H" -o r.json -w "liquidations BTC : HTTP %{http_code}\n" "$A/liquidations?coin=BTC&start_time=2026-11-18&limit=3" || true
+          head -c 600 r.json; echo
