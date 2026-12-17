@@ -18,7 +18,7 @@ import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffo
 import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webpush.ts";
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
-import { MULTI, SIM_TOUCH, adoptBasket, applyPlans, cacheBars, fitCount, mergeTail, packCandles, planBasketLoad, simExport, simImport, snapSets, unpackCandles, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
+import { MULTI, SIM_TOUCH, resumeNext, resumePin, type ResumeState, adoptBasket, applyPlans, cacheBars, fitCount, mergeTail, packCandles, planBasketLoad, simExport, simImport, snapSets, unpackCandles, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
 import { GATE, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
@@ -670,19 +670,22 @@ async function loadBasket(m: Market, candles: Candle[], ctx: { extra?: Extra }, 
  * 16/12 (bougies en base) : simulations d'une revalidation de panier coupée par le budget, gardées dans app_kv
  * (« multi_resume », tranche de 6 h de la photo snapSets) : une instance neuve les relit et reprend où l'autre s'est arrêtée.
  */
-const RESUME = { slice: -1, imported: 0, now: 0, cut: false };
+const RESUME: { slice: number; imported: number; now: number; cut: boolean; state?: ResumeState; pinned: boolean } = { slice: -1, imported: 0, now: 0, cut: false, pinned: false };
 async function resumeLoad(): Promise<void> {
   const slice = Math.floor(Date.now() / MULTI.cacheMs);
   if (RESUME.slice === slice) return;
   RESUME.slice = slice; RESUME.imported = 0;
   const { data } = await db.from("app_kv").select("value").eq("key", "multi_resume").limit(1);
-  const v = data?.[0]?.value as { slice?: number; entries?: unknown } | undefined;
+  const v = data?.[0]?.value as ResumeState | undefined;
+  RESUME.state = v; // 17/12 : marché coupé et nombre de reprises (resumePin)
   if (v?.slice === slice) RESUME.imported = RESUME.now = simImport(v.entries);
 }
-async function resumeSave(cut: boolean): Promise<void> {
-  const slice = Math.floor(Date.now() / MULTI.cacheMs), entries = cut ? simExport(SIM_TOUCH.keys) : [];
-  if (!cut && !RESUME.imported) return; // rien à garder ni à effacer
-  await db.from("app_kv").upsert({ key: "multi_resume", value: { slice, entries }, updated_at: new Date().toISOString() }, { onConflict: "key" });
+async function resumeSave(cut: boolean, market: string): Promise<void> {
+  const slice = Math.floor(Date.now() / MULTI.cacheMs);
+  if (!cut && !RESUME.imported && !RESUME.state?.cut) return; // rien à garder ni à effacer
+  const value = resumeNext(RESUME.state, slice, market, cut, cut ? simExport(SIM_TOUCH.keys) : []);
+  await db.from("app_kv").upsert({ key: "multi_resume", value, updated_at: new Date().toISOString() }, { onConflict: "key" });
+  RESUME.state = value;
   if (!cut) RESUME.imported = 0;
 }
 
@@ -702,7 +705,13 @@ async function runResearch() {
   const pool = fast && cycle % 3 !== 0 ? pool0.filter((x) => x.interval === "15m") : pool0;
   // 28/11 : marché choisi selon le retard (le moins récemment étudié d'abord) et la réussite passée (voir pickMarket)
   const stats = await loadResearchStats();
-  const m = pickMarket(pool.length ? pool : pool0, stats, Date.now(), seeded(cycle * 31 + 7), (x) => (x.kind === "spot" && x.interval === "15m" && isCheap(x.symbol) ? CHEAP.priority15m : 1));
+  // 17/12 : une revalidation de panier coupée au cycle perps précédent est reprise sur le même marché (même tranche de 6 h, au
+  // plus MULTI.pinMax fois), sauf aux cycles du financement (sans panier). Avant : un autre marché, reprise écrasée, rien jugé.
+  if (side === "perps") await resumeLoad().catch(() => null);
+  const pin = side === "perps" && !cyclePlan(cycle, historyOf("perps", "1h")).funding ? resumePin(RESUME.state, Math.floor(Date.now() / MULTI.cacheMs)) : null;
+  const pinned = pin ? base.find((x) => marketKey(x) === pin) : undefined;
+  RESUME.pinned = !!pinned;
+  const m = pinned ?? pickMarket(pool.length ? pool : pool0, stats, Date.now(), seeded(cycle * 31 + 7), (x) => (x.kind === "spot" && x.interval === "15m" && isCheap(x.symbol) ? CHEAP.priority15m : 1));
   const skip = async (note: string) => { recordCycle(stats, m, [], Date.now()); await saveResearchStats(stats); return { market: m.name, tested: 0, note }; }; // compté comme visité : pas de boucle sur un marché indisponible
   let candles;
   try { candles = await getCandles(m.product, m.interval, historyOf(m.kind, m.interval)); }
@@ -767,6 +776,12 @@ async function runResearch() {
   const insight = analyze(train);
   const liveInsight = analyze(candles.slice(-300)); // régime EN DIRECT (300 dernières bougies) : oriente le pilote
   let proposed = 0;
+  // 17/12 : marché repris → la revalidation coupée passe AVANT le mathématicien et le chercheur, avec tout le budget
+  if (pinned && !sets && RESUME.state) { // panier non chargé ce cycle : la reprise compte quand même (jamais bloqué sur ce marché)
+    RESUME.state = { ...RESUME.state, pins: (RESUME.state.pins ?? 0) + 1 };
+    await db.from("app_kv").upsert({ key: "multi_resume", value: RESUME.state, updated_at: new Date().toISOString() }, { onConflict: "key" }).then(() => null, () => null);
+  }
+  const revalidated0 = pinned && sets ? await revalidate(m, candles, { ...ctx, trials: trialsOf() }, () => left() > 0, sets, long).catch(() => [] as string[]) : null;
   const mrnd = seeded(cycle * 104729 + 13), ideas: { idea: string; verdict: string }[] = [];
   outer: for (const pr of propose(train, m, insight, { aggressive: A.aggressive, fast })) {
     // B (28/11) : les types d'idées qui échouent sont essayés plus rarement (jamais moins d'une fois sur 10)
@@ -804,7 +819,7 @@ async function runResearch() {
   // RE-VALIDATION (au lieu d'expirer au bout de 14 jours) : les stratégies retenues de ce marché sont rejouées chaque semaine sur
   // l'historique le plus récent ; celles qui ne tiennent plus sont « périmées », les autres (dont les confirmées en réel) restent.
   // Elle passe avant les idées nouvelles : garder les bonnes stratégies à jour compte plus.
-  const revalidated = await revalidate(m, candles, { ...ctx, trials: trialsOf() }, () => left() > BUDGET * 0.25, sets, long).catch(() => [] as string[]);
+  const revalidated = revalidated0 ?? await revalidate(m, candles, { ...ctx, trials: trialsOf() }, () => left() > BUDGET * 0.25, sets, long).catch(() => [] as string[]);
   while (rows.length < RESEARCH_MAX && left() > 0 && tries < RESEARCH_MAX * 5) {
     tries++;
     // moitié améliorations des meilleures, moitié idées nouvelles
@@ -829,7 +844,7 @@ async function runResearch() {
   const learned = await learnFromBots().catch(() => [] as string[]);
   const pilot = await autopilot().catch((e) => `pilote : ${(e as Error).message}`);
   const math = rows.filter((r) => r.origin === "mathématicien");
-  return { market: m.name, tested: rows.length, ...(ext ? { reservoir: { ok: ext.ok, added: ext.added, why: ext.why, budgetMs: BUDGET, ...(ext.check ? { common: ext.check.common, close: ext.check.closeShare, hl: ext.check.hlShare, vol: ext.check.volRatio } : {}) } } : {}), ...(sets ? { multi: { markets: sets.map((x) => x.m.symbol), loadMs, weight: BASKET_LOAD.weight, warm: BASKET_LOAD.warm, fromDb: BASKET_LOAD.fromDb, dbMs: BASKET_LOAD.dbMs, saved: BASKET_LOAD.saved, resumed: RESUME.now, cut: RESUME.cut, judged: multiN, trimmed: multiTrim, msPerPlan: multiN ? Math.round(multiMs / multiN) : null } } : {}), revalidated, promising: rows.filter((r) => r.verdict === "prometteuse").length, math: { regime: insight.regime, proposed: math.length, promising: math.filter((r) => r.verdict === "prometteuse").length }, learned, pilot };
+  return { market: m.name, tested: rows.length, ...(ext ? { reservoir: { ok: ext.ok, added: ext.added, why: ext.why, budgetMs: BUDGET, ...(ext.check ? { common: ext.check.common, close: ext.check.closeShare, hl: ext.check.hlShare, vol: ext.check.volRatio } : {}) } } : {}), ...(sets ? { multi: { markets: sets.map((x) => x.m.symbol), loadMs, weight: BASKET_LOAD.weight, warm: BASKET_LOAD.warm, fromDb: BASKET_LOAD.fromDb, dbMs: BASKET_LOAD.dbMs, saved: BASKET_LOAD.saved, resumed: RESUME.now, cut: RESUME.cut, pinned: RESUME.pinned, pins: RESUME.state?.pins ?? 0, judged: multiN, trimmed: multiTrim, msPerPlan: multiN ? Math.round(multiMs / multiN) : null } } : {}), revalidated, promising: rows.filter((r) => r.verdict === "prometteuse").length, math: { regime: insight.regime, proposed: math.length, promising: math.filter((r) => r.verdict === "prometteuse").length }, learned, pilot };
 }
 
 async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: number) => boolean; extra?: Extra; trials?: number }, more: () => boolean, sets0: MultiSet[] | null = null, long: Candle[] = candles): Promise<string[]> {
@@ -892,7 +907,7 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
   }
   } finally {
     SIM_TOUCH.on = false; RESUME.cut = cut;
-    if (sets0) await resumeSave(cut).catch(() => null);
+    if (sets0) await resumeSave(cut, marketKey(m)).catch(() => null);
   }
   return out;
 }

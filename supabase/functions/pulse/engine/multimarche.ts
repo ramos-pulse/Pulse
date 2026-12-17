@@ -21,6 +21,9 @@ export const MULTI = {
   // complétée que par ses dernières bougies (15m : ≤ 290 bougies = 25 de poids). Au-delà : rechargement complet (dans le budget).
   tailMs: 3 * 86_400_000,
   resumeMax: 60,      // simulations d'une revalidation coupée gardées en base (app_kv « multi_resume »), au plus
+  // 17/12 : une revalidation coupée est reprise sur LE MÊME marché aux cycles perps suivants (même tranche de 6 h), au plus pinMax
+  // fois de suite ; avant, le cycle suivant étudiait un autre marché et écrasait la reprise (diag 17/12 : 6 cycles coupés, 0 jugé)
+  pinMax: 12,
   keepDays: 7,        // ligne de hl_candles_cache non relue depuis keepDays → effacée (marché sorti du panier)
   // 16/12 : le panel du funding relatif (P2) garde ses 8 marchés : le relever changerait le signal des lignes déjà jugées
   fundPanel: 8,
@@ -217,6 +220,17 @@ export function simImport(entries: unknown): number {
     SIM_CACHE.set(e[0], e[1] as Log); n++;
   }
   return n;
+}
+/** 17/12 : état de la reprise gardé dans app_kv « multi_resume » (marché = marketKey du marché étudié, pins = cycles déjà repris). */
+export interface ResumeState { slice?: number; entries?: unknown; market?: string; cut?: boolean; pins?: number }
+/** Marché à reprendre ce cycle : revalidation coupée, même tranche (même photo snapSets), moins de `max` reprises ; sinon null. */
+export function resumePin(v: ResumeState | null | undefined, slice: number, max: number = MULTI.pinMax): string | null {
+  return v?.cut && v.slice === slice && typeof v.market === "string" && (v.pins ?? 0) < max ? v.market : null;
+}
+/** État à écrire après une revalidation : simulations gardées seulement si coupée ; reprises comptées pour le même marché. */
+export function resumeNext(prev: ResumeState | null | undefined, slice: number, market: string, cut: boolean, entries: [string, Log][]): ResumeState {
+  const same = !!prev?.cut && prev.slice === slice && prev.market === market;
+  return { slice, market, cut, pins: cut && same ? (prev!.pins ?? 0) + 1 : 0, entries: cut ? entries : [] };
 }
 function simOnce(c: Candidate, s: MultiSet, m: Market, onMs?: (ms: number) => void): Log {
   const k = simKey(c, m, s.candles, s.ctx), hit = SIM_CACHE.get(k);
