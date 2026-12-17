@@ -1,0 +1,82 @@
+# Sonde (chasseur de données, 17/12/2026) — questions du directeur, débat tour 2 :
+# (1) bougies 15m reconstruites depuis les exécutions Reservoir : début, couverture, contrôle contre candleSnapshot 15m ;
+# (2) carnet d'ordres Reservoir : date de début et taille par mois. Aucun secret, aucune base, aucune écriture.
+name: Sonde bougies 15m
+on:
+  push:
+    branches: ['donnees/**']
+permissions:
+  contents: read
+jobs:
+  sonde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      COINS: BTC,HYPE,ETH,SOL,ZEC,NEAR,XRP,LIT,VVV,PUMP,XMR,ENA
+    steps:
+      - run: pip install -q pandas pyarrow numpy
+      - name: Arborescence Reservoir
+        run: |
+          python3 - <<'PY'
+          import json, re, urllib.request, collections
+          A = "https://huggingface.co/api/datasets/Hydromancer/hyperliquid-reservoir/tree/main/"
+          def tree(p, rec=False):
+              out, url = [], A + p + ("?recursive=true" if rec else "")
+              while url:
+                  r = urllib.request.urlopen(url, timeout=120); out += json.load(r)
+                  m = re.search(r'<([^>]+)>;\s*rel="next"', r.headers.get("Link", "") or ""); url = m.group(1) if m else None
+              return out
+          top = tree("")
+          print("racine :", [x["path"] for x in top])
+          for d in [x["path"] for x in top if x["type"] == "directory"]:
+              fs = [x for x in tree(d, True) if x["type"] == "file"]
+              dates = sorted(set(re.findall(r"20\d\d-\d\d(?:-\d\d)?", " ".join(f["path"] for f in fs))))
+              print(f"\n== {d} : {len(fs)} fichiers, {sum(f.get('size', 0) for f in fs) / 1e9:.1f} Go, dates {dates[:1]} → {dates[-1:]}")
+              for f in fs[:4]: print("   ex.", f["path"], f.get("size"))
+              if "order" in d or "book" in d or d.startswith("fills_perp"):
+                  mo = collections.Counter(); n = collections.Counter()
+                  for f in fs:
+                      m = re.search(r"(20\d\d-\d\d)", f["path"])
+                      if m: mo[m.group(1)] += f.get("size", 0); n[m.group(1)] += 1
+                  for k in sorted(mo): print(f"   {k} : {n[k]} fichiers, {mo[k] / 1e9:.2f} Go")
+          PY
+      - name: Bougies 15m (Reservoir) contre candleSnapshot 15m
+        run: |
+          python3 - <<'PY'
+          import os, json, time, subprocess, urllib.request, pandas as pd, pyarrow.parquet as pq
+          D = "https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir/resolve/main/"
+          C = os.environ["COINS"].split(","); Q = 900_000
+          def dl(p):
+              f = "/tmp/" + p.split("/")[-1]
+              r = subprocess.run(["curl", "-sfL", "--retry", "4", "-m", "900", "-o", f, D + p])
+              return f if r.returncode == 0 else None
+          def bars(day):
+              f = dl(f"fills_perp/hyperliquid/fills_perp_hyperliquid_{day}.parquet")
+              if not f: print("absent", day); return None
+              sz = os.path.getsize(f) / 1e6
+              t = pq.read_table(f, columns=["timestamp", "coin", "size", "price"], filters=[("coin", "in", C)]).to_pandas(); os.remove(f)
+              for k in ("size", "price"): t[k] = t[k].astype(float)
+              t["t"] = pd.to_datetime(t.timestamp, utc=True).astype("int64") // 10**6 // Q * Q
+              t = t.sort_values("timestamp")
+              g = t.groupby(["coin", "t"]).agg(o=("price", "first"), h=("price", "max"), l=("price", "min"), c=("price", "last"), v=("size", "sum"), n=("price", "size")).reset_index()
+              g["v"] = g.v / 2
+              print(f"\n{day} : fichier {sz:.0f} Mo ; bougies 15m présentes sur 96 et exécutions par marché :")
+              print(g.groupby("coin").agg(bougies=("t", "size"), executions=("n", "sum")).reindex(C).fillna(0).astype(int).T.to_string())
+              return g
+          for d in ["2025-11-18", "2026-06-15"]: bars(d)
+          R = pd.concat([b for b in (bars(d) for d in ["2026-12-12", "2026-12-13", "2026-12-14"]) if b is not None])
+          def hl(coin, s, e):
+              body = json.dumps({"type": "candleSnapshot", "req": {"coin": coin, "interval": "15m", "startTime": s, "endTime": e}}).encode()
+              x = json.load(urllib.request.urlopen(urllib.request.Request("https://api.hyperliquid.xyz/info", body, {"Content-Type": "application/json"}), timeout=60))
+              return pd.DataFrame([{"t": int(c["t"]), "hc": float(c["c"]), "hh": float(c["h"]), "hlo": float(c["l"]), "hv": float(c["v"])} for c in x])
+          s = int(pd.Timestamp("2026-12-12", tz="UTC").value // 10**6); e = int(pd.Timestamp("2026-12-15", tz="UTC").value // 10**6) - 1
+          print("\n== contrôle 12–14/12 contre candleSnapshot 15m (288 bougies attendues par marché)")
+          bad = 0
+          for c in C:
+              h = hl(c, s, e); time.sleep(1); b = R[R.coin == c]; j = b.merge(h, on="t")
+              close = (abs(j.c / j.hc - 1) <= 0.0005).mean(); hilo = ((abs(j.h / j.hh - 1) <= 0.002) & (abs(j.l / j.hlo - 1) <= 0.002)).mean()
+              vv = j[(j.hv > 0) & (j.v > 0)]; vol = float((vv.v / vv.hv).median()) if len(vv) else float("nan")
+              miss = len(set(h.t) - set(b.t)); bad += (1 - close) * len(j)
+              print(f"{c} : HL {len(h)}, Reservoir {len(b)}, communes {len(j)}, absentes de Reservoir {miss}, clôture ± 0,05 % {close*100:.2f} %, haut/bas ± 0,2 % {hilo*100:.2f} %, volume × {vol:.3f}")
+          print("part des clôtures hors ± 0,05 % (tous marchés) :", round(bad / max(1, len(R)) * 100, 2), "%")
+          PY
