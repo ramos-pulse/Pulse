@@ -20,10 +20,16 @@ export const MULTI = {
   // 16/12 (bougies en base) : bougies du panier gardées dans la table hl_candles_cache ; une ligne de moins de tailMs n'est
   // complétée que par ses dernières bougies (15m : ≤ 290 bougies = 25 de poids). Au-delà : rechargement complet (dans le budget).
   tailMs: 3 * 86_400_000,
-  resumeMax: 60,      // simulations d'une revalidation coupée gardées en base (app_kv « multi_resume »), au plus
+  resumeMax: 150,     // simulations d'une revalidation coupée gardées en base (app_kv « multi_resume »), au plus
   // 17/12 : une revalidation coupée est reprise sur LE MÊME marché aux cycles perps suivants (même tranche de 6 h), au plus pinMax
   // fois de suite ; avant, le cycle suivant étudiait un autre marché et écrasait la reprise (diag 17/12 : 6 cycles coupés, 0 jugé)
   pinMax: 12,
+  // 17/12 (débit du chercheur) : part du budget de calcul donnée aux réglages en attente et à la revalidation reprise ; le reste
+  // va aux réglages nouveaux (avant : tout le budget ou la recherche arrêtée au premier panier qui ne tenait pas)
+  pinShare: 0.7,
+  pendingMax: 3,       // réglages nouveaux en attente d'être jugés sur le panier (par marché étudié)
+  loadParallel: 4,     // marchés du panier chargés en même temps (même poids Hyperliquid : seule l'attente change)
+  saveEveryMs: 6 * 3_600_000, // ligne de hl_candles_cache réécrite seulement si elle a ce retard (avant : à chaque cycle, ~2,9 Mo)
   keepDays: 7,        // ligne de hl_candles_cache non relue depuis keepDays → effacée (marché sorti du panier)
   // 16/12 : le panel du funding relatif (P2) garde ses 8 marchés : le relever changerait le signal des lignes déjà jugées
   fundPanel: 8,
@@ -222,15 +228,37 @@ export function simImport(entries: unknown): number {
   return n;
 }
 /** 17/12 : état de la reprise gardé dans app_kv « multi_resume » (marché = marketKey du marché étudié, pins = cycles déjà repris). */
-export interface ResumeState { slice?: number; entries?: unknown; market?: string; cut?: boolean; pins?: number }
+export interface ResumeState { slice?: number; entries?: unknown; market?: string; cut?: boolean; pins?: number; pending?: Pending[] }
+/** 17/12 : réglage nouveau qui mérite le panier mais n'a pas tenu dans le cycle ; jugé aux cycles suivants (o = origine). */
+export interface Pending { c: Candidate; o: string }
+/** Met un réglage en attente (sans doublon, au plus MULTI.pendingMax). Rend true s'il a été ajouté. */
+export function queuePending(q: Pending[], c: Candidate, o: string, max: number = MULTI.pendingMax): boolean {
+  const k = candidateKey(c);
+  if (q.length >= max || q.some((x) => candidateKey(x.c) === k)) return false;
+  q.push({ c, o });
+  return true;
+}
 /** Marché à reprendre ce cycle : revalidation coupée, même tranche (même photo snapSets), moins de `max` reprises ; sinon null. */
 export function resumePin(v: ResumeState | null | undefined, slice: number, max: number = MULTI.pinMax): string | null {
-  return v?.cut && v.slice === slice && typeof v.market === "string" && (v.pins ?? 0) < max ? v.market : null;
+  const open = (v?.cut && v.slice === slice) || !!v?.pending?.length; // 17/12 : des réglages en attente suffisent, toute tranche
+  return open && typeof v!.market === "string" && (v!.pins ?? 0) < max ? v!.market : null;
 }
 /** État à écrire après une revalidation : simulations gardées seulement si coupée ; reprises comptées pour le même marché. */
-export function resumeNext(prev: ResumeState | null | undefined, slice: number, market: string, cut: boolean, entries: [string, Log][]): ResumeState {
-  const same = !!prev?.cut && prev.slice === slice && prev.market === market;
-  return { slice, market, cut, pins: cut && same ? (prev!.pins ?? 0) + 1 : 0, entries: cut ? entries : [] };
+export function resumeNext(prev: ResumeState | null | undefined, slice: number, market: string, cut: boolean, entries: [string, Log][], pending: Pending[] = []): ResumeState {
+  const open = cut || pending.length > 0, same = !!(prev?.cut || prev?.pending?.length) && prev!.market === market && (prev!.slice === slice || !!prev!.pending?.length);
+  return { slice, market, cut, pins: open && same ? (prev!.pins ?? 0) + 1 : 0, entries: open ? entries : [], pending: pending.slice(0, MULTI.pendingMax) };
+}
+/** 17/12 : la ligne hl_candles_cache doit-elle être réécrite ? Chargée en entier (jamais en base), ou en base avec saveEveryMs de retard. */
+export function cacheStale(h: { candles: readonly Candle[]; dirty?: boolean; dbLast?: number }, every: number = MULTI.saveEveryMs): boolean {
+  if (!h.dirty || !h.candles.length) return false;
+  return h.dbLast == null || h.candles.at(-1)!.t - h.dbLast >= every;
+}
+/** 17/12 : applique `fn` à chaque élément, au plus `n` à la fois ; résultats dans l'ordre des éléments. */
+export async function mapLimit<T, R>(items: readonly T[], n: number, fn: (x: T, i: number) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length); let next = 0;
+  const worker = async () => { while (next < items.length) { const i = next++; out[i] = await fn(items[i]!, i); } };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(n, items.length)) }, worker));
+  return out;
 }
 function simOnce(c: Candidate, s: MultiSet, m: Market, onMs?: (ms: number) => void): Log {
   const k = simKey(c, m, s.candles, s.ctx), hit = SIM_CACHE.get(k);
