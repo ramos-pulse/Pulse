@@ -16,6 +16,7 @@ jobs:
     steps:
       - run: pip install -q pandas pyarrow numpy
       - name: Arborescence Reservoir
+        if: false
         run: |
           python3 - <<'PY'
           import json, re, urllib.request, collections
@@ -56,7 +57,7 @@ jobs:
               sz = os.path.getsize(f) / 1e6
               t = pq.read_table(f, columns=["timestamp", "coin", "size", "price"], filters=[("coin", "in", C)]).to_pandas(); os.remove(f)
               for k in ("size", "price"): t[k] = t[k].astype(float)
-              t["t"] = pd.to_datetime(t.timestamp, utc=True).astype("int64") // 10**6 // Q * Q
+              t["t"] = (pd.to_datetime(t.timestamp, utc=True).dt.floor("15min") - pd.Timestamp(0, tz="UTC")) // pd.Timedelta(milliseconds=1)
               t = t.sort_values("timestamp")
               g = t.groupby(["coin", "t"]).agg(o=("price", "first"), h=("price", "max"), l=("price", "min"), c=("price", "last"), v=("size", "sum"), n=("price", "size")).reset_index()
               g["v"] = g.v / 2
@@ -78,5 +79,7 @@ jobs:
               vv = j[(j.hv > 0) & (j.v > 0)]; vol = float((vv.v / vv.hv).median()) if len(vv) else float("nan")
               miss = len(set(h.t) - set(b.t)); bad += (1 - close) * len(j)
               print(f"{c} : HL {len(h)}, Reservoir {len(b)}, communes {len(j)}, absentes de Reservoir {miss}, clôture ± 0,05 % {close*100:.2f} %, haut/bas ± 0,2 % {hilo*100:.2f} %, volume × {vol:.3f}")
+          f = dl("candles_1m/candles_1m_2026-12-14.parquet"); k = pq.read_table(f).to_pandas()
+          print("\n== candles_1m : colonnes", list(k.columns), "lignes", len(k)); print(k.head(3).to_string())
           print("part des clôtures hors ± 0,05 % (tous marchés) :", round(bad / max(1, len(R)) * 100, 2), "%")
           PY
