@@ -13,13 +13,14 @@ import { hlAccount, hlAgents, hlCredentials, hlMarkets, hlMids, hlOpenOrders, hl
 import { currentValue, getWalletAddress, liquidate, runTick } from "./engine/spot.ts";
 import { SOL_MINT, USDC_MINT, tradable, formOf, FORM, PLAN_RISK, AGGR_LEVELS, perpsConfigNote, AGGRESSIVE, BREAKER_STEPS, dayKey, effectiveAggr, LEVERAGES, marketFilter, type Candle, migratePositions, NERVE_LEVELS, PARTIAL, VAULT_STEPS, backtest, backtestRsi, loadConfig, loadMemory, loadPerpsConfig, PERPS_ASSETS, PERPS_RULES, PRESETS, RISK, RULES, sanitizeRsi, sanitizeTrend, STRATEGY, TOKENS, researchSide, EXTRA_SOFT, allTokens, setExtraTokens, perpsMarkets, setPerpsMarkets, PERPS_PLANS_MAX, type PerpsMarket, type TokenInfo, type Memory, type Interval, type Params, type PerpsPlan, type RsiParams, type SpotPlan } from "./engine/strategy.ts";
 import { candidateKey, setExitBias, describe, evaluate, mutate, randomCandidate, seeded, simulate, tempo, type Candidate, type Evaluation, type Market, pickMarket, recordCycle, trialsFor, familyWeights, mathShare, emptyStats, marketKey, type ResearchStats, FAMILIES, type Family, recordIdeas, ideaChance, MATH_GRID } from "./engine/research.ts";
+import { lockedMarkets, type Lock } from "./engine/chercheurGha.ts"; // 20/12 (P-A)
 import { DbStore, notify, pushHook, type BotKind, type BotState } from "./store.ts";
 import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffordable, jupTokens, arbScan, bestPools, FRESH, freshCandidates, freshRefusal, impersonates, rankSelection, SELECT, selectionCandidates } from "./engine/agents.ts";
 import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webpush.ts";
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
 import { MULTI, SIM_TOUCH, cacheStale, mapLimit, queuePending, resumeNext, resumePin, type Pending, type ResumeState, adoptBasket, applyPlans, cacheBars, fitCount, mergeTail, packCandles, planBasketLoad, simExport, simImport, snapSets, unpackCandles, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
-import { GATE, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
+import { GATE, demoteStrict, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
 import { BOT1, bot1Agent, tickKinds } from "./engine/bot1.ts";
@@ -355,7 +356,7 @@ async function backtestMarket(i: number) {
 
 // ------------------------------------------------------------------ agent chercheur
 type LiveStats = { trades: number; wins: number; pnlUsd: number; profitFactor: number; confirmed: boolean; failed: boolean; lastAt: string; sqn?: number; demoted?: boolean }; // demoted (13/12) : déclassé (R cumulé < −5 R dès 10 trades, PF < 0,8 dès 20) // sqn (30/11) : qualité en réel (Van Tharp)
-type ResearchRow = { id: number; created_at: string; market: string; product: string; symbol?: string | null; interval?: string | null; kind: "spot" | "perps"; family: Candidate["family"]; params: Candidate["params"]; train: Record<string, number>; test: Record<string, number>; score: number; verdict: string; why: string; live?: LiveStats | null; origin?: string | null; rationale?: string | null; validated_at?: string | null };
+type ResearchRow = { id: number; key?: string | null; created_at: string; market: string; product: string; symbol?: string | null; interval?: string | null; kind: "spot" | "perps"; family: Candidate["family"]; params: Candidate["params"]; train: Record<string, number>; test: Record<string, number>; score: number; verdict: string; why: string; live?: LiveStats | null; origin?: string | null; rationale?: string | null; validated_at?: string | null };
 
 // ------------------------------------------------------------------ apprentissage croisé : le chercheur apprend des vrais trades des bots
 // 6 trades réels minimum avant de confirmer ou d'abandonner une stratégie (4, c'était trop peu : la chance pouvait trancher)
@@ -388,6 +389,7 @@ async function learnFromBots(): Promise<string[]> {
     const { data: rows } = await db.from("research").select("*").eq("id", id).limit(1);
     const row = rows?.[0] as ResearchRow | undefined;
     if (!row) continue;
+    if (!live.demoted && demoteStrict(row) && demoted(e.pnl, e.rs, true)) live.demoted = true; // 20/12 (tour 4) : ligne Actions → −5 R dès le 1er trade, PF < 0,8 dès 15
     live.failed = liveFailed(live.failed, !!live.demoted, (row.test as { gate?: number } | null)?.gate); // 13/12 : nouvelle porte → seul le déclassement retire du réel
     if (live.demoted) live.confirmed = false; // déclassé → retiré du réel (une variante proche repasse par le papier)
     const patch: Record<string, unknown> = { live };
@@ -718,13 +720,19 @@ async function runResearch() {
   const pool = fast && cycle % 3 !== 0 ? pool0.filter((x) => x.interval === "15m") : pool0;
   // 28/11 : marché choisi selon le retard (le moins récemment étudié d'abord) et la réussite passée (voir pickMarket)
   const stats = await loadResearchStats();
+  // 20/12 (P-A) : chercheur sur GitHub Actions — ses essais comptent pour la chance ; ses marchés lui sont laissés tant qu'il tient
+  // le verrou (app_kv « research_lock ») : jamais deux chercheurs sur le même marché
+  const { data: ghaKv } = await db.from("app_kv").select("key, value").in("key", ["research_trials_gha", "research_lock"]).then((x) => x, () => ({ data: null }));
+  const ghaTrials = ((ghaKv ?? []) as { key: string; value: unknown }[]).find((x) => x.key === "research_trials_gha")?.value as Record<string, number> | undefined ?? null;
+  const ghaBusy = lockedMarkets(((ghaKv ?? []) as { key: string; value: unknown }[]).find((x) => x.key === "research_lock")?.value as Lock | undefined, Date.now());
   // 17/12 : une revalidation de panier coupée au cycle perps précédent est reprise sur le même marché (même tranche de 6 h, au
   // plus MULTI.pinMax fois), sauf aux cycles du financement (sans panier). Avant : un autre marché, reprise écrasée, rien jugé.
   if (side === "perps") await resumeLoad().catch(() => null);
   const pin = side === "perps" && !cyclePlan(cycle, historyOf("perps", "1h")).funding ? resumePin(RESUME.state, Math.floor(Date.now() / MULTI.cacheMs)) : null;
   const pinned = pin ? base.find((x) => marketKey(x) === pin) : undefined;
   RESUME.pinned = !!pinned;
-  const m = pinned ?? pickMarket(pool.length ? pool : pool0, stats, Date.now(), seeded(cycle * 31 + 7), (x) => (x.kind === "spot" && x.interval === "15m" && isCheap(x.symbol) ? CHEAP.priority15m : 1));
+  const free = (xs: Market[]) => { const f = xs.filter((x) => !ghaBusy.has(marketKey(x))); return f.length ? f : xs; }; // 20/12 (P-A)
+  const m = pinned ?? pickMarket(free(pool.length ? pool : pool0), stats, Date.now(), seeded(cycle * 31 + 7), (x) => (x.kind === "spot" && x.interval === "15m" && isCheap(x.symbol) ? CHEAP.priority15m : 1));
   const skip = async (note: string) => { recordCycle(stats, m, [], Date.now()); await saveResearchStats(stats); return { market: m.name, tested: 0, note }; }; // compté comme visité : pas de boucle sur un marché indisponible
   let candles;
   try { candles = await getCandles(m.product, m.interval, historyOf(m.kind, m.interval)); }
@@ -754,11 +762,11 @@ async function runResearch() {
   const loadMs = Math.round(performance.now() - tLoad);
   const [{ data: known }, { data: best }] = await Promise.all([
     db.from("research").select("key").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval).limit(20000),
-    db.from("research").select("*").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval).order("score", { ascending: false }).limit(6),
+    db.from("research").select("*").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval).not("key", "like", "gha|%").order("score", { ascending: false }).limit(6), // 20/12 (P-A) : parents de Supabase seulement
   ]);
   const seen = new Set<string>((known ?? []).map((r: { key: string }) => r.key));
   // 13/12 (sélection sans hasard) : nombre de variantes déjà essayées sur ce marché ; le seuil du test monte avec lui
-  const trialsOf = () => trialsFor(stats, m, seen.size); // 20/12 (T-H) : essais cumulés, sans oubli
+  const trialsOf = () => trialsFor(stats, m, seen.size, ghaTrials); // 20/12 (T-H) : essais cumulés, sans oubli ; P-A : + essais Actions
   const parents: Candidate[] = (best ?? []).filter((r: { score: number }) => r.score > 0)
     .map((r: ResearchRow) => ({ market: r.market, product: r.product, symbol: m.symbol, kind: r.kind, interval: m.interval, family: r.family, params: r.params }));
   const rnd = seeded(cycle * 7919 + Date.now() % 1000);
@@ -883,15 +891,15 @@ async function runResearch() {
 
 async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: number) => boolean; extra?: Extra; trials?: number }, more: () => boolean, sets0: MultiSet[] | null = null, long: Candle[] = candles): Promise<string[]> {
   const before = new Date(Date.now() - REVALIDATE.everyDays * 86_400_000).toISOString();
-  const { data } = await db.from("research").select("*").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval)
+  const { data } = await db.from("research").select("*").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval).not("key", "like", "gha|%") // 20/12 (P-A) : une ligne Actions (365 jours) n'est pas rejugée sur 52 jours
     .neq("verdict", "rejetée").or(`validated_at.is.null,validated_at.lt.${before}`).order("score", { ascending: false }).limit(40);
   const paperBefore = new Date(Date.now() - PAPER.days * 86_400_000).toISOString(); // une stratégie au papier est revérifiée dès 3 jours
-  const { data: paper } = await db.from("research").select("*").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval)
+  const { data: paper } = await db.from("research").select("*").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval).not("key", "like", "gha|%")
     .in("verdict", ["prometteuse", "à surveiller"]).is("validated_at", null).lt("created_at", paperBefore).order("score", { ascending: false }).limit(40);
   const onPaper0 = ((paper ?? []) as ResearchRow[]).filter(doubtful).slice(0, REVALIDATE.perCycle); // 30/11 : tout réglage douteux en rodage, pas seulement « rebond »
   // 13/12 (sélection sans hasard) : d'abord les lignes jugées avec l'ancienne porte (transition : les plans réels actuels sont
   // rejugés), puis les « prometteuses » dont le papier n'est pas encore validé (revues tous les PAPER.days jours)
-  const { data: gate } = await db.from("research").select("*").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval)
+  const { data: gate } = await db.from("research").select("*").eq("product", m.product).eq("kind", m.kind).eq("interval", m.interval).not("key", "like", "gha|%")
     .in("verdict", ["prometteuse", "à surveiller"]).order("score", { ascending: false }).limit(60);
   // 14/12 : une grille jugée avec l'ancien rejeu (gridStale) est rejugée en premier, comme une ligne de l'ancienne porte
   const oldGate = (r: ResearchRow) => r.test.gate !== GATE.v || gridStale(r.family, r.test);

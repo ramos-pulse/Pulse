@@ -1,0 +1,138 @@
+# P-A (20/12, brainstorming tour 2, unanimité) : CHERCHEUR SUR GITHUB ACTIONS — PROPOSITION non installée.
+# Même code de jugement que Supabase (engine/research.ts : evaluate, porte v2, chance avec les essais cumulés T-H), sur ~365 jours
+# de bougies 15m : Hydromancer Reservoir (candles_1m, CC BY 4.0, lu directement, rien en base : C-F) joint à candleSnapshot.
+# Verrou app_kv « research_lock » (55 min) : pendant ce temps, Supabase laisse ces marchés au chercheur Actions.
+# Écrit seulement : lignes research (clé « gha|… », origin gha, ON CONFLICT DO NOTHING) et le compteur d'essais
+# app_kv « research_trials_gha » (additif). 20/12 (étape 2) : les lignes gha sont revalidées ici avec leur papier (trades après la date
+# de gel, frais × 2) ; une ligne gha ne pilote qu'après ce papier (gatePassed), exactement comme une ligne Supabase.
+# Journal : comptes de bougies, contrôles, nombre d'essais — aucun résultat chiffré (dépôt public).
+name: Chercheur (Actions, proposition)
+on:
+  workflow_dispatch:
+    inputs:
+      plans:
+        description: "C-G : n° de plans (research.id) relus UNE fois sur l'historique long, séparés par des virgules (vide = aucun)"
+        required: false
+        default: ""
+  schedule:
+    - cron: "17 * * * *"
+concurrency:
+  group: chercheur
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  chercheur:
+    runs-on: ubuntu-latest
+    timeout-minutes: 58
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+      PLANS: ${{ inputs.plans }}
+    steps:
+      - name: Début
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.62.10
+      - name: Python (venv)
+        # 20/12 (tour 4, sonde du chasseur) : pip --user + python3 -I = pyarrow introuvable ; un venv garde l'isolement (-I) ET les paquets
+        run: python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "pandas>=2.1" "pyarrow>=14"
+      - name: Connexion et verrou
+        id: lock
+        run: |
+          set -euo pipefail
+          supabase link --project-ref "$PROJECT_REF" --password "$PGPASSWORD" >/dev/null 2>&1 || true
+          URL=$(cat supabase/.temp/pooler-url 2>/dev/null || true)
+          [ -z "$URL" ] && URL="postgresql://postgres.$PROJECT_REF@aws-0-eu-central-1.pooler.supabase.com:5432/postgres"
+          URL=$(echo "$URL" | sed 's/:\[YOUR-PASSWORD\]//')
+          echo "::add-mask::$URL"; echo "URL=$URL" >> "$GITHUB_ENV"
+          # marchés du run : ceux du bot (hl_markets), XMR et « outcome » exclus, 12 au plus (même règle que ghaCoins)
+          COINS=$(psql "$URL" -X -At -v ON_ERROR_STOP=1 -c "select string_agg(a, ',' order by n) from (select m->>'asset' a, n from app_kv, jsonb_array_elements(value->'markets') with ordinality x(m, n) where key = 'hl_markets' and m->>'asset' <> 'XMR' and m->>'asset' not like '#%' order by n limit 12) s")
+          [ -n "$COINS" ] || { echo "aucun marché"; exit 1; }
+          echo "COINS=$COINS" >> "$GITHUB_ENV"
+          # verrou pris seulement s'il est absent ou expiré (une seule requête)
+          GOT=$(psql "$URL" -X -At -v ON_ERROR_STOP=1 -v coins="$COINS" <<'SQL'
+          insert into app_kv (key, value, updated_at)
+            select 'research_lock', jsonb_build_object('until', to_char((now() + interval '55 minutes') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+              'markets', (select jsonb_agg('hl:' || c || '|perps|15m') from unnest(string_to_array(:'coins', ',')) c)), now()
+          on conflict (key) do update set value = excluded.value, updated_at = now()
+            where (app_kv.value->>'until')::timestamptz < now()
+          returning 1;
+          SQL
+          )
+          if [ "$GOT" = "1" ]; then echo "ok=1" >> "$GITHUB_OUTPUT"; echo "verrou pris"; else echo "verrou tenu par un autre run : rien à faire"; fi
+      - name: Export de la base
+        if: steps.lock.outputs.ok == '1'
+        run: |
+          set -euo pipefail
+          mkdir -p in out
+          psql "$URL" -X -At -v ON_ERROR_STOP=1 -v plans="$PLANS" > in/db.json <<'SQL'
+          with mk as (select m->>'candles' p from app_kv, jsonb_array_elements(value->'markets') m where key = 'hl_markets'),
+               r as (select * from research where kind = 'perps' and interval = '15m' and product in (select p from mk))
+          select json_build_object(
+            'markets', (select value->'markets' from app_kv where key = 'hl_markets'),
+            'tca', (select value from app_kv where key = 'tca'),
+            'stats', (select value from app_kv where key = 'research_stats'),
+            'gha', (select value from app_kv where key = 'research_trials_gha'),
+            'seen', coalesce((select json_object_agg(product, ks) from (select product, json_agg(key) ks from r where key like 'gha|%' group by product) s), '{}'),
+            'parents', coalesce((select json_object_agg(product, ps) from (select product, json_agg(json_build_object('family', family, 'params', params)) ps
+                from (select product, family, params, row_number() over (partition by product order by score desc) k from r where score > 0) z where k <= 6 group by product) s), '{}'),
+            'reval', coalesce((select json_object_agg(product, xs) from (select product, json_agg(json_build_object('id', id, 'key', key, 'family', family, 'params', params, 'verdict', verdict,
+                'test', test, 'created_at', created_at, 'validated_at', validated_at, 'live', live)) xs from r where key like 'gha|%' and verdict in ('prometteuse', 'à surveiller') group by product) s), '{}'),
+            'forced', coalesce((select json_agg(json_build_object('id', id, 'product', product, 'family', family, 'params', params, 'created_at', created_at)) from research
+                where :'plans' <> '' and id = any (string_to_array(:'plans', ',')::bigint[])), '[]'));
+          SQL
+          echo "export : $(wc -c < in/db.json) octets"
+      - name: Cache Reservoir 15m
+        if: steps.lock.outputs.ok == '1'
+        uses: actions/cache@v4
+        with:
+          path: ~/reservoir15m-v2
+          # 20/12 (tour 4) : v2 = tranches en millisecondes ; un ancien cache (horodatage en secondes) n'est jamais relu
+          key: reservoir-15m-v2-${{ github.run_id }}
+          restore-keys: reservoir-15m-v2-
+      - name: Bougies Reservoir 15m
+        if: steps.lock.outputs.ok == '1'
+        run: /tmp/v/bin/python -I scripts/reservoir15m.py ~/reservoir15m-v2 in "$COINS"
+      - name: Recherche
+        if: steps.lock.outputs.ok == '1'
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock @solana/kit@^2.1.0 >/dev/null 2>&1 || true
+          export BUDGET_MS=$(( (50 * 60 - ($(date +%s) - JOB_START)) * 1000 ))
+          node --experimental-strip-types --no-warnings scripts/chercheur.ts in out
+      - name: Écriture
+        if: steps.lock.outputs.ok == '1'
+        run: |
+          set -euo pipefail
+          psql "$URL" -X -v ON_ERROR_STOP=1 -v trials="$(cat out/trials.json)" <<'SQL'
+          \pset footer off
+          begin;
+          create temp table j (doc jsonb);
+          \copy j from 'out/rows.jsonl' with (format csv, quote e'\x01', delimiter e'\x02')
+          insert into research (key, market, product, symbol, interval, kind, family, params, train, test, score, verdict, why, origin, rationale)
+            select doc->>'key', doc->>'market', doc->>'product', doc->>'symbol', doc->>'interval', doc->>'kind', doc->>'family', doc->'params',
+                   doc->'train', doc->'test', (doc->>'score')::float8, doc->>'verdict', doc->>'why', 'gha', doc->>'rationale'
+            from j where doc->>'key' like 'gha|%'
+          on conflict (key) do nothing;
+          -- 20/12 (P-A étape 2) : revalidation et papier des lignes gha (jamais une ligne Supabase : filtre sur la clé)
+          create temp table u (doc jsonb);
+          \copy u from 'out/updates.jsonl' with (format csv, quote e'\x01', delimiter e'\x02')
+          update research r set validated_at = (u.doc->>'validated_at')::timestamptz, train = u.doc->'train', test = u.doc->'test',
+                 score = (u.doc->>'score')::float8, verdict = u.doc->>'verdict', why = coalesce(u.doc->>'why', r.why)
+            from u where r.id = (u.doc->>'id')::bigint and r.key like 'gha|%';
+          insert into app_kv (key, value, updated_at) values ('research_trials_gha', :'trials'::jsonb, now())
+          on conflict (key) do update set updated_at = now(), value = (
+            select coalesce(jsonb_object_agg(k, coalesce((app_kv.value->>k)::float8, 0) + coalesce((excluded.value->>k)::float8, 0)), '{}'::jsonb)
+            from (select jsonb_object_keys(app_kv.value) k union select jsonb_object_keys(excluded.value)) s);
+          commit;
+          SQL
+      - name: Verrou rendu
+        if: always() && steps.lock.outputs.ok == '1'
+        run: psql "$URL" -X -At -c "update app_kv set value = value || jsonb_build_object('until', to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')), updated_at = now() where key = 'research_lock'"
