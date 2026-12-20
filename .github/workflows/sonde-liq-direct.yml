@@ -14,4 +14,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install websockets==13.1 pandas==2.2.3 pyarrow==17.0.0
-      - run: python -I scripts/sondes/liq_direct3.py 600
+      - run: python -I scripts/sondes/liq_direct4.py 720
