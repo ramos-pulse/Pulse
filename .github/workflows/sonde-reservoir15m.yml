@@ -17,10 +17,10 @@ jobs:
         run: git checkout origin/proposition/2026-12-20-chercheur-gha -- scripts supabase/functions/pulse/engine && cp -r sonde /tmp/sonde
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: pip install -q pandas pyarrow
+      - run: python3 -m venv /tmp/v && /tmp/v/bin/pip install -q pandas pyarrow
       - name: Schéma candles_1m
-        run: python3 -I /tmp/sonde/schema.py
+        run: /tmp/v/bin/python -I /tmp/sonde/schema.py
       - name: Regroupement 15m (script tel quel)
-        run: python3 -I scripts/reservoir15m.py ~/r15 in "BTC,ETH,SOL,HYPE,DOGE,XMR"
+        run: /tmp/v/bin/python -I scripts/reservoir15m.py ~/r15 in "BTC,ETH,SOL,HYPE,DOGE,XMR"
       - name: Contrôle candleSnapshot et trous
         run: node --experimental-strip-types --no-warnings /tmp/sonde/check.ts in "BTC,ETH,SOL,HYPE,DOGE"
