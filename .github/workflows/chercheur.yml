@@ -83,7 +83,8 @@ jobs:
           mkdir -p in out
           psql "$URL" -X -At -v ON_ERROR_STOP=1 -v plans="$PLANS" > in/db.json <<'SQL'
           with mk as (select m->>'candles' p from app_kv, jsonb_array_elements(value->'markets') m where key = 'hl_markets'),
-               r as (select * from research where kind = 'perps' and interval = '15m' and product in (select p from mk))
+               -- 20/12 (T-I) : + les lignes gha « funding relatif » en 1 h (C-H), pour ne jamais les rejuger et pour leur papier
+               r as (select * from research where kind = 'perps' and (interval = '15m' or (interval = '1h' and key like 'gha|%' and family = 'fundrel')) and product in (select p from mk))
           select json_build_object(
             'markets', (select value->'markets' from app_kv where key = 'hl_markets'),
             'tca', (select value from app_kv where key = 'tca'),
@@ -106,6 +107,13 @@ jobs:
           # 20/12 (tour 4) : v2 = tranches en millisecondes ; un ancien cache (horodatage en secondes) n'est jamais relu
           key: reservoir-15m-v2-${{ github.run_id }}
           restore-keys: reservoir-15m-v2-
+      - name: Cache funding horaire (C-H)
+        if: steps.lock.outputs.ok == '1'
+        uses: actions/cache@v4
+        with:
+          path: ~/funding-v1
+          key: funding-v1-${{ github.run_id }}
+          restore-keys: funding-v1-
       - name: Bougies Reservoir 15m
         if: steps.lock.outputs.ok == '1'
         run: /tmp/v/bin/python -I scripts/reservoir15m.py ~/reservoir15m-v2 in "$COINS"
@@ -115,12 +123,12 @@ jobs:
           set -euo pipefail
           npm install --no-save --no-package-lock @solana/kit@^2.1.0 >/dev/null 2>&1 || true
           export BUDGET_MS=$(( (50 * 60 - ($(date +%s) - JOB_START)) * 1000 ))
-          node --experimental-strip-types --no-warnings scripts/chercheur.ts in out
+          FUNDING_DIR="$HOME/funding-v1" node --experimental-strip-types --no-warnings scripts/chercheur.ts in out
       - name: Écriture
         if: steps.lock.outputs.ok == '1'
         run: |
           set -euo pipefail
-          psql "$URL" -X -v ON_ERROR_STOP=1 -v trials="$(cat out/trials.json)" <<'SQL'
+          psql "$URL" -X -v ON_ERROR_STOP=1 -v trials="$(cat out/trials.json)" -v tstats="$(cat out/tstats.json)" <<'SQL'
           \pset footer off
           begin;
           create temp table j (doc jsonb);
@@ -139,6 +147,13 @@ jobs:
           insert into app_kv (key, value, updated_at) values ('research_trials_gha', :'trials'::jsonb, now())
           on conflict (key) do update set updated_at = now(), value = (
             select coalesce(jsonb_object_agg(k, coalesce((app_kv.value->>k)::float8, 0) + coalesce((excluded.value->>k)::float8, 0)), '{}'::jsonb)
+            from (select jsonb_object_keys(app_kv.value) k union select jsonb_object_keys(excluded.value)) s);
+          -- 20/12 (T-J) : t de chaque essai, par marché et par classe de 0,5 (additif, sans effet sur la porte)
+          insert into app_kv (key, value, updated_at) values ('research_t_gha', :'tstats'::jsonb, now())
+          on conflict (key) do update set updated_at = now(), value = (
+            select coalesce(jsonb_object_agg(k, (
+              select coalesce(jsonb_object_agg(b, coalesce((app_kv.value->k->>b)::float8, 0) + coalesce((excluded.value->k->>b)::float8, 0)), '{}'::jsonb)
+              from (select jsonb_object_keys(coalesce(app_kv.value->k, '{}'::jsonb)) b union select jsonb_object_keys(coalesce(excluded.value->k, '{}'::jsonb))) bb)), '{}'::jsonb)
             from (select jsonb_object_keys(app_kv.value) k union select jsonb_object_keys(excluded.value)) s);
           commit;
           SQL
