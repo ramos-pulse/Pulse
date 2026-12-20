@@ -20,7 +20,7 @@ import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webp
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
 import { MULTI, SIM_TOUCH, cacheStale, mapLimit, queuePending, resumeNext, resumePin, type Pending, type ResumeState, adoptBasket, applyPlans, cacheBars, fitCount, mergeTail, packCandles, planBasketLoad, simExport, simImport, snapSets, unpackCandles, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
-import { GATE, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
+import { GATE, demoteStrict, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
 import { BOT1, bot1Agent, tickKinds } from "./engine/bot1.ts";
@@ -356,7 +356,7 @@ async function backtestMarket(i: number) {
 
 // ------------------------------------------------------------------ agent chercheur
 type LiveStats = { trades: number; wins: number; pnlUsd: number; profitFactor: number; confirmed: boolean; failed: boolean; lastAt: string; sqn?: number; demoted?: boolean }; // demoted (13/12) : déclassé (R cumulé < −5 R dès 10 trades, PF < 0,8 dès 20) // sqn (30/11) : qualité en réel (Van Tharp)
-type ResearchRow = { id: number; created_at: string; market: string; product: string; symbol?: string | null; interval?: string | null; kind: "spot" | "perps"; family: Candidate["family"]; params: Candidate["params"]; train: Record<string, number>; test: Record<string, number>; score: number; verdict: string; why: string; live?: LiveStats | null; origin?: string | null; rationale?: string | null; validated_at?: string | null };
+type ResearchRow = { id: number; key?: string | null; created_at: string; market: string; product: string; symbol?: string | null; interval?: string | null; kind: "spot" | "perps"; family: Candidate["family"]; params: Candidate["params"]; train: Record<string, number>; test: Record<string, number>; score: number; verdict: string; why: string; live?: LiveStats | null; origin?: string | null; rationale?: string | null; validated_at?: string | null };
 
 // ------------------------------------------------------------------ apprentissage croisé : le chercheur apprend des vrais trades des bots
 // 6 trades réels minimum avant de confirmer ou d'abandonner une stratégie (4, c'était trop peu : la chance pouvait trancher)
@@ -389,6 +389,7 @@ async function learnFromBots(): Promise<string[]> {
     const { data: rows } = await db.from("research").select("*").eq("id", id).limit(1);
     const row = rows?.[0] as ResearchRow | undefined;
     if (!row) continue;
+    if (!live.demoted && demoteStrict(row) && demoted(e.pnl, e.rs, true)) live.demoted = true; // 20/12 (tour 4) : ligne Actions → −5 R dès le 1er trade, PF < 0,8 dès 15
     live.failed = liveFailed(live.failed, !!live.demoted, (row.test as { gate?: number } | null)?.gate); // 13/12 : nouvelle porte → seul le déclassement retire du réel
     if (live.demoted) live.confirmed = false; // déclassé → retiré du réel (une variante proche repasse par le papier)
     const patch: Record<string, unknown> = { live };
