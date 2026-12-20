@@ -640,6 +640,7 @@ export interface Memory {
   live?: { price: number; pnlPct: number; at: number }; // dernier prix vu de la position (affiché dans l'app)
   brain?: import("./brain.ts").Brain;
   positions?: Record<string, Position>; // toutes les positions ouvertes
+  essai?: import("./essai.ts").EssaiState; // 20/12 (décision A) : essai réel à mise minimale (somme réalisée, arrêt)
   grids?: import("./grilleReel.ts").GridLive[]; gridHist?: import("./grilleReel.ts").GridHistory[]; gridTries?: Record<string, number>; gridDemoted?: number[]; // 14/12 : grille en réel (v2)
   vault?: number;            // coffre à gains (USD) : jamais retradé
   curve?: { t: number; v: number }[]; // courbe du capital (un point par heure, 30 jours)

@@ -21,6 +21,7 @@ import {
 } from "./hyperliquid.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, EDGE_FAMILIES, FAMILY_NAMES, expectedMove, needsFunding, needsOi, needsFundBasket, runnerStop, keepStop, RUNNER, type FundingParams } from "./setups.ts";
 import { planIdOf } from "./selection.ts";
+import { ESSAI, essaiActive, essaiRecord, essaiSizing, essaiSync, isEssai } from "./essai.ts";
 import { multiBlocked, multiMark } from "./multimarche.ts";
 import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, snapPush, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, reculR, reculSignal, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
 
@@ -240,6 +241,9 @@ export async function runHlTick(admin: Admin): Promise<string> {
   const { level, cooled } = coolAggr(effectiveAggr(cfg), mem.brain?.streak), L = AGGR_LEVELS[level]!; // 29/11 : « Normal » après 3 pertes d'affilée
   const aggressive = level >= AGGR_AGGRESSIVE;
   const patch: Partial<PerpsRow> = {};
+  // 20/12 (décision A) : essai réel à mise minimale (app_kv « essai_reel ») ; état dans la mémoire, remis à zéro à chaque nouveau début
+  const essCfg = admin.essai?.cfg ?? null;
+  mem.essai = essaiSync(mem.essai, essCfg);
 
   // 1. Données : compte (positions réelles) et prix. Sans elles on ne touche à rien : les stops sont chez Hyperliquid.
   let creds: ReturnType<typeof hlCredentials>, acct: HlAccount, mids: Record<string, number>;
@@ -273,7 +277,9 @@ export async function runHlTick(admin: Admin): Promise<string> {
   const flipped = (p: Position) => acct.positions.some((o) => o.coin === p.key && o.side !== p.side);
   const gridCoins = new Set((mem.grids ?? []).map((g) => g.coin)); // 14/12 (grille en réel) : ces marchés appartiennent à une grille, jamais au bot 2
   const onGrid = (coin: string) => gridCoins.has(coin) || (mem.grids ?? []).some((g) => g.coin === coin); // + grille posée pendant ce passage
-  const marketOf = (coin: string) => perpsMarkets().find((m) => m.asset === coin);
+  // 20/12 (essai) : un marché d'essai absent de hl_markets (AAVE) est tradé quand même, bougies Hyperliquid et frais réels (~0,06 %)
+  const essaiCoins = new Set([...(admin.essai?.plans ?? []).filter((x) => isEssai(x.source)).map((x) => x.asset), ...Object.values(mine).filter((p) => isEssai(p.source)).map((p) => p.key)]);
+  const marketOf = (coin: string) => perpsMarkets().find((m) => m.asset === coin) ?? (essaiCoins.has(coin) ? { asset: coin, candles: `hl:${coin}`, feePct: ESSAI.feePct } : undefined);
 
   // 2. Dépôts et retraits (registre Hyperliquid) : ni gain ni perte.
   let ledgerOk = true; // 14/12 : registre lu à ce passage (sinon la ligne rouge ne ferme pas tout sur un retrait non vu)
@@ -544,15 +550,19 @@ export async function runHlTick(admin: Admin): Promise<string> {
     }
     const held = Object.values(mine);
     const posText = held.map((p) => `${p.side === "long" ? "long" : "short"} ${p.key} ${p.live ? `${p.live.pnlPct >= 0 ? "+" : ""}${p.live.pnlPct.toFixed(2)} %` : ""}`).join(", ");
+    const essNote = essCfg?.on && mem.essai ? ` · essai ${mem.essai.stoppedAt ? "ARRÊTÉ" : "en cours"} : ${mem.essai.pnlUsd >= 0 ? "+" : ""}${mem.essai.pnlUsd.toFixed(2)} $ / −${essCfg.plafondUsd} $` : ""; // 20/12 (essai) : visible dans l'app et le diagnostic
     const hold = async (msg: string, blocked: string | null = null) => {
       mem.mindset = mindset(brain, { inPosition: held.length > 0, blocked, goalPct: (value / Number(bot.goal_usd)) * 100 });
-      await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value, last_message: message || (held.length ? `${msg} · ${posText}` : msg) });
+      await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value, last_message: (message || (held.length ? `${msg} · ${posText}` : msg)) + essNote });
       return "hold";
     };
     if (paused) return await hold("En pause : aucune nouvelle entrée.");
 
     // 6. Entrées : une par marché, sur les stratégies validées par le chercheur.
     const plans = [...cfg.plans, ...(admin.extraPlans ?? []).filter((x) => !cfg.plans.some((q) => q.asset === x.asset))]; // 29/11 : + carrousel du funding
+    // 20/12 (essai) : plans d'essai ajoutés seulement si l'essai est allumé et pas arrêté (sinon rien ne change)
+    const essOn = essaiActive(essCfg, mem.essai);
+    if (essOn) plans.push(...(admin.essai?.plans ?? []).filter((x) => isEssai(x.source) && !plans.some((q) => q.asset === x.asset)));
     mem.signal = pruneSignal(mem.signal, plans.map((x) => x.asset));
     if (mem.elPending) for (const k of Object.keys(mem.elPending)) if (!plans.some((x) => x.asset === k)) delete mem.elPending[k]; // 10/12 (P1) : marché retiré
     if (!plans.length) return await hold(cfg.autopilot ? "Pilote automatique : j'attends que le chercheur valide une stratégie perps." : "Aucune stratégie perps choisie.");
@@ -564,6 +574,8 @@ export async function runHlTick(admin: Admin): Promise<string> {
     for (const plan of plans as PerpsPlan[]) {
       const M = marketOf(plan.asset);
       if (!M || mine[plan.asset] || onGrid(plan.asset)) continue; // 14/12 : une seule position nette par marché chez Hyperliquid
+      const essai = isEssai(plan.source); // 20/12 (essai) : une seule position d'essai à la fois, jamais si l'essai est coupé ou arrêté
+      if (essai && (!essOn || Object.values(mine).some((p) => isEssai(p.source)))) continue;
       const setup = plan.family && isSetup(plan.family) ? plan.family : null;
       const params = plan.params as Params;
       const iv: Interval = plan.interval ?? "1h";
@@ -604,7 +616,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       if (admin.news) { notes.push(`${plan.asset} : ${admin.news}`); continue; } // 30/11 : desk calendrier économique
       const price = mids[plan.asset] ?? 0;
       if (!(price > 0)) { notes.push(`${plan.asset} : prix indisponible`); continue; }
-      if (paperOnlyPerps(setup)) { // 10/12 (C2) : signal noté sur papier, aucun ordre réel
+      if (paperOnlyPerps(setup) && !essai) { // 10/12 (C2) : signal noté sur papier, aucun ordre réel
         mem.paperSignals = pushPaper(mem.paperSignals, { t: now, candle: closed, asset: plan.asset, family: setup!, side: sig.side, price, stop: sig.side === "long" ? price - Math.abs(sig.price - sig.stop) : price + Math.abs(sig.price - sig.stop), source: plan.source || "" });
         notes.push(`${plan.asset} : signal ${sig.side} ${FAMILY_NAMES[setup!] ?? setup} noté sur papier (pas d'ordre réel)`); continue;
       }
@@ -634,8 +646,11 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const redRoom = redLineRoom({ value, equity: T.equity, openRiskUsd: openRisk(held, value) * value + gridRiskUsd(mem.grids), floor: redFloor }); // 14/12 : + cassure complète des grilles ouvertes
       if (redRoom < 0.002) { notes.push(`${plan.asset} : signal ${sig.side} refusé — ligne rouge (${redFloor.toFixed(2)} $) trop proche avec le risque déjà ouvert`); continue; }
       const risk = Math.min(wanted, room, redRoom);
-      if (risk < 0.002) { notes.push(`${plan.asset} : risque total des positions déjà au plafond`); continue; }
-      const size = hlSizing(T.equity, T.usdc, price, stop, risk, asset.maxLeverage, Math.min(L.maxRisk, room, redRoom), asset.szDecimals); // levier adapté au stop, jusqu'au maximum du marché
+      if (!essai && risk < 0.002) { notes.push(`${plan.asset} : risque total des positions déjà au plafond`); continue; }
+      // 20/12 (essai) : taille = ordre minimum de Hyperliquid, levier au plus celui du bot ; refusé si son risque dépasse la place restante ou la ligne rouge
+      const size = essai ? essaiSizing(price, dist, asset.szDecimals, T.equity, T.usdc, hlSafeLeverage(dist / price, asset.maxLeverage), cfg.maxLev, asset.maxLeverage)
+        : hlSizing(T.equity, T.usdc, price, stop, risk, asset.maxLeverage, Math.min(L.maxRisk, room, redRoom), asset.szDecimals); // levier adapté au stop, jusqu'au maximum du marché
+      if (essai && size && size.risk > Math.min(room, redRoom)) { notes.push(`${plan.asset} : essai refusé — risque total ou ligne rouge`); continue; }
       if (!size) { notes.push(`${plan.asset} : signal ${sig.side} refusé — la position minimale de Hyperliquid (10 $) dépasserait ton plafond de risque${redRoom < L.maxRisk ? " ou la ligne rouge" : ""}, ou pas assez d'USDC disponibles`); continue; }
       // 13/12 LIGNE ROUGE (b) : liquidation estimée au-delà du stop (× 1,5), sinon refus (aucun ordre envoyé)
       if (!liqBeyondStop(dist / price, size.leverage, asset.maxLeverage)) { notes.push(`${plan.asset} : signal ${sig.side} refusé — ligne rouge : la liquidation à x${size.leverage} serait avant le stop`); continue; }
@@ -713,14 +728,18 @@ function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, 
   const whole = pnl + (p?.halfPnl ?? 0); // la mémoire du bot juge la position entière
   const pnlPct = value > 0 ? (pnl / value) * 100 : 0;
   mem.vault = addToVault(mem.vault, pnl, cfg.vaultPct);
+  // 20/12 (essai) : résultat réalisé ajouté à la somme de l'essai ; arrêt dès −plafond (inscrit dans le trade, alerte)
+  const essStop = isEssai(p?.source) && mem.essai ? essaiRecord(mem.essai, whole, admin.essai?.cfg ?? null, Date.now()) : false;
+  if (essStop) admin.alert?.(`⚠ Bot perps : essai réel arrêté, somme des trades d'essai ${mem.essai!.pnlUsd.toFixed(2)} $ (plafond −${admin.essai?.cfg?.plafondUsd ?? ESSAI.plafondUsd} $). Plus aucune entrée d'essai.`);
   admin.addTrade("perps", { action: "close", asset: coin, side: p?.side, collateral_usd: (p?.collateralUsd ?? 0) + pnl, price: px, pnl_usd: pnl, reason, source: p?.source,
     detail: { pourquoi: label(reason), entree: p?.entry, stop: p?.stop, strategie: p?.source, ...(planIdOf(p?.source) != null ? { plan_id: planIdOf(p?.source) } : {}) /* 13/12 */, duree_h: p?.openedAt ? Math.round((Date.now() - p.openedAt) / 360_000) / 10 : null, entree_pourquoi: p?.why, coffre: mem.vault, plateforme: "Hyperliquid", note: "résultat hors financement horaire (funding), qui s'ajoute ou se retire du compte à part",
       ...(pnlUsd == null ? { estimation: "résultat estimé (exécutions Hyperliquid illisibles)" } : {}),
+      ...(isEssai(p?.source) && mem.essai ? { essai: { somme_usd: mem.essai.pnlUsd, trades: mem.essai.trades, plafond_usd: admin.essai?.cfg?.plafondUsd ?? ESSAI.plafondUsd, ...(mem.essai.stoppedAt ? { arret: mem.essai.stoppedAt } : {}) } } : {}),
       ...(p?.regimeFit ? { regime: p.regime, regime_accord: p.regimeFit } : {}), ...exitRecord(p, px), ...(p?.iaP != null ? { ia_p: p.iaP } : {}) } });
   learn(mem.brain ?? newBrain(value), coin, value > 0 ? (whole / value) * 100 : pnlPct, value, Date.now(), stopProtects(p) && /stop/.test(String(reason ?? "")));
   if (lossPause(whole, stopProtects(p) && /stop/.test(String(reason ?? "")))) mem.cooldownUntil = Date.now() + cooldownMs(p?.posInterval); // sortie à l'équilibre par le stop : pas de pause
   if (mem.positions) delete mem.positions[coin];
-  return `Position ${coin} fermée (${label(reason)}) : ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} $ (${pnlPct.toFixed(1)} % du capital).${pnl > 0 && cfg.vaultPct ? ` ${cfg.vaultPct} % du gain mis au coffre.` : ""}`;
+  return `${essStop ? "⚠ Essai réel arrêté (plafond atteint). " : ""}Position ${coin} fermée (${label(reason)}) : ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} $ (${pnlPct.toFixed(1)} % du capital).${pnl > 0 && cfg.vaultPct ? ` ${cfg.vaultPct} % du gain mis au coffre.` : ""}`;
 }
 
 /** Ferme toutes les positions Hyperliquid (arrêt d'urgence, fin de mission) et annule les stops. */

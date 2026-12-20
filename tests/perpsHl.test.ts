@@ -871,3 +871,98 @@ test("ligne rouge juste après un stop (20/12) : la position fermée par son sto
   assert.equal(c!.reason, "stop_hl");
   assert.ok(Math.abs(Number(c!.pnl_usd) - hl.fills.reduce((x, f) => x + Number(f.closedPnl) - Number(f.fee), 0)) < 1e-6, "résultat réel (perte du stop − frais)");
 });
+
+// 20/12 (décision A de Ramos, 17:01 puis 17:09) : essai réel à mise minimale de plans précis (#26492 et #29693, squeeze AAVE).
+// Ici un plan tendance sur SOL tient le rôle du plan d'essai, et SOL est retiré des marchés (comme AAVE, absent de hl_markets).
+// Montants inventés.
+import { essaiOf, essaiSizing, essaiRecord, essaiActive, isEssai } from "../supabase/functions/pulse/engine/essai.ts";
+import { minOrderSize } from "../supabase/functions/pulse/engine/hyperliquid.ts";
+const ESSAI_DEBUT = "2026-12-02T00:00:00.000Z";
+const essaiPlan = (src = "essai #7 · Perps SOL") => ({ ...PLAN, source: src });
+function essaiStore(t: Parameters<typeof openSol>[0], essai: unknown, extraCfg: Record<string, unknown> = {}) {
+  try { t.mock.timers.enable({ apis: ["Date"], now: MERCREDI }); } catch { (t.mock.timers as unknown as { setTime: (n: number) => void }).setTime(MERCREDI); } // déjà activé (plusieurs cas dans un test)
+  process.env.HL_ACCOUNT_ADDRESS = ACCOUNT; process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
+  setPerpsMarkets([{ asset: "BTC", candles: "hl:BTC" }, { asset: "ETH", candles: "hl:ETH" }]); // SOL hors des marchés, comme AAVE
+  reset(); hl.mids.SOL = lastSol();
+  const st = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans: [], maxPositions: 3, ...extraCfg });
+  Object.assign(st.s, { essai });
+  return st;
+}
+const essaiOn = (plans = [essaiPlan()], o: Record<string, unknown> = {}) => ({ cfg: essaiOf({ on: true, plans: [7], plafondUsd: 3, debut: ESSAI_DEBUT, ...o }), plans });
+
+test("essai (20/12) : réglage lu prudemment, taille = ordre minimum de Hyperliquid, levier au plus celui du bot", () => {
+  assert.equal(essaiOf(null), null);
+  assert.equal(essaiOf({ on: true, plans: [], debut: ESSAI_DEBUT }), null, "sans plan : pas d'essai");
+  assert.equal(essaiOf({ on: true, plans: [7], debut: ESSAI_DEBUT, plafondUsd: 50 })!.plafondUsd, 10, "plafond borné à 10 $");
+  assert.equal(essaiOf({ plans: [7], debut: ESSAI_DEBUT })!.on, false, "coupé par défaut");
+  const z = essaiSizing(300, 6, 2, 50, 40, 25, 3, 50)!;
+  assert.equal(z.coins, minOrderSize(300, 2));
+  assert.ok(z.notional >= 10 && z.notional <= 12.01, `valeur minimale (${z.notional} $)`);
+  assert.equal(z.leverage, 3, "levier au plus celui du bot");
+  assert.equal(essaiSizing(300, 6, 2, 50, 1, 25, 3, 50), null, "marge insuffisante : rien");
+  assert.ok(isEssai("essai #26492 · Perps AAVE") && !isEssai("chercheur #26492 · Perps AAVE"));
+});
+
+test("essai (20/12) : arrêt dès que la somme réalisée atteint −3 $, plus aucune entrée", () => {
+  const cfg = essaiOf({ on: true, plans: [7], debut: ESSAI_DEBUT })!;
+  const st = { debut: ESSAI_DEBUT, pnlUsd: 0, trades: 0 } as { debut: string; pnlUsd: number; trades: number; stoppedAt?: string };
+  assert.equal(essaiRecord(st, -1.5, cfg, 0), false); assert.ok(essaiActive(cfg, st));
+  assert.equal(essaiRecord(st, 0.4, cfg, 0), false);
+  assert.equal(essaiRecord(st, -1.9, cfg, 0), true, "−3,0 $ atteint");
+  assert.equal(essaiActive(cfg, st), false);
+  assert.equal(essaiRecord(st, 5, cfg, 0), false, "un gain après l'arrêt ne relance rien");
+  assert.equal(essaiActive(cfg, st), false);
+});
+
+test("essai (20/12) : position d'essai ouverte à la taille minimale sur un marché hors hl_markets, stop posé, source « essai »", async (t) => {
+  const { b, s, trades } = essaiStore(t, essaiOn());
+  let r = await runHlTick(s as never); if (r !== "open") r = await runHlTick(s as never);
+  assert.equal(r, "open", String(b.last_message));
+  const p = hl.pos.SOL!;
+  assert.ok(p && p.szi > 0, "position ouverte");
+  assert.ok(Math.abs(p.szi) * p.entryPx >= 10 && Math.abs(p.szi) * p.entryPx < 11, `taille minimale (${Math.abs(p.szi) * p.entryPx} $)`);
+  assert.ok(p.lev <= 5, "levier ≤ celui du bot");
+  assert.equal(hl.orders.filter((o) => o.coin === "SOL").length, 1, "stop posé chez Hyperliquid");
+  const o = trades.find((x) => x.action === "open")!;
+  assert.match(String(o.source), /^essai #7/);
+  assert.equal((o.detail as { plan_id?: number }).plan_id, undefined, "jamais compté comme un plan du chercheur");
+});
+
+test("essai (20/12) : une seule position d'essai à la fois", async (t) => {
+  const { b, s } = essaiStore(t, essaiOn([essaiPlan()]));
+  hl.pos.ETH = { szi: 0.004, entryPx: 3000, lev: 3 }; hl.mids.ETH = 3000;
+  b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now(), positions: { ETH: { key: "ETH", symbol: "ETH", side: "long", entry: 3000, stop: 2900, best: 3000, initialRisk: 100, openedAt: Date.now(), coinSize: 0.004, source: "essai #8 · Perps ETH" } } };
+  await runHlTick(s as never); await runHlTick(s as never);
+  assert.equal(hl.pos.SOL, undefined, "pas de 2e position d'essai");
+});
+
+test("essai (20/12) : coupé → aucun effet ; plan sans source « essai » jamais ajouté ; arrêté → plus d'entrée", async (t) => {
+  for (const essai of [essaiOn([essaiPlan()], { on: false }), essaiOn([essaiPlan("chercheur #7 · Perps SOL")]), null]) {
+    const { b, s, trades } = essaiStore(t, essai);
+    await runHlTick(s as never); await runHlTick(s as never);
+    assert.equal(hl.pos.SOL, undefined, `rien d'ouvert (${JSON.stringify(essai?.cfg ?? null)})`);
+    assert.equal(trades.filter((x) => x.action === "open").length, 0);
+    if (!essai?.cfg?.on) assert.doesNotMatch(String(b.last_message), /essai/, "message inchangé quand l'essai est coupé");
+  }
+  const { b, s } = essaiStore(t, essaiOn());
+  b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now(), essai: { debut: ESSAI_DEBUT, pnlUsd: -3, trades: 4, stoppedAt: ESSAI_DEBUT } };
+  await runHlTick(s as never); await runHlTick(s as never);
+  assert.equal(hl.pos.SOL, undefined, "essai arrêté : aucune entrée");
+  assert.match(String(b.last_message), /essai ARRÊTÉ/);
+});
+
+test("essai (20/12) : un stop perdant qui fait passer la somme sous −3 $ arrête l'essai, inscrit et alerte", async (t) => {
+  const { b, s, trades, alerts } = essaiStore(t, essaiOn());
+  b.price_history = { v: 3, essai: { debut: ESSAI_DEBUT, pnlUsd: -2.99, trades: 3 } };
+  let r = await runHlTick(s as never); if (r !== "open") r = await runHlTick(s as never);
+  assert.equal(r, "open", String(b.last_message));
+  const o = hl.orders.find((x) => x.coin === "SOL")!; hl.orders = hl.orders.filter((x) => x !== o);
+  hl.mids.SOL = o.trig; fill("SOL", false, o.sz, o.trig);
+  await runHlTick(s as never); await runHlTick(s as never);
+  const c = trades.find((x) => x.action === "close")!;
+  assert.ok(c, "fermeture inscrite");
+  const e = (c.detail as { essai?: { somme_usd: number; arret?: string } }).essai!;
+  assert.ok(e.somme_usd <= -3 && e.arret, "arrêt inscrit dans le trade");
+  assert.match(alerts.join(" "), /essai réel arrêté/);
+  assert.ok((b.price_history as { essai: { stoppedAt?: string } }).essai.stoppedAt);
+});

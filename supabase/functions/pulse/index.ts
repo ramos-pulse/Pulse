@@ -20,6 +20,7 @@ import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webp
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
 import { MULTI, SIM_TOUCH, cacheStale, mapLimit, queuePending, resumeNext, resumePin, type Pending, type ResumeState, adoptBasket, applyPlans, cacheBars, fitCount, mergeTail, packCandles, planBasketLoad, simExport, simImport, snapSets, unpackCandles, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
+import { essaiOf, essaiSource, type EssaiCfg } from "./engine/essai.ts";
 import { GATE, demoteStrict, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, paperSince, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
@@ -155,6 +156,7 @@ async function tickBot(kind: BotKind): Promise<string> {
   store.closeDone = (key) => { done.push(key); };
   if (kind === "perps" && onHl()) store.extraPlans = await carouselPlans(store).catch(() => []);
   if (kind === "perps" && onHl()) store.oiOf = loadOi;
+  if (kind === "perps" && onHl()) store.essai = await essaiLive().catch(() => null); // 20/12 (décision A) : essai réel à mise minimale (app_kv « essai_reel »)
   if (kind === "perps" && onHl()) store.fundBasketOf = liveFundBasket; // 15/12 (pivot P2) : funding du panier lu en base, seulement pour un plan funding relatif // 15/12 (pivot P1) : intérêt ouvert lu en base, seulement si un plan désendettement donne un signal
   if (kind === "perps" && onHl() && loadPerpsConfig(store.bot("perps").config).gridLive) store.gridPlans = await gridPlansLive().catch(() => []); // 14/12 : lu seulement si la grille en réel est allumée
   { const ev = newsBlock(await calendar().catch(() => []), Date.now()); store.news = ev ? newsText(ev, Date.now()) : null; } // 30/11 : desk calendrier économique
@@ -1928,6 +1930,20 @@ async function updateFundingCache(now: number): Promise<FundingCache> {
  * qu'elle a été choisie (aucun ordre réel). Si elle change, l'essai repart de zéro.
  */
 /** 14/12 (grille en réel v2) : grilles du chercheur qui peuvent trader (porte v2, papier, rejeu corrigé), meilleures d'abord. */
+/**
+ * 20/12 (décision A) : essai réel. Réglage app_kv « essai_reel » = { on, plans: [ids], plafondUsd, debut }. Plans lus par leur id,
+ * QUEL QUE SOIT leur verdict (c'est l'exception voulue), avec la source « essai #id » : jamais comptés dans les stats de la porte.
+ * Couper l'essai : on = false (ou supprimer la clé). Aucun autre plan n'est touché : le pilote garde la porte telle quelle.
+ */
+async function essaiLive(): Promise<{ cfg: EssaiCfg | null; plans: PerpsPlan[] } | null> {
+  const { data: kv } = await db.from("app_kv").select("value").eq("key", "essai_reel").limit(1);
+  const cfg = essaiOf((kv?.[0] as { value?: unknown } | undefined)?.value);
+  if (!cfg) return null;
+  if (!cfg.on) return { cfg, plans: [] };
+  const { data } = await db.from("research").select("*").in("id", cfg.plans).eq("kind", "perps");
+  const plans = ((data ?? []) as ResearchRow[]).filter((r) => /^hl:/.test(r.product)).map((r) => ({ ...toPerpsPlan(r), source: essaiSource(r.id, r.market) }));
+  return { cfg, plans };
+}
 async function gridPlansLive(): Promise<GridPlanIn[]> {
   const { data } = await db.from("research").select("*").eq("family", "grille").eq("kind", "perps").eq("verdict", "prometteuse").order("score", { ascending: false }).limit(10);
   const now = Date.now();

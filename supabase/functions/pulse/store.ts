@@ -5,6 +5,7 @@ import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { env } from "./engine/solana.ts";
 import type { PerpsPlan } from "./engine/strategy.ts";
 import type { GridPlanIn } from "./engine/grilleReel.ts";
+import type { EssaiCfg } from "./engine/essai.ts";
 import type { OiPoint } from "./engine/setups.ts";
 import type { FundBasketPoint } from "./engine/fundrel.ts";
 
@@ -51,6 +52,8 @@ export interface Store {
   extraPlans?: PerpsPlan[];
   /** 14/12 : grilles du chercheur qui peuvent passer en réel (lues seulement si config.gridLive), voir grilleReel.ts. */
   gridPlans?: GridPlanIn[];
+  /** 20/12 (décision A) : essai réel à mise minimale (app_kv « essai_reel ») et ses plans, source « essai #id ». */
+  essai?: { cfg: EssaiCfg | null; plans: PerpsPlan[] } | null;
   /** 15/12 (pivot P1) : intérêt ouvert horaire d'un marché depuis `sinceMs` (table hl_oi), pour la famille désendettement. */
   oiOf?(coin: string, sinceMs: number): Promise<OiPoint[]>;
   /** 15/12 (pivot P2) : funding du panier d'un marché (table hl_funding), pour la famille funding relatif. */
@@ -66,6 +69,7 @@ export class DbStore implements Store {
   closeDone?: (key: string) => void;
   extraPlans?: PerpsPlan[];
   gridPlans?: GridPlanIn[];
+  essai?: { cfg: EssaiCfg | null; plans: PerpsPlan[] } | null;
   news?: string | null;
   oiOf?: (coin: string, sinceMs: number) => Promise<OiPoint[]>;
   fundBasketOf?: (coin: string, nowMs: number) => Promise<FundBasketPoint[]>;
