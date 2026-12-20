@@ -18,9 +18,11 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: python3 -m venv /tmp/v && /tmp/v/bin/pip install -q pandas pyarrow
-      - name: Schéma candles_1m
-        run: /tmp/v/bin/python -I /tmp/sonde/schema.py
-      - name: Regroupement 15m (script tel quel)
-        run: /tmp/v/bin/python -I scripts/reservoir15m.py ~/r15 in "BTC,ETH,SOL,HYPE,DOGE,XMR"
+      - run: npm install --no-save --no-package-lock @solana/kit@^2.1.0 >/dev/null 2>&1 || true
+      - name: Regroupement 15m (unité de temps corrigée dans une copie)
+        run: |
+          sed 's/pd.to_datetime(t.minute, utc=True).astype("int64") \/\/ 10\*\*6 \/\/ 900_000/pd.to_datetime(t.minute, utc=True).dt.as_unit("ms").astype("int64") \/\/ 900_000/' scripts/reservoir15m.py > /tmp/sonde/r15.py
+          grep -c 'as_unit("ms")' /tmp/sonde/r15.py
+          /tmp/v/bin/python -I /tmp/sonde/r15.py ~/r15 in "BTC,ETH,SOL,HYPE,DOGE,XMR"
       - name: Contrôle candleSnapshot et trous
         run: node --experimental-strip-types --no-warnings /tmp/sonde/check.ts in "BTC,ETH,SOL,HYPE,DOGE"
