@@ -60,6 +60,11 @@ export function joinHistory(res: Candle[], snap: Candle[]): Candle[] | null {
   return all;
 }
 
+/** 20/12 (tour 3) : purge entre les tiers = durée maximale d'un trade : 72 h, ou la durée de la grille si elle est plus longue. */
+export const GHA_PURGE_H = 72;
+export const ghaPurgeMs = (c: { family: string; params: unknown }) =>
+  Math.max(GHA_PURGE_H, c.family === "grille" ? Number((c.params as { holdH?: number } | null)?.holdH ?? 0) || 0 : 0) * 3_600_000;
+
 export const ghaKey = (c: Candidate) => GHA.keyPrefix + candidateKey(c);
 
 export interface GhaRow {
@@ -68,7 +73,7 @@ export interface GhaRow {
 }
 const rowOf = (c: Candidate, e: Evaluation, rationale: string | null, frozenAt?: string): GhaRow => ({
   key: ghaKey(c), market: c.market, product: c.product, symbol: c.symbol, interval: c.interval, kind: c.kind, family: c.family, params: c.params,
-  train: e.train, test: { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, history: "reservoir-15m", ...(frozenAt ? { frozen_at: frozenAt } : {}) }, score: e.score, verdict: e.verdict, why: e.why, origin: GHA.origin, rationale,
+  train: e.train, test: { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, history: "reservoir-15m", purge_h: ghaPurgeMs(c) / 3_600_000, ...(frozenAt ? { frozen_at: frozenAt } : {}) }, score: e.score, verdict: e.verdict, why: e.why, origin: GHA.origin, rationale,
 });
 
 /**
@@ -86,7 +91,7 @@ export function runMarket(o: {
   const judgeOne = (c: Candidate, rationale: string | null, frozenAt?: string) => {
     const key = ghaKey(c);
     if (o.seen.has(key)) return;
-    const e = evaluate(c, o.candles, o.m, { trials: o.trialsBefore + tested + 1 });
+    const e = evaluate(c, o.candles, o.m, { trials: o.trialsBefore + tested + 1, purgeMs: ghaPurgeMs(c) }); // 20/12 : purge entre les tiers
     o.seen.add(key); tested++;
     rows.push(rowOf(c, e, rationale, frozenAt));
   };
@@ -159,11 +164,11 @@ export function ghaDue<T extends GhaRevalRow>(rows: T[], now: number): T[] {
 /** Revalidation d'une ligne gha sur l'historique long (même règle que Supabase). */
 export function revalidateGha(r: GhaRevalRow, m: Market, candles: Candle[], trials: number, now: number): GhaPatch {
   const c: Candidate = { market: m.name, product: m.product, symbol: m.symbol, kind: m.kind, interval: m.interval, family: r.family as never, params: r.params as never };
-  const e = evaluate(c, candles, m, { trials });
+  const e = evaluate(c, candles, m, { trials, purgeMs: ghaPurgeMs(c) }); // 20/12 : purge entre les tiers
   const since = ghaPaperSince(r);
   const paper = paperOf(simulate(c, candles, { ...m, feePct: m.feePct * GATE.feeMult }).log, since);
   const keep = e.verdict !== "rejetée" || (!!r.live?.confirmed && e.test.profitFactor >= 1);
-  const test = { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, history: "reservoir-15m", paper,
+  const test = { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, history: "reservoir-15m", purge_h: ghaPurgeMs(c) / 3_600_000, paper,
     ...(typeof r.test.frozen_at === "string" ? { frozen_at: r.test.frozen_at } : {}), ...(e.test.luck == null && r.test.luck != null ? { luck: r.test.luck } : {}) };
   const p: GhaPatch = { id: r.id, validated_at: new Date(now).toISOString(), train: e.train, test, score: e.score, verdict: e.verdict === "rejetée" ? r.verdict : e.verdict };
   if (!keep) { p.verdict = "périmée"; p.why = `ne tient plus sur l'historique long (${e.why})`; }

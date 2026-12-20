@@ -140,3 +140,34 @@ test("runMarket : un plan imposé garde sa date de gel (test.frozen_at) pour son
   assert.equal(out.rows.length, 1);
   assert.equal((out.rows[0]!.test as { frozen_at?: string }).frozen_at, frozenAt);
 });
+
+// 20/12 (tour 3, condition du directeur avant la lecture C-G) : purge entre les tiers pour les lignes gha. Un trade qui touche
+// une frontière (entrée moins d'une durée maximale avant elle, ou entrée dans le tiers d'avant) n'est compté dans aucun tiers.
+import { purgeLog, splitsOf, evaluate as evaluate2 } from "../supabase/functions/pulse/engine/research.ts";
+import { ghaPurgeMs } from "../supabase/functions/pulse/engine/chercheurGha.ts";
+test("purgeLog : trades à cheval ou trop près d'une frontière retirés, les autres gardés dans leur tiers", () => {
+  const H = 3_600_000, third = 1000 * H, split = 2000 * H;
+  const log = [
+    { t: 10 * H, t0: 5 * H },            // entraînement, loin de la frontière : gardé
+    { t: 990 * H, t0: 950 * H },         // entré 50 h avant la frontière (< 72 h) : retiré
+    { t: 1010 * H, t0: 990 * H },        // à cheval entraînement → validation : retiré
+    { t: 1500 * H, t0: 1490 * H },       // validation : gardé
+    { t: 2005 * H, t0: 1999 * H },       // à cheval validation → test : retiré
+    { t: 2100 * H, t0: 2090 * H },       // test : gardé (le dernier tiers n'a pas de frontière après lui)
+  ].map((x) => ({ ...x, pnlPct: 1 }));
+  const p = purgeLog(log, third, split, 72 * H);
+  assert.deepEqual([p.train.length, p.valid.length, p.test.length], [1, 1, 1]);
+});
+test("evaluate : sans purgeMs, résultat inchangé (Supabase) ; avec, jamais plus de trades par tiers", () => {
+  const cs = series(6000, 3);
+  const c = randomCandidate(seeded(5), m, false, false, undefined, false, false);
+  const a = evaluate2(c, cs, m, { trials: 5 }), b = evaluate2(c, cs, m, { trials: 5 }), p = evaluate2(c, cs, m, { trials: 5, purgeMs: 72 * 3_600_000 });
+  assert.deepEqual(a, b);
+  assert.ok(p.train.trades <= a.train.trades && p.valid.trades <= a.valid.trades && p.test.trades <= a.test.trades);
+  assert.ok(splitsOf(cs).third < splitsOf(cs).split);
+});
+test("ghaPurgeMs : au moins 72 h, la durée d'une grille si elle est plus longue", () => {
+  assert.equal(ghaPurgeMs({ family: "squeeze", params: {} }), 72 * 3_600_000);
+  assert.equal(ghaPurgeMs({ family: "grille", params: { holdH: 168 } }), 168 * 3_600_000);
+  assert.equal(ghaPurgeMs({ family: "grille", params: { holdH: 24 } }), 72 * 3_600_000);
+});

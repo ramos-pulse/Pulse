@@ -309,7 +309,7 @@ export function segment(log: BacktestResult["log"]): SegmentStats {
  * Contexte de simulation, pour rejouer EXACTEMENT ce que fait le bot réel : spot = moitié vendue à +1,5 R et filtre BTC ;
  * perps = stop au prix d'entrée à +1,5 R ; pause après perte et taille selon la volatilité pour les deux.
  */
-export interface EvalContext { blockedAt?: (t: number) => boolean; extra?: Extra; trials?: number } // trials (13/12) : nombre de variantes déjà essayées sur ce marché
+export interface EvalContext { blockedAt?: (t: number) => boolean; extra?: Extra; trials?: number; purgeMs?: number } // purgeMs (20/12) : purge entre les tiers (lignes gha seulement) // trials (13/12) : nombre de variantes déjà essayées sur ce marché
 export function simulate(c: Candidate, candles: Candle[], m: Market, ctx: EvalContext = {}): BacktestResult {
   if (c.family === "grille") return backtestGrid(candles, c.params as GridParams, { feePct: m.feePct, hourlyCost: m.hourlyCost, barHours: m.interval === "15m" ? 0.25 : 1 }); // 29/11
   const o: SimOpts = { allowShort: m.kind === "perps", feePct: m.feePct, hourlyCost: m.hourlyCost, leverageCap: m.cap,
@@ -333,7 +333,24 @@ export const VALID = { minTestTrades: GATE.minTestTrades, periodMinTrades: 3, pe
 export function evaluate(c: Candidate, candles: Candle[], m: Market, ctx: EvalContext = {}): Evaluation {
   const r = simulate(c, candles, m, ctx);
   const { third, split } = splitsOf(candles);
+  if (ctx.purgeMs) { const p = purgeLog(r.log, third, split, ctx.purgeMs); return stampGrid(c, judge(segment(p.train), segment(p.valid), segment(p.test), ctx.trials ?? 1)); }
   return stampGrid(c, judge(segment(r.log.filter((t) => t.t < third)), segment(r.log.filter((t) => t.t >= third && t.t < split)), segment(r.log.filter((t) => t.t >= split)), ctx.trials ?? 1));
+}
+/**
+ * 20/12 (tour 3, condition du directeur avant la lecture C-G) : PURGE entre les tiers. Un trade est rangé selon sa sortie (comme
+ * sans purge), mais il est retiré s'il est entré dans le tiers d'avant (à cheval sur une frontière) ou moins de `purgeMs` avant la
+ * frontière suivante (il aurait pu la toucher). Ainsi aucune information ne passe d'un tiers à l'autre. Le test n'a pas de
+ * frontière après lui. Utilisé pour les lignes gha seulement : Supabase n'est pas changé.
+ */
+export function purgeLog<T extends { t: number; t0?: number }>(log: T[], third: number, split: number, purgeMs: number): { train: T[]; valid: T[]; test: T[] } {
+  const tier = (x: number) => (x < third ? 0 : x < split ? 1 : 2), end = [third, split, Infinity] as const;
+  const out: [T[], T[], T[]] = [[], [], []];
+  for (const x of log) {
+    const k = tier(x.t), e = x.t0 ?? x.t;
+    if (tier(e) !== k || e >= end[k] - purgeMs) continue;
+    out[k].push(x);
+  }
+  return { train: out[0], valid: out[1], test: out[2] };
 }
 /** 14/12 : une grille jugée porte la version du rejeu (test.gridV, voir gridStale). */
 export function stampGrid(c: Pick<Candidate, "family">, e: Evaluation): Evaluation { if (c.family === "grille") e.test.gridV = GRID_REPLAY_V; return e; }
