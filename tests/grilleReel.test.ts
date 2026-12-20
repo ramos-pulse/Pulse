@@ -276,3 +276,39 @@ test("hlPlaceLimit avec stop attaché : regroupement normalTpsl, stop « réduir
     assert.equal((sent[0] as { grouping: string }).grouping, "na", "sans stop attaché : inchangé");
   } finally { globalThis.fetch = prev; }
 });
+
+// 20/12 (tour 3) : closeAll des grilles. Avant : tous les ordres annulés (stops compris) PUIS fermeture au marché ; un refus ou une
+// exécution partielle (IOC sur carnet mince) laissait la position sans stop, et la grille était oubliée (fermeture partielle = « fermée »).
+import { gridCloseAll, type GridCloseIo } from "../supabase/functions/pulse/engine/grilleReel.ts";
+function closeSim(o: { fill: number | "refus"; size?: number }) {
+  const log: string[] = [];
+  const orders = [{ coin: "SOL", oid: 1, isTrigger: false }, { coin: "SOL", oid: 2, isTrigger: true }, { coin: "ETH", oid: 3, isTrigger: true }];
+  let size = o.size ?? 3;
+  const io: GridCloseIo = {
+    openOrders: async () => orders.filter((x) => !log.includes(`cancel ${x.oid}`)),
+    cancel: async (oid) => { log.push(`cancel ${oid}`); },
+    position: async () => (size > 0 ? { size, side: "long" as const } : null),
+    marketClose: async (sz) => { if (o.fill === "refus") throw new Error("refusé"); log.push(`close ${sz}`); const f = Math.min(sz, o.fill); size = Math.round((size - f) * 100) / 100; return { size: f }; },
+  };
+  return { io, log };
+}
+test("grille closeAll : exécution complète → entrées annulées, fermeture, puis stops annulés", async () => {
+  const { io, log } = closeSim({ fill: 3 });
+  await gridCloseAll("SOL", 2, io);
+  assert.deepEqual(log, ["cancel 1", "close 3", "cancel 2"]); // l'ordre ETH n'est jamais touché
+});
+test("grille closeAll : fermeture partielle → exception (grille suivie) et stop gardé", async () => {
+  const { io, log } = closeSim({ fill: 1 });
+  await assert.rejects(gridCloseAll("SOL", 2, io), /partielle, reste 2/);
+  assert.ok(!log.includes("cancel 2"), "le stop protège encore le reste");
+});
+test("grille closeAll : fermeture refusée → exception et stop gardé", async () => {
+  const { io, log } = closeSim({ fill: "refus" });
+  await assert.rejects(gridCloseAll("SOL", 2, io), /refusé/);
+  assert.deepEqual(log, ["cancel 1"]);
+});
+test("grille closeAll : à plat → tout annulé, aucun ordre au marché", async () => {
+  const { io, log } = closeSim({ fill: 0, size: 0 });
+  await gridCloseAll("SOL", 2, io);
+  assert.deepEqual(log, ["cancel 1", "cancel 2"]);
+});

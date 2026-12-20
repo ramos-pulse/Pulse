@@ -215,7 +215,33 @@ export interface GridIo {
   stop(px: number, sz: number, isBuy: boolean): Promise<number>;           // oid du stop ; exception = refus
   place(o: GridOrder, isBuy: boolean, reduceOnly: boolean, slPx?: number): Promise<number | null>; // oid posé, null = refus net ; exception = état inconnu ; slPx = stop attaché
   cancel(oid: number): Promise<void>;
-  closeAll(): Promise<void>;                                                // annule tout et ferme au marché (reduceOnly)
+  closeAll(): Promise<void>;                                                // ferme tout (gridCloseAll) ; exception = pas fermé, grille suivie
+}
+/** 20/12 : appels injectés de la fermeture complète d'une grille (vrais appels Hyperliquid en réel, faux dans les tests). */
+export interface GridCloseIo {
+  openOrders(): Promise<{ coin: string; oid: number; isTrigger: boolean }[]>;
+  cancel(oid: number): Promise<void>;
+  position(): Promise<{ size: number; side: "long" | "short" } | null>;
+  marketClose(sz: number, side: "long" | "short"): Promise<{ size: number | null }>; // IOC réduction seulement ; size = taille exécutée
+}
+/**
+ * 20/12 (tour 3, condition du directeur avant tout allumage de gridLive) : fermeture complète d'une grille.
+ * Avant : TOUS les ordres annulés (stops compris), puis fermeture au marché. Un refus laissait la position sans stop jusqu'au
+ * passage suivant ; une exécution partielle (IOC sur carnet mince, reste annulé sans erreur) passait pour « fermée » : la grille
+ * était oubliée et le reste n'avait plus ni stop ni suivi. Désormais : entrées et reventes annulées, fermeture au marché, reste
+ * mesuré ; reste > 0 ou refus → exception (stops gardés, grille suivie, nouvel essai et alerte via runGridTick) ; les stops ne sont
+ * annulés qu'une fois la position fermée.
+ */
+export async function gridCloseAll(coin: string, szDecimals: number, io: GridCloseIo): Promise<void> {
+  const mine = (await io.openOrders()).filter((o) => o.coin === coin);
+  for (const o of mine.filter((x) => !x.isTrigger)) await io.cancel(o.oid);
+  const pos = await io.position();
+  if (pos && pos.size > 0) {
+    const f = await io.marketClose(pos.size, pos.side);
+    const rest = roundSize(Math.max(0, pos.size - (f.size ?? 0)), szDecimals);
+    if (rest > 0) throw new Error(`fermeture partielle, reste ${rest} ${coin}`);
+  }
+  for (const o of mine.filter((x) => x.isTrigger)) await io.cancel(o.oid);
 }
 /**
  * Exécute les actions dans l'ordre. Stop refusé → tout est fermé (comme le bot 2). Ordre refusé net → oublié (reposé plus tard).
