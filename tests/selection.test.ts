@@ -136,3 +136,16 @@ test("déclassement strict des lignes Actions : −5 R jugé dès le premier tra
   assert.equal(demoted(pnl.slice(0, 4), rs.slice(0, 4), true), false, "R cumulé −4,6 : au-dessus de −5 R");
   assert.equal(demoted([2, -1, 2, -1], [2, -1, 2, -1], true), false, "4 trades gagnants : gardée");
 });
+
+// 20/12 (décision B de Ramos, 17:09) : papier indépendant. Une ligne créée avant la date de gel (20/12 16:10 UTC, C-G)
+// a eu son verdict pris sur des données qui recouvrent son papier (grille #18135 : papier = test). Son papier ne compte
+// plus qu'à partir de la date de gel ; une ligne créée après compte depuis sa création. Jamais avant la date de gel.
+test("papier B (20/12) : compté depuis la date de gel pour une ligne d'avant, depuis la création sinon", async () => {
+  const { paperSince, PAPER_FREEZE } = await import("../supabase/functions/pulse/engine/selection.ts");
+  assert.equal(PAPER_FREEZE.at, Date.parse("2026-12-20T16:10:00Z"));
+  assert.equal(paperSince({ created_at: "2026-12-14T08:00:00Z" }), PAPER_FREEZE.at, "grille du 14/12 : depuis le gel");
+  assert.equal(paperSince({ created_at: "2026-12-21T09:00:00Z" }), Date.parse("2026-12-21T09:00:00Z"), "ligne d'après : depuis sa création");
+  const log = [{ t: Date.parse("2026-12-18T00:00:00Z"), pnlPct: 0.01 }, { t: Date.parse("2026-12-20T17:00:00Z"), pnlPct: -0.002 }];
+  const { paperOf } = await import("../supabase/functions/pulse/engine/selection.ts");
+  assert.equal(paperOf(log, paperSince({ created_at: "2026-12-14T08:00:00Z" })).trades, 1, "le trade d'avant le gel (période de test) n'est plus relu");
+});
