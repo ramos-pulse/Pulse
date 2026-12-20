@@ -267,7 +267,10 @@ export async function runHlTick(admin: Admin): Promise<string> {
     brain.equityHigh = value;
     message = `Bot perps passé sur Hyperliquid : compte de ${value.toFixed(2)} $, point de départ remis à cette valeur (ni gain ni perte).`;
   }
-  const realOf = (coin: string) => acct.positions.find((p) => p.coin === coin) ?? null;
+  // 20/12 : une position réelle du sens OPPOSÉ à celle du bot (retournée à la main sur le même compte) n'est pas la sienne :
+  // jamais gérée avec le sens du bot (stop du mauvais côté, fermeture « réduire seulement » refusée), mais reprise dans son vrai sens.
+  const realOf = (coin: string) => { const o = acct.positions.find((p) => p.coin === coin) ?? null, p = mine[coin]; return o && p && o.side !== p.side ? null : o; };
+  const flipped = (p: Position) => acct.positions.some((o) => o.coin === p.key && o.side !== p.side);
   const gridCoins = new Set((mem.grids ?? []).map((g) => g.coin)); // 14/12 (grille en réel) : ces marchés appartiennent à une grille, jamais au bot 2
   const onGrid = (coin: string) => gridCoins.has(coin) || (mem.grids ?? []).some((g) => g.coin === coin); // + grille posée pendant ce passage
   const marketOf = (coin: string) => perpsMarkets().find((m) => m.asset === coin);
@@ -293,14 +296,16 @@ export async function runHlTick(admin: Admin): Promise<string> {
   // 3. Réconciliation : position fermée par son stop Hyperliquid (ou liquidée), ou position trouvée sans mémoire.
   for (const p of Object.values(mine)) {
     if (realOf(p.key)) { p.missing = 0; continue; }
+    const flip = flipped(p); // un sens opposé n'est jamais une réponse vide : inscrite tout de suite
     p.missing = (p.missing ?? 0) + 1;
-    if (p.missing < 2) continue; // une réponse vide isolée ne doit pas faire oublier une position
-    const rc = await realizedClose(creds.account, p.key, p.openedAt ?? now - 86_400_000), pnl = rc?.pnl ?? null;
+    if (p.missing < 2 && !flip) continue; // une réponse vide isolée ne doit pas faire oublier une position
+    const rc = await realizedClose(creds.account, p.key, p.openedAt ?? now - 86_400_000, flip ? { tries: 1 } : {}), pnl = rc?.pnl ?? null; // retournée : l'ouverture du nouveau sens fausse le calcul, résultat estimé sans attendre
     // 29/11 : fermée par l'objectif faiseur ou par le stop ? L'ordre restant (l'autre) est annulé tout de suite.
     const tpHit = p.tpOid ? (await hlOrderStatus(creds.account, p.tpOid)) === "filled" : false;
     const leftover = tpHit ? p.stopOid : p.tpOid;
     if (leftover) await hlCancel(creds.key, await hlAsset(p.key), leftover).catch(() => null);
-    message = recordClose(admin, mem, cfg, p.key, value, pnl, tpHit ? "objectif_faiseur" : p.stopOid ? "stop_hl" : "fermee_ailleurs", exitPxAfterHalf(rc?.exitPx, rc?.closedSz, p.halfPx, p.halfSz));
+    if (flip && p.stopOid && p.stopOid !== leftover) await hlCancel(creds.key, await hlAsset(p.key), p.stopOid).catch(() => null); // 20/12 : stop de l'ancien sens
+    message = recordClose(admin, mem, cfg, p.key, value, pnl, tpHit ? "objectif_faiseur" : p.stopOid && !flip ? "stop_hl" : "fermee_ailleurs", exitPxAfterHalf(rc?.exitPx, rc?.closedSz, p.halfPx, p.halfSz));
   }
   for (const o of acct.positions) {
     if (mine[o.coin] || gridCoins.has(o.coin)) continue; // 14/12 : la position d'une grille n'est pas « trouvée » (elle a son stop global)
