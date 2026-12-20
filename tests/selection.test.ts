@@ -127,3 +127,12 @@ test("déclassement strict des lignes Actions (20/12, tour 4, directeur) : PF < 
   assert.equal(demoteStrict({ key: null }), false);
   assert.equal(GATE.demoteStrictPFTrades, 15);
 });
+
+test("déclassement strict des lignes Actions : −5 R jugé dès le premier trade (sans attendre 10), jamais pour une ligne Supabase", () => {
+  const rs = [-1.2, -1.1, -1, -1.3, -0.9]; // 5 trades, R cumulé −5,5
+  const pnl = rs.map((x) => x * 2);
+  assert.equal(demoted(pnl, rs), false, "règle normale : −5 R seulement dès 10 trades");
+  assert.equal(demoted(pnl, rs, true), true, "ligne gha : −5 R dès le premier trade");
+  assert.equal(demoted(pnl.slice(0, 4), rs.slice(0, 4), true), false, "R cumulé −4,6 : au-dessus de −5 R");
+  assert.equal(demoted([2, -1, 2, -1], [2, -1, 2, -1], true), false, "4 trades gagnants : gardée");
+});

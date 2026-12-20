@@ -30,7 +30,8 @@ export const GATE = {
   feeMult: 2,           // frais comptés deux fois sur papier
   demoteTrades: 10, demoteR: -5,   // 13/12 (correction b du directeur) : R cumulé < −5 R dès 10 trades (−3 déclassait 42 % des vrais plans à PF 1,3)
   demotePFTrades: 20, demotePF: 0.8, // PF < 0,8 seulement à partir de 20 trades (trop de bruit à 10)
-  // 20/12 (tour 4, condition du directeur pour les lignes Actions « gha| ») : PF < 0,8 jugé dès 15 trades réels. Simulé (gain 1,95 R,
+  // 20/12 (tour 4, condition du directeur pour les lignes Actions « gha| ») : PF < 0,8 jugé dès 15 trades réels, et −5 R dès le
+  // premier trade (simulé : +2 points de faux déclassements sur un plan PF 1,3, protège d'une série de grosses pertes au démarrage). Simulé (gain 1,95 R,
   // 40 % de gagnants) sur les 15 premiers trades : vrai plan PF 1,3 déclassé 24 % (au lieu de 16 %), plan PF 0,8 repéré 60 % (au lieu de 32 %).
   demoteStrictPFTrades: 15,
 };
@@ -85,14 +86,15 @@ export function gatePassed(r: { verdict: string; test: Record<string, unknown>; 
   return r.verdict === "prometteuse" && t.gate === GATE.v && (t.trades ?? 0) >= GATE.minTestTrades && (t.luck ?? 1) <= GATE.maxLuck
     && paperOk(t.paper) && !r.live?.failed && !r.live?.demoted;
 }
-/** Déclassement en réel : R cumulé < −5 R dès 10 trades, ou PF < 0,8 dès 20 trades. `rs` = R de chaque trade quand il est connu. */
+/** Déclassement en réel : R cumulé < −5 R dès 10 trades, ou PF < 0,8 dès 20 trades. `rs` = R de chaque trade quand il est connu.
+ *  strict (lignes Actions, 20/12 tour 4) : −5 R dès le premier trade et PF < 0,8 dès 15 trades ; jamais plus souple. */
 export function demoted(pnl: number[], rs: (number | null)[], strict = false): boolean {
-  if (pnl.length < GATE.demoteTrades) return false;
+  if (!strict && pnl.length < GATE.demoteTrades) return false;
   const gw = pnl.filter((x) => x > 0).reduce((a, x) => a + x, 0), gl = -pnl.filter((x) => x <= 0).reduce((a, x) => a + x, 0);
   const pf = gl > 0 ? gw / gl : gw > 0 ? 99 : 0;
   const known = rs.filter((x): x is number => typeof x === "number" && Number.isFinite(x));
   const rSum = known.reduce((a, x) => a + x, 0);
-  return (pnl.length >= (strict ? GATE.demoteStrictPFTrades : GATE.demotePFTrades) && pf < GATE.demotePF) || (known.length >= GATE.demoteTrades && rSum < GATE.demoteR);
+  return (pnl.length >= (strict ? GATE.demoteStrictPFTrades : GATE.demotePFTrades) && pf < GATE.demotePF) || ((strict || known.length >= GATE.demoteTrades) && rSum < GATE.demoteR);
 }
 /** 20/12 (tour 4) : déclassement strict pour les lignes du chercheur Actions (clé « gha| »), nouvelles en réel. */
 export const demoteStrict = (r: { key?: string | null }) => typeof r.key === "string" && r.key.startsWith("gha|");
