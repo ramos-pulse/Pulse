@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
       - name: Code de la proposition
-        run: git checkout origin/proposition/2026-12-20-chercheur-gha-3 -- scripts && git log --oneline -1 origin/proposition/2026-12-20-chercheur-gha-3 supabase/functions/pulse/engine && cp -r sonde /tmp/sonde
+        run: git checkout origin/proposition/2026-12-20-chercheur-gha-3 -- scripts supabase/functions/pulse/engine && git log --oneline -1 origin/proposition/2026-12-20-chercheur-gha-3 && cp -r sonde /tmp/sonde
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "pandas>=2.1" "pyarrow>=14"
