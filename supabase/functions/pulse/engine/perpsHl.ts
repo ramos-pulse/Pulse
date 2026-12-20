@@ -428,6 +428,9 @@ export async function runHlTick(admin: Admin): Promise<string> {
           admin.addTrade("perps", { action: "partial", asset: p.key, side: p.side, collateral_usd: 0, price: f.avgPx, pnl_usd: pnl, reason: "prise de bénéfices partielle", source: p.source,
             detail: { pourquoi: `gain de +${hAt} fois le risque de départ : ${hFrac < 0.45 ? "un tiers" : "la moitié"} de la position est vendue, le reste continue avec le stop suiveur (au moins au prix d'entrée)`, entree: entry, strategie: p.source, plateforme: "Hyperliquid" } });
           message = `${p.key} : +${hAt} R atteint, ${hFrac < 0.45 ? "un tiers vendu" : "la moitié vendue"} (${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} $), le reste court avec le stop suiveur.`;
+          // 20/12 : stop chez Hyperliquid monté tout de suite (entrée + frais, taille restante) ; avant, il restait à l'ancien prix jusqu'au passage suivant
+          const restSz = roundSize(o.size - f.size, asset.szDecimals);
+          if (restSz > 0) { const sn = await syncStop(creds.key, asset, p, { ...o, size: restSz }).catch((e) => `${p.key} : stop Hyperliquid non déplacé (${(e as Error).message.slice(0, 80)}), je réessaie`); if (sn?.includes("non déplacé")) message += ` ${sn}.`; }
           await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value, last_message: message });
           return "partial";
           }
