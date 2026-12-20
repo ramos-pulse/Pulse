@@ -1,0 +1,17 @@
+name: Sonde liquidations en direct
+on:
+  push:
+    branches: ['donnees/**']
+permissions:
+  contents: read
+jobs:
+  sonde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install websockets==13.1
+      - run: python -I scripts/sondes/liq_direct.py 1500
