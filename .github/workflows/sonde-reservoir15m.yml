@@ -1,4 +1,4 @@
-# Sonde du chasseur (20/12, tour 5) : partie données de proposition/2026-12-20-chercheur-gha-3 (93263b3), TELLE QUELLE, SANS base ni secret.
+# Sonde du chasseur (20/12, C-G marchés) : AAVE dans Reservoir candles_1m, code de proposition/2026-12-20-cg-marches (38940ff), SANS base ni secret.
 # Lance scripts/reservoir15m.py tel quel, puis contrôle contre candleSnapshot et compte les trous AVANT remplissage.
 name: Sonde reservoir15m
 on:
@@ -14,15 +14,15 @@ jobs:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
       - name: Code de la proposition
-        run: git checkout origin/proposition/2026-12-20-chercheur-gha-3 -- scripts supabase/functions/pulse/engine && git log --oneline -1 origin/proposition/2026-12-20-chercheur-gha-3 && cp -r sonde /tmp/sonde
+        run: git checkout origin/proposition/2026-12-20-cg-marches -- scripts supabase/functions/pulse/engine && git log --oneline -1 origin/proposition/2026-12-20-cg-marches && cp -r sonde /tmp/sonde
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "pandas>=2.1" "pyarrow>=14"
       - run: npm install --no-save --no-package-lock @solana/kit@^2.1.0 >/dev/null 2>&1 || true
       - name: Regroupement 15m (script de gha-3 sans modification)
         run: |
-          /tmp/v/bin/python -I scripts/reservoir15m.py ~/r15 in "BTC,ETH,SOL,HYPE,DOGE,XMR"
+          /tmp/v/bin/python -I scripts/reservoir15m.py ~/r15 in "AAVE"
           echo "sha : $(cat in/sha.txt)"
-          /tmp/v/bin/python -I -c "import json,collections;[print(c,':',len(x),'bougies, par jour min',min(n.values()),'max',max(n.values()),'jours',len(n)) for c in 'BTC ETH SOL HYPE DOGE'.split() for x in [json.load(open(f'in/candles/{c}.json'))] for n in [collections.Counter(int(r[0])//86400000 for r in x)]]"
+          /tmp/v/bin/python -I -c "import json,collections;[print(c,':',len(x),'bougies, par jour min',min(n.values()),'max',max(n.values()),'jours',len(n)) for c in ["AAVE"] for x in [json.load(open(f'in/candles/{c}.json'))] for n in [collections.Counter(int(r[0])//86400000 for r in x)]]"
       - name: Contrôle candleSnapshot et trous
-        run: node --experimental-strip-types --no-warnings /tmp/sonde/check.ts in "BTC,ETH,SOL,HYPE,DOGE"
+        run: node --experimental-strip-types --no-warnings /tmp/sonde/check.ts in "AAVE"
