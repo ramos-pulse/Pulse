@@ -230,6 +230,14 @@ export function newCloid(): string {
   crypto.getRandomValues(b);
   return "0x" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 }
+/**
+ * 20/12 : cloid des entrées « faiseur » du bot 2 = marque fixe (« pulse » en hexadécimal) + 88 bits aléatoires. Si l'annulation
+ * d'une entrée échoue, l'ordre peut rester sur le carnet et s'exécuter plus tard sans stop : la marque permet au nettoyage du bot
+ * de le reconnaître et de l'annuler, sans jamais toucher un ordre manuel (sans cloid ou avec un autre cloid).
+ */
+const ENTRY_MARK = "70756c7365";
+export function entryCloid(): string { return "0x" + ENTRY_MARK + newCloid().slice(2 + ENTRY_MARK.length); }
+export function isBotEntryCloid(c: string | null | undefined): boolean { return typeof c === "string" && /^0x[0-9a-f]{32}$/.test(c.toLowerCase()) && c.toLowerCase().startsWith("0x" + ENTRY_MARK); }
 async function sendOrder(key: string, order: Record<string, unknown>, name: string, c = newCloid(), children: Record<string, unknown>[] = []): Promise<Status[]> { // 14/12 : cloid imposé (grille) ; enfants = stop attaché (normalTpsl)
   try { return (await exchange(key, { type: "order", orders: [{ ...order, c }, ...children], grouping: children.length ? "normalTpsl" : "na" })).statuses; } // `c` en dernier, comme le SDK officiel
   catch (e) {
@@ -320,7 +328,7 @@ export async function hlMakerEntry(key: string, account: string, asset: HlAsset,
     if (isBuy ? px > refPx * (1 + HL_RULES.makerChase) : px < refPx * (1 - HL_RULES.makerChase)) break; // le prix s'est trop éloigné
     // 10/12 (T3) : seul un refus NET permet un nouvel essai. Avant, une coupure passait pour un refus : un 2e ordre partait alors
     // que le 1er pouvait être posé (taille jusqu'à doublée). Doute non levé → exception, rien de plus n'est envoyé.
-    const statuses = await sendOrder(key, { a: asset.index, b: isBuy, p: floatToWire(px), s: floatToWire(want), r: false, t: { limit: { tif: "Alo" } } }, asset.name)
+    const statuses = await sendOrder(key, { a: asset.index, b: isBuy, p: floatToWire(px), s: floatToWire(want), r: false, t: { limit: { tif: "Alo" } } }, asset.name, entryCloid())
       .catch((e) => { if (e instanceof HlRefused) return [] as Status[]; throw e; });
     const st = statuses[0];
     if (typeof st === "object" && st.filled) { const f = Number(st.filled.totalSz); makerSize += f; makerCost += f * Number(st.filled.avgPx); lastOid = st.filled.oid; continue; }

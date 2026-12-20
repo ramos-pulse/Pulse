@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hlMakerEntry, type HlAsset } from "../supabase/functions/pulse/engine/hyperliquid.ts";
+import { hlMakerEntry, isBotEntryCloid, type HlAsset } from "../supabase/functions/pulse/engine/hyperliquid.ts";
 
 // faux Hyperliquid minimal pour l'entrée « faiseur »
-const S = { fills: [] as { coin: string; px: string; sz: string; side: string; time: number; closedPnl: string; fee: string; oid: number; dir: string }[], sent: [] as string[], cancelFails: false, aloFill: 0, fillsLag: false };
+const S = { fills: [] as { coin: string; px: string; sz: string; side: string; time: number; closedPnl: string; fee: string; oid: number; dir: string }[], sent: [] as string[], cloids: [] as string[], cancelFails: false, aloFill: 0, fillsLag: false };
 globalThis.fetch = (async (url: string, init?: RequestInit) => {
   const body = JSON.parse(String(init?.body ?? "{}"));
   const ok = (x: unknown) => new Response(JSON.stringify(x), { status: 200 });
@@ -17,7 +17,7 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
   if (a.type === "cancel") { S.sent.push("cancel"); return ok(S.cancelFails ? { status: "err", response: "réseau" } : { status: "ok", response: { type: "cancel", data: { statuses: ["success"] } } }); }
   const o = a.orders[0];
   if (o.t.limit.tif === "Alo") {
-    S.sent.push(`alo@${o.p}`);
+    S.sent.push(`alo@${o.p}`); S.cloids.push(String(o.c));
     if (S.aloFill) S.fills.push({ coin: "ETH", px: "100", sz: String(S.aloFill), side: "B", time: Date.now(), closedPnl: "0", fee: "0", oid: 7, dir: "Open" });
     return ok({ status: "ok", response: { type: "order", data: { statuses: [{ resting: { oid: 7 } }] } } });
   }
@@ -27,7 +27,7 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
 
 const KEY = "0x" + "11".repeat(32), ACC = "0x" + "ab".repeat(20);
 const ETH: HlAsset = { index: 1, name: "ETH", szDecimals: 3, maxLeverage: 25 };
-const reset = () => { S.fills = []; S.sent = []; S.cancelFails = false; S.aloFill = 0; S.fillsLag = false; };
+const reset = () => { S.fills = []; S.sent = []; S.cloids = []; S.cancelFails = false; S.aloFill = 0; S.fillsLag = false; };
 const run = () => hlMakerEntry(KEY, ACC, ETH, true, 0.5, 100, 6, async () => {}, 1); // un seul essai (comportement de base)
 
 test("entrée faiseur : exécutée en entier au meilleur prix d'achat → aucun ordre au marché", async () => {
@@ -155,4 +155,13 @@ test("prix de sortie réel (6/12, accord n° 2) : deux « Close » à 1,00 et 1,
   assert.ok(r && Math.abs(r.exitPx! - 1.01) < 1e-9, `sortie ${r?.exitPx}`);
   assert.ok(Math.abs(r!.pnl - 0.38) < 1e-9, `résultat ${r?.pnl}`);
   assert.equal(await realizedPnl(ACC, "ENA", t0), r!.pnl, "realizedPnl = enveloppe de realizedClose");
+});
+
+test("entrée faiseur (20/12) : annulation impossible → l'ordre laissé sur le carnet porte la marque du bot (nettoyable plus tard)", async () => {
+  reset(); S.cancelFails = true;
+  await assert.rejects(run());
+  assert.equal(S.cloids.length, 1);
+  assert.match(S.cloids[0]!, /^0x[0-9a-f]{32}$/); // cloid valide pour Hyperliquid (128 bits)
+  assert.ok(isBotEntryCloid(S.cloids[0]), `cloid ${S.cloids[0]} non reconnu comme entrée du bot`);
+  assert.ok(!isBotEntryCloid("0x" + "ab".repeat(16)) && !isBotEntryCloid(undefined), "un ordre manuel ou sans cloid n'est jamais pris pour une entrée du bot");
 });
