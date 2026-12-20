@@ -87,3 +87,56 @@ test("marchés et verrou : XMR et marchés « outcome » exclus, 12 au plus ; ve
   assert.equal(lockedMarkets(null, now).size, 0);
   assert.ok(lockedMarkets({ until: new Date(now + 1000).toISOString(), markets: ["k"] }, now).has("k"));
 });
+
+// 20/12 (tour 3, P-A étape 2) : revalidation et papier des lignes gha sur Actions. Le papier ne compte que les trades entrés
+// après la date où les réglages ont été figés (test.frozen_at pour un plan imposé C-G, sinon la création de la ligne).
+import { ghaDue, ghaPaperSince, revalidateGha, type GhaRevalRow } from "../supabase/functions/pulse/engine/chercheurGha.ts";
+import { GATE, gatePassed } from "../supabase/functions/pulse/engine/selection.ts";
+const NOW = T0 + 6000 * B;
+const row = (o: Partial<GhaRevalRow>): GhaRevalRow => ({ id: 1, key: "gha|x", family: "squeeze", params: {}, verdict: "prometteuse", test: {}, created_at: new Date(T0).toISOString(), validated_at: null, ...o });
+
+test("ghaPaperSince : date de gel du plan imposé, sinon création ; jamais avant la création si le gel est absent", () => {
+  assert.equal(ghaPaperSince(row({})), T0);
+  assert.equal(ghaPaperSince(row({ test: { frozen_at: new Date(T0 - 5 * B).toISOString() } })), T0 - 5 * B);
+  assert.equal(ghaPaperSince(row({ test: { frozen_at: "illisible" } })), T0);
+});
+
+test("ghaDue : prometteuses revues à chaque run (1 h), « à surveiller » tous les 3 jours, rejetées et lignes Supabase jamais", () => {
+  const H = 3_600_000, D = 86_400_000;
+  const rs = [
+    row({ id: 1, validated_at: new Date(NOW - 2 * H).toISOString() }),
+    row({ id: 2, validated_at: new Date(NOW - 10 * 60_000).toISOString() }),
+    row({ id: 3, verdict: "à surveiller", validated_at: new Date(NOW - 2 * D).toISOString() }),
+    row({ id: 4, verdict: "à surveiller", validated_at: new Date(NOW - 4 * D).toISOString() }),
+    row({ id: 5, verdict: "rejetée" }),
+    row({ id: 6, key: "abc" }),
+  ];
+  assert.deepEqual(ghaDue(rs, NOW).map((r) => r.id), [1, 4]);
+});
+
+test("revalidateGha : papier écrit (frais × 2, trades après le gel), la ligne peut passer gatePassed ; rejetée → périmée", () => {
+  const cs = series(6000, 3);
+  const r0 = randomCandidate(seeded(5), m, false, false, undefined, false, false);
+  const since = T0 + 4000 * B;
+  const p = revalidateGha(row({ family: r0.family, params: r0.params, test: { frozen_at: new Date(since).toISOString() } }), m, cs, 10, NOW)!;
+  const paper = (p.test as { paper: { trades: number; since: string } }).paper;
+  assert.equal(paper.since, new Date(since).toISOString());
+  assert.equal((p.test as { frozen_at?: string }).frozen_at, new Date(since).toISOString(), "la date de gel est gardée");
+  assert.equal((p.test as { history?: string }).history, "reservoir-15m");
+  assert.equal(p.validated_at, new Date(NOW).toISOString());
+  assert.ok(["prometteuse", "à surveiller", "périmée"].includes(p.verdict));
+  if (p.verdict === "périmée") assert.match(p.why!, /ne tient plus/);
+  // une ligne qui garde son verdict « prometteuse » et dont le papier tient passe la porte complète (même règle que Supabase)
+  const ok = { verdict: "prometteuse", test: { gate: GATE.v, trades: GATE.minTestTrades, luck: 0, paper: { trades: GATE.paperTrades, meanPct: 0.1 } } };
+  assert.equal(gatePassed(ok), true);
+  assert.equal(gatePassed({ ...ok, test: { ...ok.test, paper: undefined } }), false);
+});
+
+test("runMarket : un plan imposé garde sa date de gel (test.frozen_at) pour son papier", () => {
+  const cs = series(3000, 4);
+  const c = randomCandidate(seeded(9), m, false, false, undefined, false, false);
+  const frozenAt = new Date(T0).toISOString();
+  const out = runMarket({ m, candles: cs, seen: new Set(), trialsBefore: 1, rnd: seeded(1), deadline: () => false, max: 0, forced: [{ c, rationale: "plan #7", frozenAt }] });
+  assert.equal(out.rows.length, 1);
+  assert.equal((out.rows[0]!.test as { frozen_at?: string }).frozen_at, frozenAt);
+});

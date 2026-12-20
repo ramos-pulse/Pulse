@@ -6,7 +6,7 @@
 // Journal : comptes de bougies, contrôles et nombre d'essais seulement — aucun résultat chiffré (dépôt public).
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { GHA, checkReservoir, fill15m, ghaCoins, joinHistory, runMarket, type GhaRow } from "../supabase/functions/pulse/engine/chercheurGha.ts";
+import { GHA, checkReservoir, fill15m, ghaCoins, ghaDue, joinHistory, revalidateGha, runMarket, type GhaPatch, type GhaRevalRow, type GhaRow } from "../supabase/functions/pulse/engine/chercheurGha.ts";
 import { emptyStats, marketKey, seeded, trialsFor, type Candidate, type Market, type ResearchStats } from "../supabase/functions/pulse/engine/research.ts";
 import { HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
 import { researchFee } from "../supabase/functions/pulse/engine/tca.ts";
@@ -14,7 +14,8 @@ import { PERPS_RULES, type Candle, type PerpsMarket } from "../supabase/function
 
 interface Db {
   markets: PerpsMarket[]; tca: { n: number; perSidePct: number } | null; stats: ResearchStats | null; gha: Record<string, number> | null;
-  seen: Record<string, string[]>; parents: Record<string, { family: string; params: unknown }[]>; forced: { id: number; product: string; family: string; params: unknown }[];
+  seen: Record<string, string[]>; parents: Record<string, { family: string; params: unknown }[]>; forced: { id: number; product: string; family: string; params: unknown; created_at?: string }[];
+  reval?: Record<string, GhaRevalRow[]>; // 20/12 (P-A étape 2) : lignes gha prometteuses ou « à surveiller », par produit
 }
 const [inDir, outDir] = process.argv.slice(2);
 if (!inDir || !outDir) throw new Error("usage : chercheur.ts <entrée> <sortie>");
@@ -44,7 +45,7 @@ async function snapshot(coin: string): Promise<Candle[]> {
 
 const stats = db.stats ?? emptyStats();
 const coins = ghaCoins(db.markets);
-const rows: GhaRow[] = [], trials: Record<string, number> = {};
+const rows: GhaRow[] = [], trials: Record<string, number> = {}, patches: GhaPatch[] = [];
 const ready: { m: Market; candles: Candle[] }[] = [];
 for (const coin of coins) {
   const a = db.markets.find((x) => x.asset === coin)!;
@@ -66,12 +67,17 @@ for (const [i, { m, candles }] of ready.entries()) {
   const until = Date.now() + left / (ready.length - i); // part égale du temps restant
   const k = marketKey(m), seen = new Set(db.seen[m.product] ?? []);
   const parents: Candidate[] = (db.parents[m.product] ?? []).map((p) => ({ market: m.name, product: m.product, symbol: m.symbol, kind: "perps", interval: "15m", family: p.family as never, params: p.params as never }));
-  const forced = db.forced.filter((p) => p.product === m.product).map((p) => ({ c: { market: m.name, product: m.product, symbol: m.symbol, kind: "perps" as const, interval: "15m" as const, family: p.family as never, params: p.params as never }, rationale: `plan #${p.id} relu une fois sur l'historique long (C-G)` }));
+  const forced = db.forced.filter((p) => p.product === m.product).map((p) => ({ c: { market: m.name, product: m.product, symbol: m.symbol, kind: "perps" as const, interval: "15m" as const, family: p.family as never, params: p.params as never }, rationale: `plan #${p.id} relu une fois sur l'historique long (C-G)`, ...(p.created_at ? { frozenAt: p.created_at } : {}) })); // papier à partir du gel
   const trialsBefore = trialsFor(stats, m, seen.size, db.gha);
+  // 20/12 (P-A étape 2) : d'abord la revalidation et le papier des lignes gha (au plus la moitié de la part du marché), puis la recherche
+  const revalUntil = Date.now() + (until - Date.now()) / 2;
+  let revalN = 0;
+  for (const r of ghaDue(db.reval?.[m.product] ?? [], Date.now())) { if (Date.now() > revalUntil) break; patches.push(revalidateGha(r, m, candles, trialsBefore, Date.now())); revalN++; }
   const out = runMarket({ m, candles, seen, trialsBefore, rnd: seeded(start % 100_000 + i * 7919), deadline: () => Date.now() > until, parents, forced });
   rows.push(...out.rows); trials[k] = out.tested;
-  log(`${m.symbol} : ${out.tested} réglages jugés${forced.length ? `, dont ${forced.length} plan(s) imposé(s)` : ""}`);
+  log(`${m.symbol} : ${out.tested} réglages jugés${forced.length ? `, dont ${forced.length} plan(s) imposé(s)` : ""}, ${revalN} ligne(s) revalidée(s)`);
 }
 writeFileSync(join(outDir, "rows.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""));
 writeFileSync(join(outDir, "trials.json"), JSON.stringify(trials));
-log(`total : ${rows.length} lignes, ${Math.round((Date.now() - start) / 60_000)} min`);
+writeFileSync(join(outDir, "updates.jsonl"), patches.map((x) => JSON.stringify(x)).join("\n") + (patches.length ? "\n" : ""));
+log(`total : ${rows.length} lignes, ${patches.length} revalidée(s), ${Math.round((Date.now() - start) / 60_000)} min`);

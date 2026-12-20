@@ -3,7 +3,8 @@
 # de bougies 15m : Hydromancer Reservoir (candles_1m, CC BY 4.0, lu directement, rien en base : C-F) joint à candleSnapshot.
 # Verrou app_kv « research_lock » (55 min) : pendant ce temps, Supabase laisse ces marchés au chercheur Actions.
 # Écrit seulement : lignes research (clé « gha|… », origin gha, ON CONFLICT DO NOTHING) et le compteur d'essais
-# app_kv « research_trials_gha » (additif). Une ligne gha n'a pas de papier : le pilote ne peut pas la trader (gatePassed).
+# app_kv « research_trials_gha » (additif). 20/12 (étape 2) : les lignes gha sont revalidées ici avec leur papier (trades après la date
+# de gel, frais × 2) ; une ligne gha ne pilote qu'après ce papier (gatePassed), exactement comme une ligne Supabase.
 # Journal : comptes de bougies, contrôles, nombre d'essais — aucun résultat chiffré (dépôt public).
 name: Chercheur (Actions, proposition)
 on:
@@ -80,7 +81,9 @@ jobs:
             'seen', coalesce((select json_object_agg(product, ks) from (select product, json_agg(key) ks from r where key like 'gha|%' group by product) s), '{}'),
             'parents', coalesce((select json_object_agg(product, ps) from (select product, json_agg(json_build_object('family', family, 'params', params)) ps
                 from (select product, family, params, row_number() over (partition by product order by score desc) k from r where score > 0) z where k <= 6 group by product) s), '{}'),
-            'forced', coalesce((select json_agg(json_build_object('id', id, 'product', product, 'family', family, 'params', params)) from research
+            'reval', coalesce((select json_object_agg(product, xs) from (select product, json_agg(json_build_object('id', id, 'key', key, 'family', family, 'params', params, 'verdict', verdict,
+                'test', test, 'created_at', created_at, 'validated_at', validated_at, 'live', live)) xs from r where key like 'gha|%' and verdict in ('prometteuse', 'à surveiller') group by product) s), '{}'),
+            'forced', coalesce((select json_agg(json_build_object('id', id, 'product', product, 'family', family, 'params', params, 'created_at', created_at)) from research
                 where :'plans' <> '' and id = any (string_to_array(:'plans', ',')::bigint[])), '[]'));
           SQL
           echo "export : $(wc -c < in/db.json) octets"
@@ -115,6 +118,12 @@ jobs:
                    doc->'train', doc->'test', (doc->>'score')::float8, doc->>'verdict', doc->>'why', 'gha', doc->>'rationale'
             from j where doc->>'key' like 'gha|%'
           on conflict (key) do nothing;
+          -- 20/12 (P-A étape 2) : revalidation et papier des lignes gha (jamais une ligne Supabase : filtre sur la clé)
+          create temp table u (doc jsonb);
+          \copy u from 'out/updates.jsonl' with (format csv, quote e'\x01', delimiter e'\x02')
+          update research r set validated_at = (u.doc->>'validated_at')::timestamptz, train = u.doc->'train', test = u.doc->'test',
+                 score = (u.doc->>'score')::float8, verdict = u.doc->>'verdict', why = coalesce(u.doc->>'why', r.why)
+            from u where r.id = (u.doc->>'id')::bigint and r.key like 'gha|%';
           insert into app_kv (key, value, updated_at) values ('research_trials_gha', :'trials'::jsonb, now())
           on conflict (key) do update set updated_at = now(), value = (
             select coalesce(jsonb_object_agg(k, coalesce((app_kv.value->>k)::float8, 0) + coalesce((excluded.value->>k)::float8, 0)), '{}'::jsonb)

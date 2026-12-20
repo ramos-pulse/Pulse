@@ -2,10 +2,10 @@
 // porte v2, chance avec les essais cumulés T-H), mais sur ~365 jours de bougies 15m (Reservoir, C-F) au lieu de 52 jours.
 // Logique pure ici (testée) ; les entrées-sorties (Reservoir, candleSnapshot, base) sont dans scripts/ et chercheur.yml.
 //
-// Sécurité par construction : une ligne « gha » n'a pas de papier (test.paper) ; gatePassed l'exige, donc le pilote ne peut
-// pas la trader tant que le papier n'a pas été fait. Supabase ne la revalide pas sur son historique court (index.ts, revalidate).
-import { candidateKey, evaluate, mutate, randomCandidate, type Candidate, type Evaluation, type Market } from "./research.ts";
-import { GATE, luckOf } from "./selection.ts";
+// Sécurité par construction : une ligne « gha » n'a de papier (test.paper) qu'après sa revalidation sur Actions (20/12, étape 2,
+// plus bas) ; gatePassed l'exige. Supabase ne la revalide pas sur son historique court (index.ts, revalidate).
+import { candidateKey, evaluate, mutate, randomCandidate, simulate, type Candidate, type Evaluation, type Market } from "./research.ts";
+import { GATE, luckOf, paperOf } from "./selection.ts";
 import type { Candle } from "./strategy.ts";
 
 export const GHA = {
@@ -66,9 +66,9 @@ export interface GhaRow {
   key: string; market: string; product: string; symbol: string; interval: string; kind: string; family: string; params: unknown;
   train: Evaluation["train"]; test: Record<string, unknown>; score: number; verdict: string; why: string; origin: string; rationale: string | null;
 }
-const rowOf = (c: Candidate, e: Evaluation, rationale: string | null): GhaRow => ({
+const rowOf = (c: Candidate, e: Evaluation, rationale: string | null, frozenAt?: string): GhaRow => ({
   key: ghaKey(c), market: c.market, product: c.product, symbol: c.symbol, interval: c.interval, kind: c.kind, family: c.family, params: c.params,
-  train: e.train, test: { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, history: "reservoir-15m" }, score: e.score, verdict: e.verdict, why: e.why, origin: GHA.origin, rationale,
+  train: e.train, test: { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, history: "reservoir-15m", ...(frozenAt ? { frozen_at: frozenAt } : {}) }, score: e.score, verdict: e.verdict, why: e.why, origin: GHA.origin, rationale,
 });
 
 /**
@@ -78,19 +78,19 @@ const rowOf = (c: Candidate, e: Evaluation, rationale: string | null): GhaRow =>
  */
 export function runMarket(o: {
   m: Market; candles: Candle[]; seen: Set<string>; trialsBefore: number; rnd: () => number; deadline: () => boolean;
-  parents?: Candidate[]; forced?: { c: Candidate; rationale: string }[]; max?: number;
+  parents?: Candidate[]; forced?: { c: Candidate; rationale: string; frozenAt?: string }[]; max?: number;
 }): { rows: GhaRow[]; tested: number } {
   const rows: GhaRow[] = [];
   let tested = 0, tries = 0;
   const max = o.max ?? Infinity;
-  const judgeOne = (c: Candidate, rationale: string | null) => {
+  const judgeOne = (c: Candidate, rationale: string | null, frozenAt?: string) => {
     const key = ghaKey(c);
     if (o.seen.has(key)) return;
     const e = evaluate(c, o.candles, o.m, { trials: o.trialsBefore + tested + 1 });
     o.seen.add(key); tested++;
-    rows.push(rowOf(c, e, rationale));
+    rows.push(rowOf(c, e, rationale, frozenAt));
   };
-  for (const f of o.forced ?? []) { if (o.deadline()) break; judgeOne({ ...f.c, market: o.m.name, product: o.m.product, symbol: o.m.symbol, interval: o.m.interval, kind: o.m.kind }, f.rationale); }
+  for (const f of o.forced ?? []) { if (o.deadline()) break; judgeOne({ ...f.c, market: o.m.name, product: o.m.product, symbol: o.m.symbol, interval: o.m.interval, kind: o.m.kind }, f.rationale, f.frozenAt); }
   const parents = o.parents ?? [];
   while (rows.length < max && !o.deadline() && tries < max * 5 + 1000) {
     tries++;
@@ -126,3 +126,46 @@ export interface Lock { until: string; markets: string[] }
 export const lockHeld = (l: Lock | null | undefined, now: number) => !!l && Date.parse(l.until) > now;
 /** Supabase : marchés à laisser au chercheur Actions pendant que le verrou est tenu (clés marketKey). */
 export const lockedMarkets = (l: Lock | null | undefined, now: number) => new Set(lockHeld(l, now) ? l!.markets : []);
+
+// ---------------------------------------------------------------------------------------------------
+// 20/12 (tour 3, P-A étape 2) : REVALIDATION ET PAPIER des lignes gha, sur Actions, avec le même historique long que leur
+// jugement. Mêmes règles que la revalidation de Supabase (index.ts, revalidate) : evaluate avec le total d'essais, papier =
+// trades entrés après la date de gel, rejoués avec les frais comptés deux fois (GATE.feeMult), ligne qui ne tient plus →
+// « périmée ». Le papier part de la date où les réglages ont été figés : test.frozen_at pour un plan imposé (C-G, création
+// de sa ligne Supabase), sinon la création de la ligne gha. Jamais de date plus ancienne.
+// ---------------------------------------------------------------------------------------------------
+export const GHA_REVAL = { promisingMs: 3_600_000, watchMs: 3 * 86_400_000, perMarket: 20 };
+export interface GhaRevalRow {
+  id: number; key: string; family: string; params: unknown; verdict: string; test: Record<string, unknown>;
+  created_at: string; validated_at: string | null; live?: { confirmed?: boolean } | null;
+}
+export interface GhaPatch { id: number; validated_at: string; train: Evaluation["train"]; test: Record<string, unknown>; score: number; verdict: string; why?: string }
+
+/** Début du papier : date de gel lisible (plan imposé), sinon création de la ligne. */
+export function ghaPaperSince(r: Pick<GhaRevalRow, "created_at" | "test">): number {
+  const created = Date.parse(r.created_at), frozen = typeof r.test.frozen_at === "string" ? Date.parse(r.test.frozen_at) : NaN;
+  return Number.isFinite(frozen) ? frozen : created;
+}
+
+/** Lignes gha à revoir : prometteuses toutes les heures (le papier avance), « à surveiller » tous les 3 jours ; prometteuses d'abord. */
+export function ghaDue<T extends GhaRevalRow>(rows: T[], now: number): T[] {
+  const last = (r: T) => Date.parse(r.validated_at ?? r.created_at);
+  return rows.filter((r) => r.key.startsWith(GHA.keyPrefix))
+    .filter((r) => (r.verdict === "prometteuse" && now - last(r) >= GHA_REVAL.promisingMs) || (r.verdict === "à surveiller" && now - last(r) >= GHA_REVAL.watchMs))
+    .sort((a, b) => Number(b.verdict === "prometteuse") - Number(a.verdict === "prometteuse") || last(a) - last(b))
+    .slice(0, GHA_REVAL.perMarket);
+}
+
+/** Revalidation d'une ligne gha sur l'historique long (même règle que Supabase). */
+export function revalidateGha(r: GhaRevalRow, m: Market, candles: Candle[], trials: number, now: number): GhaPatch {
+  const c: Candidate = { market: m.name, product: m.product, symbol: m.symbol, kind: m.kind, interval: m.interval, family: r.family as never, params: r.params as never };
+  const e = evaluate(c, candles, m, { trials });
+  const since = ghaPaperSince(r);
+  const paper = paperOf(simulate(c, candles, { ...m, feePct: m.feePct * GATE.feeMult }).log, since);
+  const keep = e.verdict !== "rejetée" || (!!r.live?.confirmed && e.test.profitFactor >= 1);
+  const test = { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, history: "reservoir-15m", paper,
+    ...(typeof r.test.frozen_at === "string" ? { frozen_at: r.test.frozen_at } : {}), ...(e.test.luck == null && r.test.luck != null ? { luck: r.test.luck } : {}) };
+  const p: GhaPatch = { id: r.id, validated_at: new Date(now).toISOString(), train: e.train, test, score: e.score, verdict: e.verdict === "rejetée" ? r.verdict : e.verdict };
+  if (!keep) { p.verdict = "périmée"; p.why = `ne tient plus sur l'historique long (${e.why})`; }
+  return p;
+}
