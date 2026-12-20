@@ -748,3 +748,20 @@ test("stop disparu chez Hyperliquid : reposé au contrôle des 10 min ; rien si 
       assert.equal(hl.orders.length, 0); assert.equal(pos(b).stopOid, 7); }
   } finally { (hl as { ordersDown?: boolean }).ordersDown = false; (hl as { statusOf?: unknown }).statusOf = undefined; }
 });
+
+// 20/12 : après la vente de la moitié, le passage s'arrêtait (« partial ») avant syncStop : chez Hyperliquid, le stop restait
+// à son ancien prix (sous l'entrée) jusqu'au passage suivant, alors que le bot le croyait déjà à l'entrée + frais.
+test("moitié vendue (20/12) : le stop chez Hyperliquid monte à l'entrée + frais dans le même passage", async (t) => {
+  const { b, s } = await openSol(t, { partialTp: true, half: true });
+  const mem = b.price_history as Mem, p = mem.positions.SOL!;
+  p.posParams = { ...(p.posParams as object), half: 1, hr: 0.1, hf: 0.5 };
+  assert.ok(hl.orders.find((o) => o.coin === "SOL")!.trig < p.entry, "stop de départ sous l'entrée");
+  hl.mids.SOL = p.entry * 1.01;
+  assert.equal(await runHlTick(s as never), "partial", String(b.last_message));
+  const q = (b.price_history as Mem).positions.SOL!;
+  const st = hl.orders.filter((o) => o.coin === "SOL");
+  assert.equal(st.length, 1, "un seul stop");
+  assert.ok(Math.abs(st[0]!.trig - q.stop!) / q.stop! < 0.001, `stop Hyperliquid ${st[0]!.trig} = stop du bot ${q.stop}`);
+  assert.ok(st[0]!.trig > q.entry, "le stop protège l'entrée chez Hyperliquid");
+  assert.ok(Math.abs(st[0]!.sz - hl.pos.SOL!.szi) < 1e-9, "stop sur la taille restante");
+});
