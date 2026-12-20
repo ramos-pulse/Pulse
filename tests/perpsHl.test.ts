@@ -822,3 +822,26 @@ test("moitié vendue (20/12) : le stop chez Hyperliquid monte à l'entrée + fra
   assert.ok(st[0]!.trig > q.entry, "le stop protège l'entrée chez Hyperliquid");
   assert.ok(Math.abs(st[0]!.sz - hl.pos.SOL!.szi) < 1e-9, "stop sur la taille restante");
 });
+
+// 20/12 (soir) : la ligne rouge se déclenche souvent JUSTE après un stop perdant (c'est lui qui fait passer le capital sous le
+// seuil). Au 1er passage sans la position, la réconciliation attend un 2e passage ; liquidateHl ne fermait que les positions
+// encore ouvertes et arrêtait le bot : la position fermée par son stop restait « ouverte » dans la mémoire et dans l'app,
+// et sa perte n'était jamais inscrite (le bot arrêté ne repasse plus).
+test("ligne rouge juste après un stop (20/12) : la position fermée par son stop est inscrite, plus rien n'est suivi", async () => {
+  reset(); hl.mids.ETH = 3000;
+  process.env.HL_ACCOUNT_ADDRESS = ACCOUNT; process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
+  setPerpsMarkets([{ asset: "BTC", candles: "hl:BTC" }, { asset: "ETH", candles: "hl:ETH" }, { asset: "SOL", candles: "hl:SOL" }]);
+  fill("ETH", true, 0.01, 3000); fill("ETH", false, 0.01, 2900); // ouverte puis fermée par son stop chez Hyperliquid
+  hl.cash = 11; // capital sous le seuil par défaut
+  const { s, b, trades } = store({ autopilot: true, plans: [] });
+  b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now(), positions: { ETH: { key: "ETH", symbol: "ETH", side: "long", entry: 3000, stop: 2900, best: 3000, initialRisk: 100, openedAt: Date.now() - 3_600_000, coinSize: 0.01, stopOid: 9 } } };
+  b.position_asset = "ETH"; b.position_side = "long";
+  assert.equal(await runHlTick(s as never), "red_line", String(b.last_message));
+  assert.equal(b.status, "stopped");
+  assert.deepEqual(Object.keys((b.price_history as Mem).positions), [], "plus aucune position suivie");
+  assert.equal(b.position_asset, null, "l'app n'affiche plus de position");
+  const c = trades.find((x) => x.action === "close" && x.asset === "ETH");
+  assert.ok(c, "fermeture inscrite");
+  assert.equal(c!.reason, "stop_hl");
+  assert.ok(Math.abs(Number(c!.pnl_usd) - hl.fills.reduce((x, f) => x + Number(f.closedPnl) - Number(f.fee), 0)) < 1e-6, "résultat réel (perte du stop − frais)");
+});
