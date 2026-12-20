@@ -12,7 +12,7 @@ import { currentHlValue, getHlAddress, HL_RESEARCH_FEE, liquidateHl, livePlansFi
 import { hlAccount, hlAgents, hlCredentials, hlMarkets, hlMids, hlOpenOrders, hlSpotBalances } from "./engine/hyperliquid.ts";
 import { currentValue, getWalletAddress, liquidate, runTick } from "./engine/spot.ts";
 import { SOL_MINT, USDC_MINT, tradable, formOf, FORM, PLAN_RISK, AGGR_LEVELS, perpsConfigNote, AGGRESSIVE, BREAKER_STEPS, dayKey, effectiveAggr, LEVERAGES, marketFilter, type Candle, migratePositions, NERVE_LEVELS, PARTIAL, VAULT_STEPS, backtest, backtestRsi, loadConfig, loadMemory, loadPerpsConfig, PERPS_ASSETS, PERPS_RULES, PRESETS, RISK, RULES, sanitizeRsi, sanitizeTrend, STRATEGY, TOKENS, researchSide, EXTRA_SOFT, allTokens, setExtraTokens, perpsMarkets, setPerpsMarkets, PERPS_PLANS_MAX, type PerpsMarket, type TokenInfo, type Memory, type Interval, type Params, type PerpsPlan, type RsiParams, type SpotPlan } from "./engine/strategy.ts";
-import { candidateKey, setExitBias, describe, evaluate, mutate, randomCandidate, seeded, simulate, tempo, type Candidate, type Evaluation, type Market, pickMarket, recordCycle, familyWeights, mathShare, emptyStats, marketKey, type ResearchStats, FAMILIES, type Family, recordIdeas, ideaChance, MATH_GRID } from "./engine/research.ts";
+import { candidateKey, setExitBias, describe, evaluate, mutate, randomCandidate, seeded, simulate, tempo, type Candidate, type Evaluation, type Market, pickMarket, recordCycle, trialsFor, familyWeights, mathShare, emptyStats, marketKey, type ResearchStats, FAMILIES, type Family, recordIdeas, ideaChance, MATH_GRID } from "./engine/research.ts";
 import { DbStore, notify, pushHook, type BotKind, type BotState } from "./store.ts";
 import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffordable, jupTokens, arbScan, bestPools, FRESH, freshCandidates, freshRefusal, impersonates, rankSelection, SELECT, selectionCandidates } from "./engine/agents.ts";
 import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webpush.ts";
@@ -758,7 +758,7 @@ async function runResearch() {
   ]);
   const seen = new Set<string>((known ?? []).map((r: { key: string }) => r.key));
   // 13/12 (sélection sans hasard) : nombre de variantes déjà essayées sur ce marché ; le seuil du test monte avec lui
-  const trialsOf = () => Math.max(seen.size, stats.market[marketKey(m)]?.n ?? 0);
+  const trialsOf = () => trialsFor(stats, m, seen.size); // 20/12 (T-H) : essais cumulés, sans oubli
   const parents: Candidate[] = (best ?? []).filter((r: { score: number }) => r.score > 0)
     .map((r: ResearchRow) => ({ market: r.market, product: r.product, symbol: m.symbol, kind: r.kind, interval: m.interval, family: r.family, params: r.params }));
   const rnd = seeded(cycle * 7919 + Date.now() % 1000);

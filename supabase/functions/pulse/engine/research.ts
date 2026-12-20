@@ -114,9 +114,13 @@ export function tempo(c: { interval?: string | null; family: Family; params: unk
 // ---------------------------------------------------------------------------------------------------
 /** Compteurs avec oubli progressif : n = stratégies testées, ok = non rejetées, last = dernier passage (marchés). */
 export interface Tally { n: number; ok: number; last?: number }
-export interface ResearchStats { family: Record<string, Tally>; market: Record<string, Tally>; math: Record<string, Tally>; idea?: Record<string, Tally> }
+export interface ResearchStats {
+  family: Record<string, Tally>; market: Record<string, Tally>; math: Record<string, Tally>; idea?: Record<string, Tally>;
+  /** 20/12 (T-H) : réglages essayés par marché depuis le début, SANS oubli (calcul de la chance ; market.n, lui, oublie). */
+  trials?: Record<string, number>;
+}
 export const ALLOC = { decay: 0.995, floor: 0.05, prior: { n: 20, ok: 2 }, minMath: 0.15, maxMath: 0.5 };
-export const emptyStats = (): ResearchStats => ({ family: {}, market: {}, math: {}, idea: {} });
+export const emptyStats = (): ResearchStats => ({ family: {}, market: {}, math: {}, idea: {}, trials: {} });
 /** Mathématicien (28/11) : réussite par type d'idée (tendance, range, compression…), par bot et unité de temps. */
 export const ideaKey = (kind: BotKind, interval: Interval, idea: string) => `${kind}|${interval}|${idea}`;
 export function recordIdeas(st: ResearchStats, kind: BotKind, interval: Interval, list: { idea: string; verdict: string }[]) {
@@ -139,6 +143,8 @@ function bump(rec: Record<string, Tally>, key: string, n: number, ok: number, no
 /** Ajoute les résultats d'un cycle aux statistiques. */
 export function recordCycle(st: ResearchStats, m: Market, rows: { family: Family; verdict: string; origin: string }[], now: number): ResearchStats {
   const okOf = (r: { verdict: string }) => r.verdict !== "rejetée" ? 1 : 0;
+  const tk = marketKey(m), tr = (st.trials ??= {});
+  tr[tk] = (tr[tk] ?? Math.round(st.market[tk]?.n ?? 0)) + rows.length; // 20/12 : statistiques déjà en base → départ du compteur actuel
   bump(st.market, marketKey(m), rows.length, rows.reduce((s, r) => s + okOf(r), 0), now);
   const byFam = new Map<Family, { n: number; ok: number }>();
   for (const r of rows.filter((x) => x.origin !== "mathématicien")) { const t = byFam.get(r.family) ?? { n: 0, ok: 0 }; t.n++; t.ok += okOf(r); byFam.set(r.family, t); }
@@ -147,6 +153,12 @@ export function recordCycle(st: ResearchStats, m: Market, rows: { family: Family
   if (math.length) bump(st.math, `${m.kind}|${m.interval}`, math.length, math.reduce((s, r) => s + okOf(r), 0));
   return st;
 }
+/**
+ * 20/12 (T-H) : nombre d'essais d'un marché pour le calcul de la chance = le plus grand de : compteur cumulé, lignes encore en
+ * base, compteur d'allocation. Les rejetées de plus de 3 jours sont effacées et market.n oublie : seuls, ils sous-comptaient.
+ */
+export const trialsFor = (st: ResearchStats, m: Pick<Market, "product" | "kind" | "interval">, seen: number) =>
+  Math.max(seen, st.market[marketKey(m)]?.n ?? 0, st.trials?.[marketKey(m)] ?? 0);
 /** Poids des familles pour un marché : proportionnels au taux de réussite, jamais sous 5 % chacune. */
 export function familyWeights(st: ResearchStats, kind: BotKind, interval: Interval, families: Family[]): Partial<Record<Family, number>> {
   const raw = families.map((f) => yieldOf(st.family[familyKey(kind, interval, f)]));
