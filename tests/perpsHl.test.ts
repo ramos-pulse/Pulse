@@ -871,3 +871,33 @@ test("ligne rouge juste après un stop (20/12) : la position fermée par son sto
   assert.equal(c!.reason, "stop_hl");
   assert.ok(Math.abs(Number(c!.pnl_usd) - hl.fills.reduce((x, f) => x + Number(f.closedPnl) - Number(f.fee), 0)) < 1e-6, "résultat réel (perte du stop − frais)");
 });
+
+// 20/12 (technicien) : stop refusé à l'entrée. Avant : l'aller-retour (ouverture + fermeture de secours) n'était inscrit nulle part,
+// et le même marché pouvait rouvrir à la bougie suivante (même refus, frais payés à chaque bougie).
+test("stop refusé à l'entrée : aller-retour inscrit avec son vrai résultat, marché mis en attente 6 h", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
+  process.env.HL_ACCOUNT_ADDRESS = ACCOUNT; process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
+  setPerpsMarkets([{ asset: "BTC", candles: "hl:BTC" }, { asset: "ETH", candles: "hl:ETH" }, { asset: "SOL", candles: "hl:SOL" }]);
+  reset(); hl.dir = -1; hl.rejectStops = true; hl.mids.SOL = lastSol();
+  const { s, trades, b } = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans: [PLAN], maxPositions: 3 });
+  let r = await runHlTick(s as never);
+  if (!hl.fills.length) r = await runHlTick(s as never); // 1er passage : mise en route du compte
+  assert.equal(r, "hold", String(b.last_message));
+  assert.equal(Object.keys(hl.pos).length, 0, "position refermée");
+  const paid = hl.fills.reduce((x, f) => x + Number(f.closedPnl) - Number(f.fee), 0);
+  assert.equal(trades.filter((x) => x.action === "open").length, 1, "ouverture inscrite");
+  const close = trades.find((x) => x.action === "close");
+  assert.ok(close, "fermeture de secours inscrite");
+  assert.equal(close!.reason, "stop_refuse");
+  assert.ok(Math.abs(Number(close!.pnl_usd) - paid) < 1e-6, `résultat réel (frais compris) : ${close!.pnl_usd} contre ${paid}`);
+  const n = hl.fills.length;
+  // bougie suivante, même signal : pas de nouvel aller-retour sur SOL pendant l'attente
+  t.mock.timers.setTime(MERCREDI + 3_600_000 + 60_000); hl.mids.SOL = lastSol();
+  await runHlTick(s as never);
+  assert.equal(hl.fills.length, n, "aucun nouvel ordre sur SOL dans les 6 h");
+  assert.match(String(b.last_message), /stop refusé/);
+  // après 6 h, le marché est de nouveau ouvert aux entrées
+  t.mock.timers.setTime(MERCREDI + 7 * 3_600_000 + 60_000); hl.mids.SOL = lastSol(); hl.rejectStops = false;
+  assert.equal(await runHlTick(s as never), "open", String(b.last_message));
+  hl.dir = 1;
+});
