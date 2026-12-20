@@ -56,8 +56,8 @@ jobs:
           COINS=$(psql "$URL" -X -At -v ON_ERROR_STOP=1 -c "select string_agg(a, ',' order by n) from (select m->>'asset' a, n from app_kv, jsonb_array_elements(value->'markets') with ordinality x(m, n) where key = 'hl_markets' and m->>'asset' <> 'XMR' and m->>'asset' not like '#%' order by n limit 12) s")
           [ -n "$COINS" ] || { echo "aucun marché"; exit 1; }
           echo "COINS=$COINS" >> "$GITHUB_ENV"
-          # verrou pris seulement s'il est absent ou expiré (une seule requête)
-          GOT=$(psql "$URL" -X -At -v ON_ERROR_STOP=1 -v coins="$COINS" <<'SQL'
+          # verrou pris seulement s'il est absent ou expiré (une seule requête) ; -q : sans lui psql ajoute « INSERT 0 1 » après le 1 et le verrou n'est jamais vu comme pris
+          GOT=$(psql "$URL" -X -q -At -v ON_ERROR_STOP=1 -v coins="$COINS" <<'SQL'
           insert into app_kv (key, value, updated_at)
             select 'research_lock', jsonb_build_object('until', to_char((now() + interval '55 minutes') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
               'markets', (select jsonb_agg('hl:' || c || '|perps|15m') from unnest(string_to_array(:'coins', ',')) c)), now()
