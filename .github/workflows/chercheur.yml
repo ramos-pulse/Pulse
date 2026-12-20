@@ -55,6 +55,15 @@ jobs:
           # marchés du run : ceux du bot (hl_markets), XMR et « outcome » exclus, 12 au plus (même règle que ghaCoins)
           COINS=$(psql "$URL" -X -At -v ON_ERROR_STOP=1 -c "select string_agg(a, ',' order by n) from (select m->>'asset' a, n from app_kv, jsonb_array_elements(value->'markets') with ordinality x(m, n) where key = 'hl_markets' and m->>'asset' <> 'XMR' and m->>'asset' not like '#%' order by n limit 12) s")
           [ -n "$COINS" ] || { echo "aucun marché"; exit 1; }
+          # 20/12 (C-G) : + marchés des plans imposés hors panier (ex. AAVE pour #26492 et #29693), même règle que ghaRunCoins
+          if [ -n "${PLANS:-}" ]; then
+            EXTRA=$(psql "$URL" -X -At -v ON_ERROR_STOP=1 -v plans="$PLANS" <<'SQL'
+          select coalesce(string_agg(distinct substring(product from 4), ','), '') from research where id = any (string_to_array(:'plans', ',')::bigint[]) and product ~ '^hl:[A-Za-z0-9]+$' and product <> 'hl:XMR'
+          SQL
+            )
+            [ -n "$EXTRA" ] && COINS=$(printf '%s,%s' "$COINS" "$EXTRA" | tr ',' '\n' | awk 'NF && !s[$0]++' | paste -sd, -)
+            echo "marchés du run (avec plans imposés) : $COINS"
+          fi
           echo "COINS=$COINS" >> "$GITHUB_ENV"
           # verrou pris seulement s'il est absent ou expiré (une seule requête) ; -q : sans lui psql ajoute « INSERT 0 1 » après le 1 et le verrou n'est jamais vu comme pris
           GOT=$(psql "$URL" -X -q -At -v ON_ERROR_STOP=1 -v coins="$COINS" <<'SQL'

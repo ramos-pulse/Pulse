@@ -6,7 +6,7 @@
 // Journal : comptes de bougies, contrôles et nombre d'essais seulement — aucun résultat chiffré (dépôt public).
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { GHA, checkReservoir, fill15m, ghaCoins, ghaDue, ghaHistory, joinHistory, reservoirHole, revalidateGha, runMarket, type GhaPatch, type GhaRevalRow, type GhaRow } from "../supabase/functions/pulse/engine/chercheurGha.ts";
+import { GHA, checkReservoir, fill15m, ghaCoins, ghaDue, ghaRunCoins, ghaHistory, joinHistory, reservoirHole, revalidateGha, runMarket, type GhaPatch, type GhaRevalRow, type GhaRow } from "../supabase/functions/pulse/engine/chercheurGha.ts";
 import { emptyStats, marketKey, seeded, trialsFor, type Candidate, type Market, type ResearchStats } from "../supabase/functions/pulse/engine/research.ts";
 import { HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
 import { researchFee } from "../supabase/functions/pulse/engine/tca.ts";
@@ -47,11 +47,11 @@ const stats = db.stats ?? emptyStats();
 // 20/12 (tour 4) : sha du jeu Reservoir (écrit par reservoir15m.py) noté dans test.history, pour rejouer un essai sur les mêmes données
 const history = ghaHistory(existsSync(join(inDir, "sha.txt")) ? readFileSync(join(inDir, "sha.txt"), "utf8") : null);
 log(`historique : ${history}`);
-const coins = ghaCoins(db.markets);
+const coins = ghaRunCoins(db.markets, db.forced); // 20/12 : + marchés des plans imposés (C-G) hors panier
 const rows: GhaRow[] = [], trials: Record<string, number> = {}, patches: GhaPatch[] = [];
 const ready: { m: Market; candles: Candle[] }[] = [];
 for (const coin of coins) {
-  const a = db.markets.find((x) => x.asset === coin)!;
+  const a: PerpsMarket = db.markets.find((x) => x.asset === coin) ?? { asset: coin, candles: `hl:${coin}` }; // plan imposé hors hl_markets : frais par défaut
   const f = join(inDir, "candles", `${coin}.json`);
   const raw = existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as number[][]).map(([t, o, h, l, c, v]) => ({ t: t!, o: o!, h: h!, l: l!, c: c!, v: v! })) : [];
   // 20/12 (tour 4) : creux contrôlé AVANT fill15m (un jour non téléchargé serait rempli à plat sans alerte)

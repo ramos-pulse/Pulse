@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { GHA, ghaHistory, reservoirHole, revalidateGha, runMarket } from "../supabase/functions/pulse/engine/chercheurGha.ts";
+import { GHA, ghaHistory, ghaRunCoins, reservoirHole, revalidateGha, runMarket } from "../supabase/functions/pulse/engine/chercheurGha.ts";
 import { randomCandidate, seeded, type Market } from "../supabase/functions/pulse/engine/research.ts";
 import type { Candle } from "../supabase/functions/pulse/engine/strategy.ts";
 
@@ -65,4 +65,15 @@ test("ghaHistory : le sha du jeu Reservoir est noté dans test.history (rejouabl
   const p = revalidateGha({ id: 1, key: "gha|x", family: c.family, params: c.params, verdict: "prometteuse", test: {}, created_at: new Date(T0).toISOString(), validated_at: null },
     m, series(3000, 5), 10, T0 + 3000 * B, ghaHistory("abcdef1234567"));
   assert.equal(p.test.history, "reservoir-15m@abcdef1234");
+});
+
+// 20/12 (C-G) : #26492 et #29693 sont sur AAVE, hors des 12 marchés du chercheur Actions : jamais relus. Le run ajoute
+// les marchés des plans imposés (produit « hl:<actif> »), sans doublon, XMR toujours exclu ; sans plan, rien ne change.
+test("C-G : les marchés des plans imposés hors panier sont ajoutés au run (AAVE), sans doublon, XMR exclu", () => {
+  const list = Array.from({ length: 14 }, (_, i) => ({ asset: i === 2 ? "XMR" : `M${i}` }));
+  const base = ghaRunCoins(list, []);
+  assert.equal(base.length, GHA.markets);
+  assert.ok(!base.includes("XMR"));
+  const run = ghaRunCoins(list, [{ product: "hl:AAVE" }, { product: "hl:AAVE" }, { product: "hl:M1" }, { product: "hl:XMR" }, { product: "hl:BTC|spot" }]);
+  assert.deepEqual(run, [...base, "AAVE"], "AAVE ajouté une fois, M1 déjà présent, XMR et produit invalide écartés");
 });

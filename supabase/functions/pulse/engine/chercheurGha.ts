@@ -139,6 +139,12 @@ export function addTrials(prev: Record<string, number> | null | undefined, add: 
 export function ghaCoins(list: { asset: string }[]): string[] {
   return list.map((x) => x.asset).filter((a) => !GHA.excluded.includes(a) && !a.startsWith("#")).slice(0, GHA.markets);
 }
+/** 20/12 (C-G) : marchés du run = ceux de ghaCoins + ceux des plans imposés hors panier (ex. #26492 et #29693 sur AAVE,
+ *  jamais jugés le 20/12 car AAVE n'est pas dans les 12). Même filtre (XMR et « # » exclus) ; produit « hl:<actif> » seulement. */
+export function ghaRunCoins(list: { asset: string }[], forced: { product: string }[]): string[] {
+  const extra = forced.map((p) => /^hl:([A-Za-z0-9]+)$/.exec(p.product)?.[1]).filter((c): c is string => !!c && !GHA.excluded.includes(c));
+  return [...new Set([...ghaCoins(list), ...extra])];
+}
 
 /** Verrou : pris si absent ou expiré. Valeur stockée dans app_kv « research_lock ». */
 export interface Lock { until: string; markets: string[] }
