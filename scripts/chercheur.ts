@@ -6,7 +6,7 @@
 // Journal : comptes de bougies, contrôles et nombre d'essais seulement — aucun résultat chiffré (dépôt public).
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { GHA, checkReservoir, fill15m, ghaCoins, ghaDue, joinHistory, revalidateGha, runMarket, type GhaPatch, type GhaRevalRow, type GhaRow } from "../supabase/functions/pulse/engine/chercheurGha.ts";
+import { GHA, checkReservoir, fill15m, ghaCoins, ghaDue, ghaHistory, joinHistory, reservoirHole, revalidateGha, runMarket, type GhaPatch, type GhaRevalRow, type GhaRow } from "../supabase/functions/pulse/engine/chercheurGha.ts";
 import { emptyStats, marketKey, seeded, trialsFor, type Candidate, type Market, type ResearchStats } from "../supabase/functions/pulse/engine/research.ts";
 import { HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
 import { researchFee } from "../supabase/functions/pulse/engine/tca.ts";
@@ -44,13 +44,20 @@ async function snapshot(coin: string): Promise<Candle[]> {
 }
 
 const stats = db.stats ?? emptyStats();
+// 20/12 (tour 4) : sha du jeu Reservoir (écrit par reservoir15m.py) noté dans test.history, pour rejouer un essai sur les mêmes données
+const history = ghaHistory(existsSync(join(inDir, "sha.txt")) ? readFileSync(join(inDir, "sha.txt"), "utf8") : null);
+log(`historique : ${history}`);
 const coins = ghaCoins(db.markets);
 const rows: GhaRow[] = [], trials: Record<string, number> = {}, patches: GhaPatch[] = [];
 const ready: { m: Market; candles: Candle[] }[] = [];
 for (const coin of coins) {
   const a = db.markets.find((x) => x.asset === coin)!;
   const f = join(inDir, "candles", `${coin}.json`);
-  const res = existsSync(f) ? fill15m((JSON.parse(readFileSync(f, "utf8")) as number[][]).map(([t, o, h, l, c, v]) => ({ t: t!, o: o!, h: h!, l: l!, c: c!, v: v! }))) : [];
+  const raw = existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as number[][]).map(([t, o, h, l, c, v]) => ({ t: t!, o: o!, h: h!, l: l!, c: c!, v: v! })) : [];
+  // 20/12 (tour 4) : creux contrôlé AVANT fill15m (un jour non téléchargé serait rempli à plat sans alerte)
+  const hole = reservoirHole(raw);
+  if (!hole.ok) { log(`${coin} : Reservoir ${raw.length} bougies, creux de ${hole.maxGapBars} tranches${hole.at != null ? ` après ${new Date(hole.at).toISOString().slice(0, 16)}` : ""}, exclu`); continue; }
+  const res = fill15m(raw);
   let snap: Candle[] = [];
   try { snap = await snapshot(coin); } catch (e) { log(`${coin} : ${(e as Error).message}, exclu`); continue; }
   if (!process.env.SNAPSHOT_DIR) await new Promise((ok) => setTimeout(ok, 6_000)); // ~104 de poids par demande : 10 par minute au plus (limite 1 200)
@@ -72,8 +79,8 @@ for (const [i, { m, candles }] of ready.entries()) {
   // 20/12 (P-A étape 2) : d'abord la revalidation et le papier des lignes gha (au plus la moitié de la part du marché), puis la recherche
   const revalUntil = Date.now() + (until - Date.now()) / 2;
   let revalN = 0;
-  for (const r of ghaDue(db.reval?.[m.product] ?? [], Date.now())) { if (Date.now() > revalUntil) break; patches.push(revalidateGha(r, m, candles, trialsBefore, Date.now())); revalN++; }
-  const out = runMarket({ m, candles, seen, trialsBefore, rnd: seeded(start % 100_000 + i * 7919), deadline: () => Date.now() > until, parents, forced });
+  for (const r of ghaDue(db.reval?.[m.product] ?? [], Date.now())) { if (Date.now() > revalUntil) break; patches.push(revalidateGha(r, m, candles, trialsBefore, Date.now(), history)); revalN++; }
+  const out = runMarket({ m, candles, seen, trialsBefore, rnd: seeded(start % 100_000 + i * 7919), deadline: () => Date.now() > until, parents, forced, history });
   rows.push(...out.rows); trials[k] = out.tested;
   log(`${m.symbol} : ${out.tested} réglages jugés${forced.length ? `, dont ${forced.length} plan(s) imposé(s)` : ""}, ${revalN} ligne(s) revalidée(s)`);
 }

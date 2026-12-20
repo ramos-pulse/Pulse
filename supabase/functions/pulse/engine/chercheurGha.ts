@@ -20,6 +20,8 @@ export const GHA = {
   closeShare: 0.99,           // …sur au moins 99 % des bougies communes
   volTol: 0.01,               // volume médian × 1,00 ± 1 %
   maxGapBars: 4,              // trou de plus d'une heure dans l'historique joint → marché exclu du run
+  maxResGapBars: 24,          // 20/12 (tour 4) : Reservoir brut sans échange pendant plus de 6 h = jour non téléchargé → marché exclu (avant fill15m)
+  history: "reservoir-15m",   // test.history ; le sha du jeu Reservoir y est ajouté (ghaHistory) pour rejouer un essai
   lockMinutes: 55,
   budgetMs: 45 * 60_000,      // calcul d'un run (le workflow est coupé à 50 min)
 };
@@ -35,6 +37,18 @@ export function fill15m(xs: Candle[]): Candle[] {
   }
   return out;
 }
+
+/** 20/12 (tour 4, chasseur) : plus long creux du Reservoir BRUT (tranches avec échanges), à lire AVANT fill15m, qui remplirait
+ *  à plat un jour non téléchargé sans alerte. ok = au moins une bougie et aucun creux de plus de GHA.maxResGapBars tranches. */
+export function reservoirHole(xs: Candle[]): { ok: boolean; maxGapBars: number; at: number | null } {
+  const s = [...xs].sort((a, b) => a.t - b.t);
+  let maxGapBars = 0, at: number | null = null;
+  for (let i = 1; i < s.length; i++) { const g = Math.round((s[i]!.t - s[i - 1]!.t) / GHA.bar); if (g > maxGapBars) { maxGapBars = g; at = s[i - 1]!.t; } }
+  return { ok: s.length > 0 && maxGapBars <= GHA.maxResGapBars, maxGapBars, at };
+}
+
+/** 20/12 (tour 4, chasseur) : historique noté dans test.history, avec le sha (10 caractères) du jeu Reservoir quand il est connu. */
+export const ghaHistory = (sha?: string | null) => (sha && sha.trim() ? `${GHA.history}@${sha.trim().slice(0, 10)}` : GHA.history);
 
 export interface Check { ok: boolean; common: number; closeShare: number; volRatio: number | null; why: string }
 const median = (a: number[]) => { const s = [...a].sort((x, y) => x - y); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2]! : (s[s.length / 2 - 1]! + s[s.length / 2]!) / 2) : NaN; };
@@ -71,9 +85,9 @@ export interface GhaRow {
   key: string; market: string; product: string; symbol: string; interval: string; kind: string; family: string; params: unknown;
   train: Evaluation["train"]; test: Record<string, unknown>; score: number; verdict: string; why: string; origin: string; rationale: string | null;
 }
-const rowOf = (c: Candidate, e: Evaluation, rationale: string | null, frozenAt?: string): GhaRow => ({
+const rowOf = (c: Candidate, e: Evaluation, rationale: string | null, frozenAt?: string, history: string = GHA.history): GhaRow => ({
   key: ghaKey(c), market: c.market, product: c.product, symbol: c.symbol, interval: c.interval, kind: c.kind, family: c.family, params: c.params,
-  train: e.train, test: { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, history: "reservoir-15m", purge_h: ghaPurgeMs(c) / 3_600_000, ...(frozenAt ? { frozen_at: frozenAt } : {}) }, score: e.score, verdict: e.verdict, why: e.why, origin: GHA.origin, rationale,
+  train: e.train, test: { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, history, purge_h: ghaPurgeMs(c) / 3_600_000, ...(frozenAt ? { frozen_at: frozenAt } : {}) }, score: e.score, verdict: e.verdict, why: e.why, origin: GHA.origin, rationale,
 });
 
 /**
@@ -83,7 +97,7 @@ const rowOf = (c: Candidate, e: Evaluation, rationale: string | null, frozenAt?:
  */
 export function runMarket(o: {
   m: Market; candles: Candle[]; seen: Set<string>; trialsBefore: number; rnd: () => number; deadline: () => boolean;
-  parents?: Candidate[]; forced?: { c: Candidate; rationale: string; frozenAt?: string }[]; max?: number;
+  parents?: Candidate[]; forced?: { c: Candidate; rationale: string; frozenAt?: string }[]; max?: number; history?: string;
 }): { rows: GhaRow[]; tested: number } {
   const rows: GhaRow[] = [];
   let tested = 0, tries = 0;
@@ -93,7 +107,7 @@ export function runMarket(o: {
     if (o.seen.has(key)) return;
     const e = evaluate(c, o.candles, o.m, { trials: o.trialsBefore + tested + 1, purgeMs: ghaPurgeMs(c) }); // 20/12 : purge entre les tiers
     o.seen.add(key); tested++;
-    rows.push(rowOf(c, e, rationale, frozenAt));
+    rows.push(rowOf(c, e, rationale, frozenAt, o.history ?? GHA.history));
   };
   for (const f of o.forced ?? []) { if (o.deadline()) break; judgeOne({ ...f.c, market: o.m.name, product: o.m.product, symbol: o.m.symbol, interval: o.m.interval, kind: o.m.kind }, f.rationale, f.frozenAt); }
   const parents = o.parents ?? [];
@@ -162,13 +176,13 @@ export function ghaDue<T extends GhaRevalRow>(rows: T[], now: number): T[] {
 }
 
 /** Revalidation d'une ligne gha sur l'historique long (même règle que Supabase). */
-export function revalidateGha(r: GhaRevalRow, m: Market, candles: Candle[], trials: number, now: number): GhaPatch {
+export function revalidateGha(r: GhaRevalRow, m: Market, candles: Candle[], trials: number, now: number, history: string = GHA.history): GhaPatch {
   const c: Candidate = { market: m.name, product: m.product, symbol: m.symbol, kind: m.kind, interval: m.interval, family: r.family as never, params: r.params as never };
   const e = evaluate(c, candles, m, { trials, purgeMs: ghaPurgeMs(c) }); // 20/12 : purge entre les tiers
   const since = ghaPaperSince(r);
   const paper = paperOf(simulate(c, candles, { ...m, feePct: m.feePct * GATE.feeMult }).log, since);
   const keep = e.verdict !== "rejetée" || (!!r.live?.confirmed && e.test.profitFactor >= 1);
-  const test = { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, history: "reservoir-15m", purge_h: ghaPurgeMs(c) / 3_600_000, paper,
+  const test = { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, history, purge_h: ghaPurgeMs(c) / 3_600_000, paper,
     ...(typeof r.test.frozen_at === "string" ? { frozen_at: r.test.frozen_at } : {}), ...(e.test.luck == null && r.test.luck != null ? { luck: r.test.luck } : {}) };
   const p: GhaPatch = { id: r.id, validated_at: new Date(now).toISOString(), train: e.train, test, score: e.score, verdict: e.verdict === "rejetée" ? r.verdict : e.verdict };
   if (!keep) { p.verdict = "périmée"; p.why = `ne tient plus sur l'historique long (${e.why})`; }

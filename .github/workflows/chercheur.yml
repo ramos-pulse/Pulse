@@ -40,7 +40,9 @@ jobs:
       - uses: supabase/setup-cli@v1
         with:
           version: 2.62.10
-      - run: pip install -q pandas pyarrow
+      - name: Python (venv)
+        # 20/12 (tour 4, sonde du chasseur) : pip --user + python3 -I = pyarrow introuvable ; un venv garde l'isolement (-I) ET les paquets
+        run: python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "pandas>=2.1" "pyarrow>=14"
       - name: Connexion et verrou
         id: lock
         run: |
@@ -91,12 +93,13 @@ jobs:
         if: steps.lock.outputs.ok == '1'
         uses: actions/cache@v4
         with:
-          path: ~/reservoir15m
-          key: reservoir-15m-${{ github.run_id }}
-          restore-keys: reservoir-15m-
+          path: ~/reservoir15m-v2
+          # 20/12 (tour 4) : v2 = tranches en millisecondes ; un ancien cache (horodatage en secondes) n'est jamais relu
+          key: reservoir-15m-v2-${{ github.run_id }}
+          restore-keys: reservoir-15m-v2-
       - name: Bougies Reservoir 15m
         if: steps.lock.outputs.ok == '1'
-        run: python3 -I scripts/reservoir15m.py ~/reservoir15m in "$COINS"
+        run: /tmp/v/bin/python -I scripts/reservoir15m.py ~/reservoir15m-v2 in "$COINS"
       - name: Recherche
         if: steps.lock.outputs.ok == '1'
         run: |
