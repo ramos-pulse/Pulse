@@ -726,6 +726,13 @@ export function loadMemory(raw: unknown): Memory {
 export const dayKey = (now: number) => new Date(now).toISOString().slice(0, 10);
 
 /** Met à jour le capital de début de journée et dit si les entrées sont bloquées. */
+/** 20/12 (nuit) : nouvelle journée (UTC) → valeur de début de journée relevée. Appelée à CHAQUE passage du bot, pas seulement
+ *  quand il cherche une entrée : sinon, positions au maximum à minuit, la journée repartait de la valeur après les pertes du matin. */
+export function dayRoll(mem: Memory, valueUsd: number, now: number) {
+  const today = dayKey(now);
+  if ((mem.day !== today || !mem.dayStartValue) && valueUsd > 0) { mem.day = today; mem.dayStartValue = valueUsd; }
+}
+
 export function riskGate(mem: Memory, valueUsd: number, now: number, dailyLoss: number = RISK.dailyLoss, lossPause = true): string | null {
   const today = dayKey(now);
   if (mem.day !== today || !mem.dayStartValue) { mem.day = today; mem.dayStartValue = valueUsd; }

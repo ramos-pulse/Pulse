@@ -12,7 +12,7 @@ import { liveRegimeOf, regimeFitLabel } from "./math.ts";
 import { FRESH, freshAffordable, freshStake, pumpWait } from "./agents.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type SetupParams, extendOnTime, EDGE, expectedMove, FAMILY_NAMES, keepStop } from "./setups.ts";
 import { COSTS, spotFee } from "./costs.ts";
-import { extraSoftMult, brainMult, addToVault, applyTransfer, beStop, dayLock, exitRecord, trackPeak, trackTrough, conviction, pruneSignal, atr, detectTransfer, DEFAULT_PARAMS, dayKey, exitCheck, loadConfig, loadMemory, marketFilter, migratePositions, missionEnd, PARTIAL, PRESETS, RISK, riskFactor, riskGate, EXTRA_SOFT, cooldownMs, exitSlippageBps, floorOf, solReserveAlert, volScale, groupOf, LIQUIDITY, type SpotFamily, rsiExitSignal, rsiSignal, RULES, sampleCurve, SOL_MINT, TOKENS, allTokens, type TokenInfo, TOTAL_RISK, tradable, trailStop, trendSignal, USDC_MINT, type Interval, type Memory, type Params, type Position, type RsiParams, type Signal, type SpotConfig, type SpotStrategy, lossPause, stopProtects, spotOrderSize } from "./strategy.ts";
+import { extraSoftMult, brainMult, addToVault, applyTransfer, dayRoll, beStop, dayLock, exitRecord, trackPeak, trackTrough, conviction, pruneSignal, atr, detectTransfer, DEFAULT_PARAMS, dayKey, exitCheck, loadConfig, loadMemory, marketFilter, migratePositions, missionEnd, PARTIAL, PRESETS, RISK, riskFactor, riskGate, EXTRA_SOFT, cooldownMs, exitSlippageBps, floorOf, solReserveAlert, volScale, groupOf, LIQUIDITY, type SpotFamily, rsiExitSignal, rsiSignal, RULES, sampleCurve, SOL_MINT, TOKENS, allTokens, type TokenInfo, TOTAL_RISK, tradable, trailStop, trendSignal, USDC_MINT, type Interval, type Memory, type Params, type Position, type RsiParams, type Signal, type SpotConfig, type SpotStrategy, lossPause, stopProtects, spotOrderSize } from "./strategy.ts";
 
 type Admin = Store;
 type BotRow = BotState;
@@ -198,6 +198,7 @@ export async function runTick(admin: Admin): Promise<string> {
   }
   mem.lastUsdc = b.usdc; mem.lastSol = b.sol;
   sampleCurve(mem, value, now);
+  dayRoll(mem, value, now); // 20/12 (nuit) : même règle que le bot 2
   const solAlert = solReserveAlert(mem, b.sol, now, "Bot spot");
   if (solAlert) { admin.alert?.(solAlert); message ||= solAlert; }
 

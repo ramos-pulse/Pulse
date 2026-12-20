@@ -22,7 +22,7 @@ import {
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, EDGE_FAMILIES, FAMILY_NAMES, expectedMove, needsFunding, needsOi, needsFundBasket, runnerStop, keepStop, RUNNER, type FundingParams } from "./setups.ts";
 import { planIdOf } from "./selection.ts";
 import { multiBlocked, multiMark } from "./multimarche.ts";
-import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, snapPush, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, reculR, reculSignal, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
+import { addToVault, applyTransfer, dayRoll, beStop, btcWind, windBlocks, WIND, exitRecord, snapPush, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, reculR, reculSignal, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
 
 type Admin = Store;
 type PerpsRow = BotState;
@@ -318,6 +318,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
   }
   for (const p of Object.values(mine)) { const o = realOf(p.key); if (o) { p.lastValueUsd = o.valueUsd; p.sizeUsd = o.size * (mids[o.coin] ?? o.entryPx); p.collateralUsd = o.marginUsd > 0 ? o.marginUsd : p.collateralUsd; if (o.entryPx > 0) p.entry = o.entryPx; } } // 28/11 : marge et prix d'entrée réels (ex. après un doublon)
   sampleCurve(mem, value, now);
+  dayRoll(mem, value, now); // 20/12 (nuit) : la journée repart à minuit, même sans recherche d'entrée (positions au maximum, pause)
 
   // 3 bis. 13/12 LIGNE ROUGE (c) (go de Ramos, consigne 2 du défi) : capital ≤ seuil → tout fermer et arrêter le bot, MÊME EN PAUSE.
   const redFloor = redLineFloor(cfg.redLineUsd, mem.redLineAdj);

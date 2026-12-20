@@ -871,3 +871,18 @@ test("ligne rouge juste après un stop (20/12) : la position fermée par son sto
   assert.equal(c!.reason, "stop_hl");
   assert.ok(Math.abs(Number(c!.pnl_usd) - hl.fills.reduce((x, f) => x + Number(f.closedPnl) - Number(f.fee), 0)) < 1e-6, "résultat réel (perte du stop − frais)");
 });
+
+// 20/12 (nuit) : le changement de journée (perte du jour, cliquet de journée) ne se faisait que dans riskGate, appelé
+// seulement quand le bot cherche une entrée. Positions au maximum (ou pas de plan) à minuit → la journée repartait plus
+// tard, de la valeur APRÈS les pertes ou les gains du matin : ils échappaient au stop du jour et au cliquet. Montants inventés.
+test("journée (20/12 nuit) : le début de journée est relevé au 1er passage après minuit, même positions au maximum", async (t) => {
+  const { b, s } = await openSol(t, { maxPositions: 1 });
+  const mem0 = b.price_history as { day?: string };
+  assert.equal(mem0.day, "2026-12-02");
+  t.mock.timers.setTime(Date.UTC(2026, 11, 3, 0, 5)); // jeudi 00:05 UTC
+  hl.mids.SOL = hl.mids.SOL! * 0.99;
+  await runHlTick(s as never);
+  const m = b.price_history as { day?: string; dayStartValue?: number };
+  assert.equal(m.day, "2026-12-03", "nouvelle journée relevée");
+  assert.ok(Math.abs(m.dayStartValue! - value()) < 1e-6, "début de journée = valeur du compte à ce passage");
+});
