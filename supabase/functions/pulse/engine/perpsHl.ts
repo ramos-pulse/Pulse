@@ -170,6 +170,13 @@ export function closeRest(asked: number, filled: number | null | undefined, szDe
   return roundSize(Math.max(0, asked - (filled ?? 0)), szDecimals);
 }
 export const CLOSE_FAIL = { everyMs: 30 * 60_000 };
+/**
+ * 20/12 (technicien) : stop refusé à l'entrée puis position refermée par sécurité. Le marché attend `waitMs` avant une nouvelle
+ * entrée : un refus a souvent une cause qui dure (prix de déclenchement refusé, marché agité), et chaque nouvel essai coûte un
+ * aller-retour de frais et de glissement. Avant, le même marché pouvait rouvrir à chaque bougie, sans rien inscrire.
+ */
+export const STOP_REFUSED = { waitMs: 6 * 3_600_000 };
+export const stopRefusedWait = (m: Record<string, number> | undefined, asset: string, now: number): boolean => now - (m?.[asset] ?? -Infinity) < STOP_REFUSED.waitMs;
 export function closeFailAlert(p: { closeFailAt?: number; closeFails?: number }, now: number): number | null {
   p.closeFails = (p.closeFails ?? 0) + 1;
   if (p.closeFailAt != null && now - p.closeFailAt < CLOSE_FAIL.everyMs) return null;
@@ -584,6 +591,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       if (mem.lastCandleBy[plan.asset] === closed) continue;
       const benched = aggressive ? (brain.benched[plan.asset] ?? 0) > now : isBenched(brain, plan.asset, now);
       if (benched) { mem.lastCandleBy[plan.asset] = closed; notes.push(`${plan.asset} sur le banc après une série difficile`); continue; }
+      if (stopRefusedWait(mem.stopRefused, plan.asset, now)) { mem.lastCandleBy[plan.asset] = closed; notes.push(`${plan.asset} : en attente après un stop refusé par Hyperliquid (nouvel essai ${Math.round(STOP_REFUSED.waitMs / 3_600_000)} h après le refus)`); continue; } // 20/12
       const c = await getCandles(M.candles, iv, 400, now);
       mem.lastCandleBy[plan.asset] = closed;
       const extra: Extra = needsFunding(setup, plan.params) ? { funding: await fundingHistory(plan.asset, now - 2 * 86_400_000, now).catch(() => []) } : {};
@@ -695,6 +703,16 @@ export async function runHlTick(admin: Admin): Promise<string> {
           await save(admin, mem, { ...patch, ...mirror(mine), last_message: message });
           return "open";
         }
+        // 20/12 (technicien) : l'aller-retour est inscrit (ouverture + fermeture, résultat réel frais compris) et le marché attend
+        // STOP_REFUSED.waitMs. Avant : rien d'inscrit (perte invisible pour le déclassement) et nouvel essai dès la bougie suivante.
+        mem.stopRefused = Object.fromEntries([...Object.entries(mem.stopRefused ?? {}).filter(([, t]) => now - t < STOP_REFUSED.waitMs), [plan.asset, now]]);
+        const pid = planIdOf(source) != null ? { plan_id: planIdOf(source) } : {};
+        admin.addTrade("perps", { action: "open", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: fill.avgPx, reason: sig.reason, source,
+          detail: { pourquoi: pos.why, stop: fillStop, ...pid, strategie: source, levier: lev, plateforme: "Hyperliquid", alerte: "stop refusé, position refermée aussitôt" } });
+        const rc = await realizedClose(creds.account, plan.asset, now, { tries: 2 });
+        const estPnl = -(fill.size * fill.avgPx) * 2 * HL_RULES.takerFee; // illisible : estimation = deux frais preneur
+        admin.addTrade("perps", { action: "close", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: rc?.exitPx ?? fill.avgPx, pnl_usd: rc?.pnl ?? estPnl, reason: "stop_refuse", source,
+          detail: { pourquoi: label("stop_refuse"), entree: fill.avgPx, stop: fillStop, ...pid, strategie: source, plateforme: "Hyperliquid", ...(rc ? {} : { estimation: "résultat estimé (exécutions Hyperliquid illisibles)" }) } });
         admin.alert?.(`Bot perps : ${plan.asset} ouvert mais stop refusé par Hyperliquid (${(e as Error).message.slice(0, 100)}) : position refermée aussitôt par sécurité.`);
         message = `${plan.asset} : stop refusé par Hyperliquid, position refermée par sécurité.`; // prioritaire sur tout autre message
         return await hold(message);
@@ -793,7 +811,7 @@ function label(reason?: string) {
   return reason === "stop_hl" ? "stop posé chez Hyperliquid" : reason === "fermee_ailleurs" ? "fermée hors du bot (ou liquidée)" : reason === "objectif" ? "objectif atteint"
     : reason === "trailing_stop" ? "stop suiveur, gain protégé" : reason === "stop_loss" ? "stop loss" : reason === "time_stop" ? "position sans élan"
     : reason === "orb_temps" ? "ORB : objectif non atteint à temps" : reason === "vwap_atteint" ? "retour au prix moyen du jour (VWAP) atteint" : reason === "vwap_temps" ? "VWAP : fin de journée sans retour"
-    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "objectif_faiseur" ? "objectif atteint (ordre faiseur chez Hyperliquid)" : reason === "rebond_temps" ? "rebond : délai écoulé" : reason === "retournement_temps" ? "retournement en V : délai écoulé" : reason === "arrondi_temps" ? "fond arrondi : délai écoulé" : reason === "tasse_temps" ? "tasse avec anse : délai écoulé" : reason === "bump_temps" ? "bump-and-run : délai écoulé" : reason === "desendettement_temps" ? "désendettement : délai écoulé (12 h)" : reason === "fundrel_temps" ? "funding relatif : délai écoulé (24 h)" : reason === "funding_suiveur_temps" ? "funding laissé courir : durée maximale" : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason === "recul" ? "recul depuis le meilleur gain (règle P7)" : reason ?? "sortie";
+    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "objectif_faiseur" ? "objectif atteint (ordre faiseur chez Hyperliquid)" : reason === "rebond_temps" ? "rebond : délai écoulé" : reason === "retournement_temps" ? "retournement en V : délai écoulé" : reason === "arrondi_temps" ? "fond arrondi : délai écoulé" : reason === "tasse_temps" ? "tasse avec anse : délai écoulé" : reason === "bump_temps" ? "bump-and-run : délai écoulé" : reason === "desendettement_temps" ? "désendettement : délai écoulé (12 h)" : reason === "fundrel_temps" ? "funding relatif : délai écoulé (24 h)" : reason === "funding_suiveur_temps" ? "funding laissé courir : durée maximale" : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason === "recul" ? "recul depuis le meilleur gain (règle P7)" : reason === "stop_refuse" ? "stop refusé par Hyperliquid à l'entrée : position refermée aussitôt" : reason ?? "sortie";
 }
 function errStreak(admin: Admin, mem: Memory, who: string, msg: string) {
   mem.errStreak = (mem.errStreak ?? 0) + 1;

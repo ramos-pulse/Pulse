@@ -651,6 +651,7 @@ export interface Memory {
   jitoMissAt?: number;
   hlLedgerAt?: number;       // Hyperliquid : dernier dépôt / retrait déjà pris en compte
   hlOrphanAt?: number;       // Hyperliquid : dernier nettoyage des stops orphelins
+  stopRefused?: Record<string, number>; // 20/12 (technicien) : dernier stop refusé à l'entrée, par marché (perpsHl.ts, STOP_REFUSED)
   multiOpen?: Record<string, number>; // 13/12 tour 2 : dernière ouverture d'un plan multi, par plan et par côté (multimarche.ts)
   venue?: "jupiter" | "hyperliquid"; // plateforme du bot perps lors du dernier tick (changement = compteurs remis à zéro)
   fresh?: Record<string, string>; // agent nouveaux tokens : tokens déjà achetés (mint → jour), jamais rachetés       // dernier envoi privé (Jito) non exécuté : voie normale pendant 15 min
