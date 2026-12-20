@@ -20,7 +20,7 @@ import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webp
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
 import { MULTI, SIM_TOUCH, cacheStale, mapLimit, queuePending, resumeNext, resumePin, type Pending, type ResumeState, adoptBasket, applyPlans, cacheBars, fitCount, mergeTail, packCandles, planBasketLoad, simExport, simImport, snapSets, unpackCandles, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
-import { GATE, demoteStrict, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, planIdOf, rOfTrade } from "./engine/selection.ts";
+import { GATE, demoteStrict, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, paperSince, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
 import { BOT1, bot1Agent, tickKinds } from "./engine/bot1.ts";
@@ -938,7 +938,7 @@ async function revalidate(m: Market, candles: Candle[], ctx: { blockedAt?: (t: n
     // 13/12 : papier = trades entrés après la découverte du plan, rejoués avec les frais comptés deux fois (GATE.feeMult) ;
     // multi-marché : sur tous les marchés du panier, trades de même heure et même côté comptés une fois
     const pset = rs ?? (basket ? ps : null);
-    const paper = pset ? paperMulti(c, pset, Date.parse(r.created_at), more) : paperOf(simulate(c, cs, { ...m, feePct: m.feePct * GATE.feeMult }, ctx).log, Date.parse(r.created_at));
+    const paper = pset ? paperMulti(c, pset, paperSince(r), more) : paperOf(simulate(c, cs, { ...m, feePct: m.feePct * GATE.feeMult }, ctx).log, paperSince(r)); // 20/12 (B) : depuis la date de gel pour une ligne d'avant
     if (!paper) { cut = !!pset; break; } // 16/12 : budget épuisé au milieu du papier du panier : rien d'écrit, repris plus tard (simulations gardées)
     const patch: Record<string, unknown> = { validated_at: new Date().toISOString(), train: e.train, test: { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, paper, ...(e.test.luck == null && r.test.luck != null ? { luck: r.test.luck } : {}) }, score: e.score };
     if (keep) patch.verdict = e.verdict === "rejetée" ? r.verdict : e.verdict;

@@ -78,6 +78,13 @@ export function paperOf(log: { t: number; t0?: number; pnlPct: number }[], since
   const mean = xs.length ? xs.reduce((a, x) => a + x.pnlPct, 0) / xs.length : 0;
   return { trades: xs.length, meanPct: Math.round(mean * 10000) / 10000, since: new Date(sinceT).toISOString(), ok: xs.length >= GATE.paperTrades && mean > 0 };
 }
+/**
+ * 20/12 (décision B de Ramos, 17:09 ; S1 du directeur, 7e passage) : PAPIER INDÉPENDANT. Une ligne créée avant la date de gel
+ * (C-G, 20/12 16:10 UTC) a été jugée sur des données qui recouvrent son papier (grille #18135 : papier = test). Son papier ne
+ * compte qu'à partir de la date de gel, et plus jamais la période de test relue. Une ligne créée après compte depuis sa création.
+ */
+export const PAPER_FREEZE = { at: Date.parse("2026-12-20T16:10:00Z") };
+export const paperSince = (r: { created_at: string }): number => Math.max(Date.parse(r.created_at), PAPER_FREEZE.at);
 export const paperOk = (p: { trades?: number; meanPct?: number } | null | undefined) => !!p && (p.trades ?? 0) >= GATE.paperTrades && (p.meanPct ?? 0) > 0;
 
 /** Porte complète d'une ligne du chercheur (pilote) : nouvelle porte, test ≥ 50 trades, chance ≤ seuil, papier validé, pas déclassée. */
