@@ -13,5 +13,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install websockets==13.1
-      - run: python -I scripts/sondes/liq_direct.py 1500
+      - run: pip install websockets==13.1 pandas==2.2.3 pyarrow==17.0.0
+      - run: python -I scripts/sondes/liq_direct2.py 900
