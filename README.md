@@ -89,3 +89,8 @@ web/                                  l'app mobile (GitHub Pages)
 .github/workflows/deploy.yml          déploiement automatique
 tests/                                npm test (Node 22)
 ```
+
+## Données tierces
+
+Le chercheur sur GitHub Actions (`.github/workflows/chercheur.yml`, proposition) lit les bougies 1 minute de
+[Hydromancer Reservoir](https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir), sous licence CC BY 4.0.
