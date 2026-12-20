@@ -640,6 +640,20 @@ export const trailParams = (P: SetupParams): Params => { const q = P as SqueezeP
  */
 export const EDGE = { mult: 4 };
 export const expectedMove = (sig: { price: number; target?: number }) => sig.target == null ? Infinity : sig.price > 0 ? Math.abs(sig.target - sig.price) / sig.price : 0;
+/**
+ * 20/12 (D-I, voté par les quatre) : l'objectif est posé chez Hyperliquid en ordre limite faiseur « réduire seulement »
+ * (syncTarget, perpsHl.ts). Au rejeu, il n'est compté EXÉCUTÉ au tarif faiseur que si le prix TRAVERSE l'objectif d'au moins
+ * crossPct (au simple contact, il reste une file d'attente devant soi) ; sinon le bot sort au passage suivant au marché, frais
+ * preneur (comme avant). share = part du coût d'une sortie faiseur dans le coût preneur du chercheur (0,015 % sur 0,07 %, frais +
+ * glissement) : elle suit donc les frais du marché et les frais ×2 du papier. Le stop reste un ordre déclenché, jamais faiseur.
+ */
+export const MAKER_TP = { share: 0.00015 / 0.0007, crossPct: 0.0005 };
+export function objectiveFill(side: Side, c: Candle, target: number, makerTp: boolean): { exit: number; maker: boolean } | null {
+  const long = side === "long";
+  if (!(long ? c.h >= target : c.l <= target)) return null;
+  const maker = makerTp && (long ? c.h >= target * (1 + MAKER_TP.crossPct) : c.l <= target * (1 - MAKER_TP.crossPct));
+  return { exit: long ? Math.max(c.o, target) : Math.min(c.o, target), maker };
+}
 export function backtestSetup(family: SetupFamily, candles: Candle[], P: SetupParams, o: SimOpts & { extra?: Extra; minEdge?: number }): BacktestResult {
   const T = tfOf(candles), trailing = TRAILING.includes(family);
   let equity = 1, peak = 1, maxDd = 0, cooldownUntil = 0;
@@ -648,9 +662,9 @@ export function backtestSetup(family: SetupFamily, candles: Candle[], P: SetupPa
   let pos: Pos | null = null;
   const atrs = atr(candles, STRATEGY.atrPeriod);
   const start = STRATEGY.emaSlow + 5;
-  const close = (exit: number, reason: string, t: number, frac = 1) => {
+  const close = (exit: number, reason: string, t: number, frac = 1, exitFee = o.feePct) => {
     const move = perpsChange(pos!.side, pos!.entry, exit);
-    const pnl = pos!.size * frac * (move - 2 * o.feePct - (o.hourlyCost ?? 0) * ((t - pos!.t) / 3_600_000));
+    const pnl = pos!.size * frac * (move - o.feePct - exitFee - (o.hourlyCost ?? 0) * ((t - pos!.t) / 3_600_000));
     equity *= 1 + pnl;
     log.push({ side: pos!.side, entry: pos!.entry, exit, pnlPct: pnl * 100, reason, t, t0: pos!.t });
     return pnl;
@@ -659,9 +673,12 @@ export function backtestSetup(family: SetupFamily, candles: Candle[], P: SetupPa
     const c = candles[i]!;
     if (pos) {
       const long = pos.side === "long";
-      let exit: number | null = null, reason = "";
+      let exit: number | null = null, reason = "", exitFee = o.feePct;
       if (long ? c.l <= pos.stop : c.h >= pos.stop) { exit = long ? Math.min(c.o, pos.stop) : Math.max(c.o, pos.stop); reason = (long ? pos.stop >= pos.entry : pos.stop <= pos.entry) ? "trailing_stop" : "stop_loss"; }
-      else if (pos.target != null && (long ? c.h >= pos.target : c.l <= pos.target)) { exit = long ? Math.max(c.o, pos.target) : Math.min(c.o, pos.target); reason = "objectif"; }
+      else if (pos.target != null && (long ? c.h >= pos.target : c.l <= pos.target)) {
+        const f = objectiveFill(pos.side, c, pos.target, !!o.makerTp && !trailing)!; // 20/12 (D-I) : faiseur seulement si traversé
+        exit = f.exit; reason = "objectif"; if (f.maker) exitFee = o.feePct * MAKER_TP.share;
+      }
       else if (pos.runner) { // 29/11 : funding gagnant laissé courir : suiveur, sortie forcée après RUNNER.maxHolds × la durée
         if (i - pos.i >= RUNNER.maxHolds * (P as FundingParams).hold) { exit = c.c; reason = "funding_suiveur_temps"; }
         else { pos.best = long ? Math.max(pos.best, c.c) : Math.min(pos.best, c.c); pos.stop = runnerStop(pos.side, pos.stop, pos.best, atrs[i]!, (P as FundingParams).stopAtr, pos.entry); }
@@ -679,7 +696,7 @@ export function backtestSetup(family: SetupFamily, candles: Candle[], P: SetupPa
         if ((c.t - pos.t) / 3_600_000 >= T.maxHoldHours && r < STRATEGY.minProgressR) { exit = c.c; reason = "time_stop"; }
       }
       if (exit !== null) {
-        const pnl = close(exit, reason, c.t);
+        const pnl = close(exit, reason, c.t, 1, exitFee);
         if (lossPause(pnl, reason === "trailing_stop") && !o.noCooldown) cooldownUntil = c.t + (o.cooldownMs ?? T.cooldownMs);
         pos = null;
       } else if (trailing) {

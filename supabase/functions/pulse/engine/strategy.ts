@@ -799,7 +799,7 @@ export interface BacktestResult {
  */
 export interface SimOpts { allowShort: boolean; feePct: number; hourlyCost?: number; leverageCap?: number; risk?: number; bias?: number;
   partial?: "half" | "breakeven" | null; blockedAt?: (t: number) => boolean; noCooldown?: boolean; noVolScale?: boolean; cooldownMs?: number;
-  halfAtR?: number; halfFrac?: number } // 29/11 : vendre la moitié à halfAtR × le risque (perps, stratégies « half »)
+  halfAtR?: number; halfFrac?: number; makerTp?: boolean } // 29/11 : vendre la moitié à halfAtR × le risque (perps, stratégies « half »)
 
 /** Résultat final d'une simulation (log des trades → statistiques). */
 export function summarize(log: BacktestResult["log"], equityCurve: { maxDd: number; equity: number }, first?: Candle, lastC?: Candle): BacktestResult {

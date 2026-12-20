@@ -315,7 +315,8 @@ export function simulate(c: Candidate, candles: Candle[], m: Market, ctx: EvalCo
   const o: SimOpts = { allowShort: m.kind === "perps", feePct: m.feePct, hourlyCost: m.hourlyCost, leverageCap: m.cap,
     partial: m.kind === "spot" ? "half" : "breakeven", ...(m.kind === "spot" && ctx.blockedAt ? { blockedAt: ctx.blockedAt } : {}),
     ...(m.kind === "perps" && (c.params as { half?: number }).half ? { halfAtR: (c.params as { hr?: number }).hr ?? HALF.atR, halfFrac: (c.params as { hf?: number }).hf ?? HALF.fraction } : {}), // 29/11 : bot 2, vente partielle (niveau et part appris)
-    ...(m.kind === "spot" ? { cooldownMs: SPOT_COOLDOWN_MS } : {}) }; // même pause qu'en réel
+    ...(m.kind === "spot" ? { cooldownMs: SPOT_COOLDOWN_MS } : {}), // même pause qu'en réel
+    ...(m.kind === "perps" ? { makerTp: true } : {}) }; // 20/12 (D-I) : objectif faiseur chez Hyperliquid, compté seulement s'il est traversé
   if (c.family === "rsi") return backtestRsi(candles, c.params as RsiParams, m.feePct, o);
   // 28/11 : bot 1 — entrée refusée si le mouvement visé fait moins de 4 fois l'aller-retour ; pause 5 min (au lieu de 15) pour le rebond
   if (isSetup(c.family)) return backtestSetup(c.family, candles, c.params as SetupParams, { ...o, extra: ctx.extra,
