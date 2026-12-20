@@ -157,8 +157,8 @@ export function recordCycle(st: ResearchStats, m: Market, rows: { family: Family
  * 20/12 (T-H) : nombre d'essais d'un marché pour le calcul de la chance = le plus grand de : compteur cumulé, lignes encore en
  * base, compteur d'allocation. Les rejetées de plus de 3 jours sont effacées et market.n oublie : seuls, ils sous-comptaient.
  */
-export const trialsFor = (st: ResearchStats, m: Pick<Market, "product" | "kind" | "interval">, seen: number) =>
-  Math.max(seen, st.market[marketKey(m)]?.n ?? 0, st.trials?.[marketKey(m)] ?? 0);
+export const trialsFor = (st: ResearchStats, m: Pick<Market, "product" | "kind" | "interval">, seen: number, gha: Record<string, number> | null = null) =>
+  Math.max(seen, st.market[marketKey(m)]?.n ?? 0, st.trials?.[marketKey(m)] ?? 0) + (gha?.[marketKey(m)] ?? 0); // P-A : + essais du chercheur Actions
 /** Poids des familles pour un marché : proportionnels au taux de réussite, jamais sous 5 % chacune. */
 export function familyWeights(st: ResearchStats, kind: BotKind, interval: Interval, families: Family[]): Partial<Record<Family, number>> {
   const raw = families.map((f) => yieldOf(st.family[familyKey(kind, interval, f)]));
