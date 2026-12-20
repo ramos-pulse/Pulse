@@ -871,3 +871,26 @@ test("ligne rouge juste après un stop (20/12) : la position fermée par son sto
   assert.equal(c!.reason, "stop_hl");
   assert.ok(Math.abs(Number(c!.pnl_usd) - hl.fills.reduce((x, f) => x + Number(f.closedPnl) - Number(f.fee), 0)) < 1e-6, "résultat réel (perte du stop − frais)");
 });
+
+// 20/12 (nuit) : la ligne rouge (et la fin de mission) fermait les positions du bot par un addTrade « à part » : ni R atteint
+// (detail.sorties), ni plan_id, ni apprentissage. Le déclassement (−5 R, et −5 R dès le 1er trade pour les lignes Actions) ne
+// voyait donc pas la perte qui a déclenché l'arrêt d'urgence. Montants inventés.
+test("ligne rouge (20/12 nuit) : la position du bot fermée est inscrite comme les autres sorties (R atteint, plan_id)", async () => {
+  reset(); hl.mids.SOL = 70;
+  process.env.HL_ACCOUNT_ADDRESS = ACCOUNT; process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
+  setPerpsMarkets([{ asset: "BTC", candles: "hl:BTC" }, { asset: "ETH", candles: "hl:ETH" }, { asset: "SOL", candles: "hl:SOL" }]);
+  fill("SOL", true, 1, 70); hl.pos.SOL!.lev = 5; hl.mids.SOL = 66; hl.cash = 11; // ouverte à 70, capital sous le seuil par défaut
+  hl.orders.push({ oid: 7, coin: "SOL", trig: 65, isBuy: false, sz: 1 });
+  const { s, b, trades } = store({ autopilot: true, plans: [] });
+  b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now(), positions: { SOL: { key: "SOL", symbol: "SOL", side: "long", entry: 70, stop: 65, best: 70, initialRisk: 5, openedAt: Date.now() - 3_600_000, coinSize: 1, stopOid: 7, source: "chercheur #42 · Perps SOL" } } };
+  assert.equal(await runHlTick(s as never), "red_line", String(b.last_message));
+  const c = trades.find((x) => x.action === "close" && x.asset === "SOL");
+  assert.ok(c, "fermeture inscrite");
+  const d = c!.detail as { plan_id?: number; pourquoi?: string; sorties?: { r_atteint?: number | null } };
+  assert.equal(d.plan_id, 42, "plan_id du chercheur");
+  assert.equal(typeof d.sorties?.r_atteint, "number", "R atteint (déclassement)");
+  assert.ok(Math.abs(d.sorties!.r_atteint! - (66 - 70) / 5) < 1e-9, "R = (sortie − entrée) ÷ risque de départ");
+  assert.match(String(d.pourquoi), /Ligne rouge/, "la raison de l'arrêt reste lisible");
+  assert.equal(c!.price, 66, "prix de sortie réel");
+  assert.ok(Math.abs(Number(c!.pnl_usd) - hl.fills.reduce((x, f) => x + Number(f.closedPnl) - Number(f.fee), 0)) < 1e-6, "résultat réel");
+});

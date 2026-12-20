@@ -704,7 +704,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
 }
 
 /** Fermeture : résultat réel (gains réalisés − frais) ; sinon dernière valeur connue. Une part du gain va au coffre. */
-function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, value: number, pnlUsd: number | null, reason: string, exitPx?: number | null) {
+function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, value: number, pnlUsd: number | null, reason: string, exitPx?: number | null, why?: string) {
   const p = mem.positions?.[coin];
   const px = exitPx ?? p?.live?.price; // 6/12 (accord n° 2) : prix réel d'exécution ; à défaut, dernier prix vu par le bot
   // 29/11 : le résultat Hyperliquid compte TOUTES les exécutions depuis l'ouverture, vente de la moitié comprise : on la retire
@@ -714,7 +714,7 @@ function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, 
   const pnlPct = value > 0 ? (pnl / value) * 100 : 0;
   mem.vault = addToVault(mem.vault, pnl, cfg.vaultPct);
   admin.addTrade("perps", { action: "close", asset: coin, side: p?.side, collateral_usd: (p?.collateralUsd ?? 0) + pnl, price: px, pnl_usd: pnl, reason, source: p?.source,
-    detail: { pourquoi: label(reason), entree: p?.entry, stop: p?.stop, strategie: p?.source, ...(planIdOf(p?.source) != null ? { plan_id: planIdOf(p?.source) } : {}) /* 13/12 */, duree_h: p?.openedAt ? Math.round((Date.now() - p.openedAt) / 360_000) / 10 : null, entree_pourquoi: p?.why, coffre: mem.vault, plateforme: "Hyperliquid", note: "résultat hors financement horaire (funding), qui s'ajoute ou se retire du compte à part",
+    detail: { pourquoi: why ?? label(reason), entree: p?.entry, stop: p?.stop, strategie: p?.source, ...(planIdOf(p?.source) != null ? { plan_id: planIdOf(p?.source) } : {}) /* 13/12 */, duree_h: p?.openedAt ? Math.round((Date.now() - p.openedAt) / 360_000) / 10 : null, entree_pourquoi: p?.why, coffre: mem.vault, plateforme: "Hyperliquid", note: "résultat hors financement horaire (funding), qui s'ajoute ou se retire du compte à part",
       ...(pnlUsd == null ? { estimation: "résultat estimé (exécutions Hyperliquid illisibles)" } : {}),
       ...(p?.regimeFit ? { regime: p.regime, regime_accord: p.regimeFit } : {}), ...exitRecord(p, px), ...(p?.iaP != null ? { ia_p: p.iaP } : {}) } });
   learn(mem.brain ?? newBrain(value), coin, value > 0 ? (whole / value) * 100 : pnlPct, value, Date.now(), stopProtects(p) && /stop/.test(String(reason ?? "")));
@@ -738,6 +738,12 @@ export async function liquidateHl(admin: Admin, bot: PerpsRow, outcome: "success
         const f = await hlMarketOrder(key, asset, o.side === "short", o.size, mids[o.coin] ?? o.entryPx, true);
         const rest = closeRest(o.size, f.size, asset.szDecimals);
         if (rest > 0) throw new Error(`fermeture partielle, reste ${rest}`); // 20/12 : pas inscrite, pas effacée, stop gardé
+        const p = mine[o.coin];
+        if (p && p.side === o.side) { // 20/12 (nuit) : position du bot → inscrite comme toute sortie (R atteint, plan_id, apprentissage), sinon le déclassement ne la voit pas
+          const rc = await realizedClose(account, o.coin, p.openedAt ?? Date.now() - 86_400_000);
+          recordClose(admin, mem, loadPerpsConfig(bot.config), o.coin, acct.valueUsd, rc?.pnl ?? null, outcome, exitPxAfterHalf(rc?.exitPx, rc?.closedSz, p.halfPx, p.halfSz) ?? f.avgPx, message);
+          continue;
+        }
         const pnl0 = await realizedPnl(account, o.coin, mine[o.coin]?.openedAt ?? Date.now() - 86_400_000);
         const pnl = pnl0 != null ? pnl0 - (mine[o.coin]?.halfPnl ?? 0) : null; // 29/11 : moitié déjà inscrite à part
         admin.addTrade("perps", { action: "close", asset: o.coin, side: o.side, collateral_usd: o.valueUsd, pnl_usd: pnl ?? o.pnlUsd, reason: outcome, source: mine[o.coin]?.source, detail: { pourquoi: message, plateforme: "Hyperliquid" } });
