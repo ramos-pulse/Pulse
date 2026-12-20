@@ -8,7 +8,7 @@
 import { liveRegimeOf, regimeFitLabel } from "./math.ts";
 import { diversify } from "./trader.ts";
 import { hlMakerEntry, hlPlaceTakeProfit, hlOrderStatus, roundSize, hlBook, hlPlaceLimit, hlReserve } from "./hyperliquid.ts";
-import { gridRiskUsd, runGridTick, type GridIo } from "./grilleReel.ts";
+import { gridCloseAll, gridRiskUsd, runGridTick, type GridIo } from "./grilleReel.ts";
 import type { BotState, Store } from "../store.ts";
 import { isBenched, learn, mindset, newBrain, riskPerTrade } from "./brain.ts";
 import { candles as getCandles, lastClosedCandle } from "./candles.ts";
@@ -481,11 +481,15 @@ export async function runHlTick(admin: Admin): Promise<string> {
         stop: async (px, sz, isBuy) => hlPlaceStop(creds.key, await hlAsset(coin), isBuy ? "short" : "long", sz, px),
         place: async (o, isBuy, reduceOnly, slPx) => hlPlaceLimit(creds.key, await hlAsset(coin), isBuy, o.sz, o.px, reduceOnly, o.cloid, slPx),
         cancel: async (oid) => { await hlCancel(creds.key, await hlAsset(coin), oid); },
-        closeAll: async () => { // annule TOUS les ordres du marché (entrées, reventes, stops), puis ferme la position au marché (réduction seulement)
+        closeAll: async () => { // 20/12 : entrées et reventes annulées, fermeture au marché ; stops annulés seulement si tout est fermé (gridCloseAll)
           const asset = await hlAsset(coin);
-          for (const od of await hlOpenOrders(creds.account)) if (od.coin === coin) await hlCancel(creds.key, asset, od.oid);
-          const pos = (await hlAccount(creds.account)).positions.find((x) => x.coin === coin);
-          if (pos && pos.size > 0) await hlMarketOrder(creds.key, asset, pos.side === "short", pos.size, mids[coin] ?? pos.entryPx, true);
+          let refPx = mids[coin];
+          await gridCloseAll(coin, asset.szDecimals, {
+            openOrders: () => hlOpenOrders(creds.account),
+            cancel: async (oid) => { await hlCancel(creds.key, asset, oid); },
+            position: async () => { const pos = (await hlAccount(creds.account)).positions.find((x) => x.coin === coin); if (pos) refPx = refPx ?? pos.entryPx; return pos ?? null; },
+            marketClose: async (sz, side) => hlMarketOrder(creds.key, asset, side === "short", sz, refPx!, true),
+          });
         },
       });
       const T = tradable(value, acct.withdrawable, mem.vault);
