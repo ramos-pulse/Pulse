@@ -129,3 +129,68 @@ export const historyMin = (iv: Iv): number => Math.round(HISTORY_BASE[iv] * 0.6)
  */
 export const liveFailed = (earlyFail: boolean, isDemoted: boolean, gate: number | undefined): boolean =>
   gate === GATE.v ? isDemoted : earlyFail || isDemoted;
+
+// ---------------------------------------------------------------------------------------------------
+// D-1 (20/12, réunion « points faibles », accord des quatre) : LE TÉMOIN DANS LA PORTE.
+// Chaque plan est comparé à un témoin : les MÊMES trades (même sens, mêmes heures d'entrée et de sortie) rejoués sur des
+// marchés tirés au hasard, WITNESS.draws tirages à graine fixe (verdict reproductible). Raison : les trois C-G gagnaient sur
+// 17 jours et perdaient sur un an, parce qu'elles suivaient le régime du marché et non un signal. Le plan doit battre son
+// témoin d'au moins WITNESS.minEdgePct par trade, frais comptés deux fois des deux côtés, sur les longs ET les shorts, en
+// semaine ET le week-end. Une partie sans assez de trades (WITNESS.minPart) ne prouve rien : refusée. La porte ne fait que
+// se durcir. Mouvement d'un trade = variation du prix dans son sens, en %, sans levier ni taille (le témoin n'a pas de taille).
+// ---------------------------------------------------------------------------------------------------
+export const WITNESS = { draws: 20, seed: 20261220, minEdgePct: 0.1, minPart: 5 };
+export interface WTrade { side: "long" | "short"; t0: number; t: number; entry: number; exit: number }
+/** Série de clôtures d'un autre marché, triée par temps (t = horodatage de la bougie). */
+export interface WSeries { name: string; t: number[]; c: number[] }
+export interface WPart { n: number; plan: number; temoin: number; ecart: number }
+export interface Witness { ok: boolean; why: string; tirages: number; seuil: number; parts: Record<"tout" | "long" | "short" | "semaine" | "weekend", WPart> }
+
+/** Clôture de la dernière bougie dont l'horodatage est ≤ t (dichotomie), ou null avant la série / après un trou de plus de 2 jours. */
+function closeAt(s: WSeries, t: number): number | null {
+  let lo = 0, hi = s.t.length - 1, k = -1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (s.t[mid]! <= t) { k = mid; lo = mid + 1; } else hi = mid - 1; }
+  return k >= 0 && t - s.t[k]! <= 2 * 86_400_000 && s.c[k]! > 0 ? s.c[k]! : null;
+}
+/** Générateur à graine fixe (mulberry32). */
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const r4 = (x: number) => Math.round(x * 10000) / 10000;
+
+/** Témoin d'un plan. feePct = frais par côté (comme Market.feePct) ; ils sont comptés GATE.feeMult fois, au plan comme au témoin. */
+export function witnessOf(trades: readonly WTrade[], pool: readonly WSeries[], feePct: number, o = WITNESS): Witness {
+  const cost = 2 * feePct * GATE.feeMult * 100;
+  const move = (side: "long" | "short", a: number, b: number) => (side === "long" ? b / a - 1 : 1 - b / a) * 100 - cost;
+  const rows: { side: "long" | "short"; we: boolean; plan: number; temoin: number | null }[] = [];
+  const draws = Array.from({ length: o.draws }, (_, d) => rng(o.seed + d * 7919));
+  for (const x of trades) {
+    if (!(x.entry > 0) || !(x.exit > 0)) continue;
+    let sum = 0, n = 0;
+    for (const r of draws) { // un marché tiré au hasard par trade et par tirage ; prix absent → marché suivant
+      if (!pool.length) break;
+      const k0 = Math.floor(r() * pool.length);
+      for (let j = 0; j < pool.length; j++) {
+        const s = pool[(k0 + j) % pool.length]!, a = closeAt(s, x.t0), b = closeAt(s, x.t);
+        if (a != null && b != null) { sum += move(x.side, a, b); n++; break; }
+      }
+    }
+    const day = new Date(x.t0).getUTCDay();
+    rows.push({ side: x.side, we: day === 0 || day === 6, plan: move(x.side, x.entry, x.exit), temoin: n ? sum / n : null });
+  }
+  const part = (f: (r: (typeof rows)[number]) => boolean): WPart => {
+    const xs = rows.filter((r) => f(r) && r.temoin != null), n = xs.length;
+    const plan = n ? xs.reduce((s, r) => s + r.plan, 0) / n : 0, temoin = n ? xs.reduce((s, r) => s + r.temoin!, 0) / n : 0;
+    return { n, plan: r4(plan), temoin: r4(temoin), ecart: r4(plan - temoin) };
+  };
+  const parts = { tout: part(() => true), long: part((r) => r.side === "long"), short: part((r) => r.side === "short"), semaine: part((r) => !r.we), weekend: part((r) => r.we) };
+  const base = { tirages: o.draws, seuil: o.minEdgePct, parts };
+  if (!pool.length) return { ok: false, why: "témoin impossible (aucun autre marché)", ...base };
+  for (const k of ["tout", "long", "short", "semaine", "weekend"] as const) {
+    const p = parts[k];
+    if (p.n < o.minPart) return { ok: false, why: `témoin : ${k === "weekend" ? "week-end" : k} avec ${p.n} trade(s) (${o.minPart} au moins), rien à prouver`, ...base };
+    if (p.ecart < o.minEdgePct) return { ok: false, why: `témoin non battu (${k === "weekend" ? "week-end" : k} : écart ${p.ecart} %/trade < ${o.minEdgePct})`, ...base };
+  }
+  return { ok: true, why: `témoin battu (écart ${parts.tout.ecart} %/trade sur ${parts.tout.n} trades, ${o.draws} tirages)`, ...base };
+}

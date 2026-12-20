@@ -5,8 +5,9 @@
 // Sécurité par construction : une ligne « gha » n'a de papier (test.paper) qu'après sa revalidation sur Actions (20/12, étape 2,
 // plus bas) ; gatePassed l'exige. Supabase ne la revalide pas sur son historique court (index.ts, revalidate).
 import { candidateKey, evaluate, mutate, randomCandidate, simulate, type Candidate, type Evaluation, type Market } from "./research.ts";
-import { GATE, luckOf, paperOf } from "./selection.ts";
+import { GATE, luckOf, paperOf, witnessOf, type WSeries, type WTrade } from "./selection.ts";
 import type { Candle } from "./strategy.ts";
+import type { Extra, FundrelParams } from "./setups.ts";
 
 export const GHA = {
   origin: "gha",
@@ -98,16 +99,19 @@ const rowOf = (c: Candidate, e: Evaluation, rationale: string | null, frozenAt?:
 export function runMarket(o: {
   m: Market; candles: Candle[]; seen: Set<string>; trialsBefore: number; rnd: () => number; deadline: () => boolean;
   parents?: Candidate[]; forced?: { c: Candidate; rationale: string; frozenAt?: string }[]; max?: number; history?: string;
-}): { rows: GhaRow[]; tested: number } {
-  const rows: GhaRow[] = [];
+  extra?: Extra;      // 20/12 (T-I, C-H) : funding du panier pour la famille funding relatif
+  pool?: WSeries[];   // 20/12 (T-I, D-1) : autres marchés du run, pour le témoin ; absent = pas de témoin (tests anciens)
+}): { rows: GhaRow[]; tested: number; tHist: Record<string, number> } {
+  const rows: GhaRow[] = [], cands = new Map<string, Candidate>(), tHist: Record<string, number> = {};
   let tested = 0, tries = 0;
   const max = o.max ?? Infinity;
   const judgeOne = (c: Candidate, rationale: string | null, frozenAt?: string) => {
     const key = ghaKey(c);
     if (o.seen.has(key)) return;
-    const e = evaluate(c, o.candles, o.m, { trials: o.trialsBefore + tested + 1, purgeMs: ghaPurgeMs(c) }); // 20/12 : purge entre les tiers
+    const e = evaluate(c, o.candles, o.m, { trials: o.trialsBefore + tested + 1, purgeMs: ghaPurgeMs(c), extra: o.extra }); // 20/12 : purge entre les tiers
     o.seen.add(key); tested++;
-    rows.push(rowOf(c, e, rationale, frozenAt, o.history ?? GHA.history));
+    const b = tBin(e.test); if (b != null) tHist[b] = (tHist[b] ?? 0) + 1; // 20/12 (T-J) : t de chaque essai, sans effet sur la porte
+    rows.push(rowOf(c, e, rationale, frozenAt, o.history ?? GHA.history)); cands.set(key, c);
   };
   for (const f of o.forced ?? []) { if (o.deadline()) break; judgeOne({ ...f.c, market: o.m.name, product: o.m.product, symbol: o.m.symbol, interval: o.m.interval, kind: o.m.kind }, f.rationale, f.frozenAt); }
   const parents = o.parents ?? [];
@@ -124,8 +128,51 @@ export function runMarket(o: {
     if (luck != null) r.test = { ...r.test, luck };
     // la porte v2 relue avec le total d'essais : une « prometteuse » dont la chance dépasse le seuil redescend
     if (r.verdict === "prometteuse" && (luck == null || luck > GATE.maxLuck)) { r.verdict = "à surveiller"; r.why = `chance ${luck ?? "?"} pour ${total} essais`; }
+    // 20/12 (D-1) : témoin, seulement pour les candidats qui passent déjà la porte (20 simulations de moins pour les autres)
+    if (o.pool && r.verdict === "prometteuse") applyWitness(r, witnessTrades(cands.get(r.key)!, o.candles, o.m, o.extra), o.pool, o.m.feePct);
   }
-  return { rows, tested };
+  return { rows, tested, tHist };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// 20/12 (T-I) : C-H, D-1 et T-J sur Actions.
+// ---------------------------------------------------------------------------------------------------
+/** C-H : réglage FIGÉ avant le run (écart ≥ 0,00002/h ≈ 18 %/an au funding médian du panier, le plus prudent des 2 de
+ *  research.ts), jugé une seule fois par marché sur un an de bougies 1 h : un seul essai, sans balayage. */
+export const FUNDREL_FROZEN: FundrelParams = { spread: 0.00002 };
+export const fundrelCandidate = (m: Market): Candidate => ({ market: m.name, product: m.product, symbol: m.symbol, kind: m.kind, interval: "1h", family: "fundrel", params: { ...FUNDREL_FROZEN } as never });
+/** Marché 1 h d'un marché 15m (même produit et mêmes frais) : la famille funding relatif n'existe qu'en 1 h. */
+export const market1h = (m: Market): Market => ({ ...m, name: m.name.replace(/15 min$/, "1 h"), interval: "1h" });
+/** Bougies 15m → 1 h, seulement les heures complètes (4 tranches). */
+export function to1h(xs: Candle[]): Candle[] {
+  const out: Candle[] = [];
+  for (let i = 0; i < xs.length; i++) {
+    const h = Math.floor(xs[i]!.t / 3_600_000) * 3_600_000;
+    if (xs[i]!.t !== h || i + 3 >= xs.length || xs[i + 3]!.t !== h + 3 * GHA.bar) continue;
+    const g = xs.slice(i, i + 4);
+    out.push({ t: h, o: g[0]!.o, h: Math.max(...g.map((x) => x.h)), l: Math.min(...g.map((x) => x.l)), c: g[3]!.c, v: g.reduce((a, x) => a + (x.v ?? 0), 0) });
+    i += 3;
+  }
+  return out;
+}
+/** Série du témoin d'un marché (clôtures). */
+export const wSeries = (name: string, c: Candle[]): WSeries => ({ name, t: c.map((x) => x.t), c: c.map((x) => x.c) });
+/** Trades d'un candidat sur tout l'historique (frais normaux : witnessOf les compte deux fois, au plan comme au témoin). */
+export function witnessTrades(c: Candidate, candles: Candle[], m: Market, extra?: Extra): WTrade[] {
+  return simulate(c, candles, m, { extra }).log.filter((x) => x.t0 != null).map((x) => ({ side: x.side as "long" | "short", t0: x.t0!, t: x.t, entry: x.entry, exit: x.exit }));
+}
+/** D-1 : une ligne « prometteuse » qui ne bat pas son témoin redescend « à surveiller ». Colonne test.temoin (RECH 10). */
+export function applyWitness(r: { verdict: string; why: string; test: Record<string, unknown> }, trades: WTrade[], pool: WSeries[], feePct: number): void {
+  if (r.verdict !== "prometteuse") return;
+  const w = witnessOf(trades, pool, feePct);
+  r.test = { ...r.test, temoin: w };
+  if (!w.ok) { r.verdict = "à surveiller"; r.why = w.why; }
+}
+/** T-J : classe de 0,5 du t de l'essai (bornée à ± 5), ou null s'il n'est pas calculable. */
+export function tBin(s: { trades: number; meanPct?: number; sdPct?: number }): string | null {
+  if (s.meanPct == null || s.sdPct == null || s.trades < 2) return null;
+  const t = s.sdPct > 0 ? s.meanPct / (s.sdPct / Math.sqrt(s.trades)) : s.meanPct > 0 ? 10 : s.meanPct < 0 ? -10 : 0;
+  return String(Math.max(-5, Math.min(5, Math.round(t * 2) / 2)));
 }
 
 /** Compteur d'essais Actions (app_kv « research_trials_gha ») : cumulé par marché, sans oubli. */
@@ -182,15 +229,16 @@ export function ghaDue<T extends GhaRevalRow>(rows: T[], now: number): T[] {
 }
 
 /** Revalidation d'une ligne gha sur l'historique long (même règle que Supabase). */
-export function revalidateGha(r: GhaRevalRow, m: Market, candles: Candle[], trials: number, now: number, history: string = GHA.history): GhaPatch {
+export function revalidateGha(r: GhaRevalRow, m: Market, candles: Candle[], trials: number, now: number, history: string = GHA.history, extra?: Extra, pool?: WSeries[]): GhaPatch {
   const c: Candidate = { market: m.name, product: m.product, symbol: m.symbol, kind: m.kind, interval: m.interval, family: r.family as never, params: r.params as never };
-  const e = evaluate(c, candles, m, { trials, purgeMs: ghaPurgeMs(c) }); // 20/12 : purge entre les tiers
+  const e = evaluate(c, candles, m, { trials, purgeMs: ghaPurgeMs(c), extra }); // 20/12 : purge entre les tiers
   const since = ghaPaperSince(r);
-  const paper = paperOf(simulate(c, candles, { ...m, feePct: m.feePct * GATE.feeMult }).log, since);
+  const paper = paperOf(simulate(c, candles, { ...m, feePct: m.feePct * GATE.feeMult }, { extra }).log, since);
   const keep = e.verdict !== "rejetée" || (!!r.live?.confirmed && e.test.profitFactor >= 1);
   const test = { ...e.test, valid_trades: e.valid.trades, valid_pf: e.valid.profitFactor, history, purge_h: ghaPurgeMs(c) / 3_600_000, paper,
     ...(typeof r.test.frozen_at === "string" ? { frozen_at: r.test.frozen_at } : {}), ...(e.test.luck == null && r.test.luck != null ? { luck: r.test.luck } : {}) };
   const p: GhaPatch = { id: r.id, validated_at: new Date(now).toISOString(), train: e.train, test, score: e.score, verdict: e.verdict === "rejetée" ? r.verdict : e.verdict };
   if (!keep) { p.verdict = "périmée"; p.why = `ne tient plus sur l'historique long (${e.why})`; }
+  else if (pool && p.verdict === "prometteuse") { const x = { verdict: p.verdict, why: p.why ?? "", test: p.test }; applyWitness(x, witnessTrades(c, candles, m, extra), pool, m.feePct); p.verdict = x.verdict; p.test = x.test; if (x.verdict !== "prometteuse") p.why = x.why; } // 20/12 (D-1)
   return p;
 }
