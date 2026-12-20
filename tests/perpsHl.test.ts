@@ -847,6 +847,8 @@ test("position retournée hors du bot (20/12) : l'ancienne est inscrite fermée,
   assert.ok(st.find((o) => o.isBuy)!.trig > 70, "stop au-dessus du prix pour un short");
   assert.ok(!alerts.some((a) => /refus/.test(a)), alerts.join(" | "));
   assert.equal(hl.pos.SOL?.szi, -1, "aucun ordre ne touche la position");
+});
+
 // 20/12 (soir) : la ligne rouge se déclenche souvent JUSTE après un stop perdant (c'est lui qui fait passer le capital sous le
 // seuil). Au 1er passage sans la position, la réconciliation attend un 2e passage ; liquidateHl ne fermait que les positions
 // encore ouvertes et arrêtait le bot : la position fermée par son stop restait « ouverte » dans la mémoire et dans l'app,
