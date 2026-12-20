@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { evaluate, randomCandidate, seeded, type Market } from "../supabase/functions/pulse/engine/research.ts";
-import { GATE, PAPER_TRADES, demoteStrict, demoted, liveFailed, luckOf, paperOf, paperOk, planIdOf, requiredT, rOfTrade, testGate } from "../supabase/functions/pulse/engine/selection.ts";
+import { GATE, PAPER_TRADES, demoteStrict, demoted, liveFailed, luckOf, paperOf, paperOk, paperStart, planIdOf, requiredT, rOfTrade, testGate } from "../supabase/functions/pulse/engine/selection.ts";
 import type { Candle } from "../supabase/functions/pulse/engine/strategy.ts";
 
 const perps: Market = { name: "Perps SOL", product: "SOL-USD", symbol: "SOL", kind: "perps", interval: "1h", feePct: 0.0012, hourlyCost: 0.00008, cap: 3 };
@@ -135,4 +135,32 @@ test("déclassement strict des lignes Actions : −5 R jugé dès le premier tra
   assert.equal(demoted(pnl, rs, true), true, "ligne gha : −5 R dès le premier trade");
   assert.equal(demoted(pnl.slice(0, 4), rs.slice(0, 4), true), false, "R cumulé −4,6 : au-dessus de −5 R");
   assert.equal(demoted([2, -1, 2, -1], [2, -1, 2, -1], true), false, "4 trades gagnants : gardée");
+});
+
+// 20/12 (S1 du directeur, 6e passage) : le papier d'une grille jugée avant le rejeu actuel relisait sa période de test
+// (papier = test, même nombre de trades). Le papier repart de la date où le verdict actuel a été pris.
+test("papier (20/12) : départ = création, ou date du verdict pour une grille ancienne ou une ligne rejugée", () => {
+  const H = 3_600_000, NOW = Date.parse("2026-12-21T10:00:00Z");
+  const old = { created_at: "2026-12-01T00:00:00Z", family: "grille", test: {} as Record<string, unknown> };
+  // grille créée avant le rejeu actuel, sans date de papier : le papier repart maintenant, et la date est écrite
+  const a = paperStart(old, NOW, false);
+  assert.equal(a.since, NOW); assert.equal(a.from, new Date(NOW).toISOString());
+  // date déjà écrite : gardée (pas de remise à zéro à chaque revalidation)
+  const b = paperStart({ ...old, test: { paper_from: "2026-12-19T19:40:00Z" } }, NOW, false);
+  assert.equal(b.since, Date.parse("2026-12-19T19:40:00Z")); assert.equal(b.from, "2026-12-19T19:40:00Z");
+  // grille récente (créée avec le rejeu actuel) : création, rien d'écrit
+  const c = paperStart({ ...old, created_at: "2026-12-18T00:00:00Z" }, NOW, false);
+  assert.equal(c.since, Date.parse("2026-12-18T00:00:00Z")); assert.equal(c.from, undefined);
+  // autre famille, pas rejugée : création, inchangé
+  const d = paperStart({ ...old, family: "squeeze" }, NOW, false);
+  assert.equal(d.since, Date.parse(old.created_at)); assert.equal(d.from, undefined);
+  // ligne rejugée avec une porte nouvelle (ancienne porte) : le papier repart, même si une date existait
+  const e = paperStart({ ...old, family: "squeeze", test: { paper_from: "2026-12-02T00:00:00Z" } }, NOW, true);
+  assert.equal(e.since, NOW); assert.equal(e.from, new Date(NOW).toISOString());
+  // date illisible : traitée comme absente
+  assert.equal(paperStart({ ...old, test: { paper_from: "x" } }, NOW, false).since, NOW);
+  // effet : 386 trades sur 20 jours avant NOW → 0 trade au papier, la grille ne passe plus
+  const log = Array.from({ length: 386 }, (_, i) => ({ t0: NOW - 20 * 24 * H + i * H, t: NOW - 20 * 24 * H + i * H + H, pnlPct: 0.3 }));
+  assert.equal(paperOf(log, Date.parse(old.created_at)).ok, true, "avant : tout le test compté comme papier");
+  assert.equal(paperOf(log, a.since).trades, 0, "après : aucun trade d'avant le verdict");
 });

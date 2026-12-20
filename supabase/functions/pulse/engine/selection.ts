@@ -78,6 +78,21 @@ export function paperOf(log: { t: number; t0?: number; pnlPct: number }[], since
   const mean = xs.length ? xs.reduce((a, x) => a + x.pnlPct, 0) / xs.length : 0;
   return { trades: xs.length, meanPct: Math.round(mean * 10000) / 10000, since: new Date(sinceT).toISOString(), ok: xs.length >= GATE.paperTrades && mean > 0 };
 }
+/**
+ * 20/12 (S1 du directeur, 6e passage) : départ du papier. Le papier doit compter des trades que le verdict n'a pas vus.
+ * Une ligne rejugée avec une porte nouvelle (`regated`), ou une grille créée avant le rejeu actuel (GRID_REPLAY_V 3, 14/12),
+ * a eu son verdict pris sur toutes les données jusqu'au rejugement : compter depuis la création relisait la période de test
+ * (#18135 : papier 386 trades = test 386). Le papier repart alors de maintenant, et la date est écrite (test.paper_from)
+ * pour ne pas repartir à chaque revalidation. Sinon : max(création, paper_from). Jamais plus souple qu'avant.
+ */
+export const PAPER_START = { gridResetBefore: Date.parse("2026-12-15T00:00:00Z") };
+export function paperStart(r: { created_at: string; family: string; test: Record<string, unknown> }, now: number, regated: boolean): { since: number; from?: string } {
+  const created = Date.parse(r.created_at), pf = typeof r.test.paper_from === "string" ? Date.parse(r.test.paper_from) : NaN;
+  const reset = regated || (!Number.isFinite(pf) && r.family === "grille" && created < PAPER_START.gridResetBefore);
+  if (reset) return { since: now, from: new Date(now).toISOString() };
+  if (Number.isFinite(pf)) return { since: Math.max(created, pf), from: r.test.paper_from as string };
+  return { since: created };
+}
 export const paperOk = (p: { trades?: number; meanPct?: number } | null | undefined) => !!p && (p.trades ?? 0) >= GATE.paperTrades && (p.meanPct ?? 0) > 0;
 
 /** Porte complète d'une ligne du chercheur (pilote) : nouvelle porte, test ≥ 50 trades, chance ≤ seuil, papier validé, pas déclassée. */
