@@ -100,7 +100,7 @@ interface FakePos { szi: number; entryPx: number; lev: number }
 const hl = {
   cash: 50, mids: { BTC: 60000, ETH: 3000, SOL: 70 } as Record<string, number>, pos: {} as Record<string, FakePos>, orders: [] as { oid: number; coin: string; trig: number; isBuy: boolean; sz: number }[],
   fills: [] as { coin: string; px: string; sz: string; side: string; time: number; closedPnl: string; fee: string; oid: number; dir: string }[],
-  ledger: [] as { time: number; delta: { type: string; usdc: string } }[], oid: 100, signers: new Set<string>(), solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "" as string, calm: false, lostReply: "" as string, multiCoins: false,
+  ledger: [] as { time: number; delta: { type: string; usdc: string } }[], oid: 100, signers: new Set<string>(), solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "" as string, calm: false, lostReply: "" as string, multiCoins: false, partial: {} as Record<string, number>, // 20/12 : part exécutée d'un ordre « réduire seulement » (carnet trop mince)
 };
 /** Bougies 1 h de SOL : tendance haussière régulière, la dernière casse franchement le plus haut. */
 function solCandles(start: number, end: number): Candle[] {
@@ -166,9 +166,10 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
     const px = hl.mids[coin]!;
     if (hl.lostReply === "!" + coin && !o.r && o.t.limit?.tif === "Ioc") { hl.lostReply = ""; return new Response("coupure", { status: 503 }); } // 11/12 (T-B) : rien d'exécuté, réponse perdue
     if (o.b ? Number(o.p) < px : Number(o.p) > px) return ok({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Order could not immediately match" }] } } });
-    fill(coin, o.b, sz, px);
+    const fsz = o.r && hl.partial[coin] ? Math.floor(sz * hl.partial[coin]! * 100) / 100 : sz; // 20/12 : IOC exécuté en partie, le reste annulé
+    fill(coin, o.b, fsz, px);
     if (hl.lostReply === coin && !o.r) { hl.lostReply = ""; return new Response("coupure", { status: 503 }); } // 11/12 (T-B) : ordre exécuté, réponse perdue
-    return ok({ status: "ok", response: { type: "order", data: { statuses: [{ filled: { totalSz: String(sz), avgPx: String(px), oid: hl.oid } }] } } });
+    return ok({ status: "ok", response: { type: "order", data: { statuses: [{ filled: { totalSz: String(fsz), avgPx: String(px), oid: hl.oid } }] } } });
   }
   throw new Error(`action inconnue ${a.type}`);
 }) as typeof fetch;
@@ -236,7 +237,7 @@ test("simulation : ouverture, stop chez Hyperliquid, stop suiveur, stop déclenc
 });
 
 function reset() {
-  Object.assign(hl, { cash: 50, pos: {}, orders: [], fills: [], ledger: [], solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "", calm: false, lostReply: "", multiCoins: false });
+  Object.assign(hl, { cash: 50, pos: {}, orders: [], fills: [], ledger: [], solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "", calm: false, lostReply: "", multiCoins: false, partial: {} });
   hl.signers.clear();
 }
 const PLAN = { asset: "SOL", params: { breakout: 8, minTrend: 0.3, trailAtr: 2.5 }, interval: "1h", source: "chercheur #1 · Perps SOL", score: 2, confidence: "nouvelle" };
@@ -747,4 +748,60 @@ test("stop disparu chez Hyperliquid : reposé au contrôle des 10 min ; rien si 
       await runHlTick(s as never);
       assert.equal(hl.orders.length, 0); assert.equal(pos(b).stopOid, 7); }
   } finally { (hl as { ordersDown?: boolean }).ordersDown = false; (hl as { statusOf?: unknown }).statusOf = undefined; }
+});
+
+// 20/12 : un ordre de fermeture au marché (IOC, 1 % de glissement au plus) peut n'être exécuté qu'en partie sur un carnet mince.
+// Avant : la position était effacée de la mémoire et son stop annulé ; le reste restait SANS stop (et, à la ligne rouge, le bot
+// s'arrêtait : plus personne pour le protéger).
+test("fermeture partielle (20/12) : le reste garde son stop et reste suivi, fermé au passage suivant", async (t) => {
+  const { b, s, trades, alerts } = await openSol(t);
+  const done: string[] = [];
+  Object.assign(s, { closeRequests: new Set(["SOL"]), closeDone: (k: string) => done.push(k) });
+  hl.partial = { SOL: 0.5 };
+  const r = await runHlTick(s as never);
+  assert.notEqual(r, "close", String(b.last_message));
+  assert.ok(hl.pos.SOL, "reste ouvert chez Hyperliquid");
+  assert.ok((b.price_history as Mem).positions.SOL, "reste suivi par le bot");
+  assert.ok(hl.orders.some((o) => o.coin === "SOL"), "le stop du reste est toujours en place");
+  assert.equal(trades.filter((x) => x.action === "close").length, 0, "pas de fermeture inscrite");
+  assert.equal(done.length, 0, "la demande manuelle est gardée");
+  assert.match(alerts.join(" "), /partielle/);
+  hl.partial = {};
+  assert.equal(await runHlTick(s as never), "close", String(b.last_message));
+  assert.equal(Object.keys(hl.pos).length, 0, "tout est fermé");
+  assert.equal(hl.orders.length, 0, "stop annulé une fois tout fermé");
+  assert.equal(trades.filter((x) => x.action === "close").length, 1, "une seule fermeture inscrite");
+  assert.deepEqual(done, ["SOL"]);
+});
+
+test("ligne rouge + fermeture partielle ou refusée (20/12) : stop gardé, bot pas arrêté ; fermé et arrêté au passage suivant", async () => {
+  for (const mode of ["partiel", "refus"] as const) {
+    reset(); hl.mids.SOL = 70;
+    hl.pos.SOL = { szi: 1, entryPx: 70, lev: 5 }; hl.cash = 11;
+    hl.orders.push({ oid: 7, coin: "SOL", trig: 66, isBuy: false, sz: 1 });
+    const { s, b, trades } = store({ autopilot: true, plans: [] });
+    b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now(), positions: { SOL: { key: "SOL", symbol: "SOL", side: "long", entry: 70, stop: 66, best: 70, initialRisk: 4, openedAt: Date.now() - 3_600_000, coinSize: 1, stopOid: 7 } } };
+    if (mode === "partiel") hl.partial = { SOL: 0.5 }; else hl.rejectMarket = "SOL";
+    assert.equal(await runHlTick(s as never), "red_line", mode);
+    assert.ok(hl.pos.SOL, `${mode} : reste ouvert`);
+    assert.equal(hl.orders.length, 1, `${mode} : le stop du reste n'est pas annulé`);
+    assert.equal(b.status, "running", `${mode} : le bot garde la main`);
+    assert.equal(trades.filter((x) => x.action === "close").length, 0, `${mode} : rien d'inscrit`);
+    hl.partial = {}; hl.rejectMarket = "";
+    assert.equal(await runHlTick(s as never), "red_line", mode);
+    assert.equal(Object.keys(hl.pos).length, 0, `${mode} : tout fermé`);
+    assert.equal(hl.orders.length, 0, `${mode} : stop annulé`);
+    assert.equal(b.status, "stopped", mode);
+    assert.equal(trades.filter((x) => x.action === "close").length, 1, `${mode} : une fermeture inscrite`);
+  }
+});
+
+test("stop refusé à l'entrée + fermeture de secours partielle (20/12) : le reste est suivi et une alerte part", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
+  reset(); hl.rejectStops = true; hl.partial = { SOL: 0.5 }; hl.mids.SOL = lastSol();
+  const { s, alerts, b } = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans: [PLAN], maxPositions: 3 });
+  await runHlTick(s as never);
+  assert.ok(hl.pos.SOL, "reste ouvert chez Hyperliquid");
+  assert.ok((b.price_history as Mem).positions.SOL, "reste suivi (stop retenté à chaque passage)");
+  assert.match(alerts.join(" "), /fermeture de secours/);
 });

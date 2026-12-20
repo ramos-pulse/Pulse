@@ -161,6 +161,13 @@ export async function realizedClose(account: string, coin: string, since: number
 }
 
 /** 6/12 (T1) : fermeture refusée → une alerte au 1er refus, puis une toutes les 30 min au plus. Renvoie le nombre d'essais si on alerte. */
+/**
+ * 20/12 : reste d'une fermeture au marché. L'ordre est un IOC à 1 % de glissement au plus : sur un carnet mince, une partie
+ * seulement est exécutée et le reste est annulé SANS erreur. Un reste > 0 veut dire que la position n'est PAS fermée.
+ */
+export function closeRest(asked: number, filled: number | null | undefined, szDecimals: number): number {
+  return roundSize(Math.max(0, asked - (filled ?? 0)), szDecimals);
+}
 export const CLOSE_FAIL = { everyMs: 30 * 60_000 };
 export function closeFailAlert(p: { closeFailAt?: number; closeFails?: number }, now: number): number | null {
   p.closeFails = (p.closeFails ?? 0) + 1;
@@ -442,7 +449,11 @@ export async function runHlTick(admin: Admin): Promise<string> {
         ?? (reculSignal(p.side, entry, p.initialRisk, p.peak, price, cfg.recul) ? "recul" : null); // 8/12 (P7) : en dernier, après les autres sorties
       if (exit) {
         const tpGone = p.tpOid ? await hlCancel(creds.key, asset, p.tpOid).then(() => true, () => false) : false; // 29/11 : l'objectif faiseur d'abord (sinon il resterait seul)
-        try { await hlMarketOrder(creds.key, asset, p.side === "short", o.size, price, true); }
+        try {
+          const f = await hlMarketOrder(creds.key, asset, p.side === "short", o.size, price, true);
+          const rest = closeRest(o.size, f.size, asset.szDecimals);
+          if (rest > 0) throw new Error(`fermeture partielle, reste ${rest} ${p.key}`); // 20/12 : le reste garde son stop et reste suivi
+        }
         catch (e) { // 6/12 (accord n° 3) : fermeture refusée → position suivie, stop chez Hyperliquid laissé en place, demande manuelle gardée, les autres positions sont gérées
           if (tpGone) p.tpOid = undefined; // objectif annulé : reposé au passage suivant
           const why = (e as Error).message.slice(0, 80);
@@ -645,7 +656,9 @@ export async function runHlTick(admin: Admin): Promise<string> {
         pos.stopOid = await hlPlaceStop(creds.key, asset, sig.side, fill.size, fillStop);
         pos.stopPx = fillStop;
       } catch (e) {
-        const closeErr = await hlMarketOrder(creds.key, asset, sig.side === "short", fill.size, fill.avgPx, true).then(() => null, (x) => (x as Error).message);
+        const closeErr = await hlMarketOrder(creds.key, asset, sig.side === "short", fill.size, fill.avgPx, true).then(
+          (f) => { const rest = closeRest(fill.size, f.size, asset.szDecimals); return rest > 0 ? `fermeture partielle, reste ${rest} ${plan.asset}` : null; }, // 20/12
+          (x) => (x as Error).message);
         if (closeErr) { // 1/12 (directeur + technicien) : l'échec de la fermeture de secours n'est plus avalé en silence
           mine[plan.asset] = pos; // la position reste SUIVIE : stop retenté et sorties logicielles à chaque passage
           admin.addTrade("perps", { action: "open", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: fill.avgPx, reason: sig.reason, source,
@@ -703,21 +716,24 @@ export async function liquidateHl(admin: Admin, bot: PerpsRow, outcome: "success
   const mem = loadMemory(bot.price_history);
   const mine = migratePositions(mem, bot);
   const failures: string[] = [];
+  const left = new Set<string>(); // 20/12 : marchés encore ouverts après l'essai (refus ou fermeture partielle) : leurs stops restent
   try {
     const { account, key } = hlCredentials();
     const [acct, mids] = await Promise.all([hlAccount(account), hlMids()]);
     for (const o of acct.positions) {
       try {
         const asset = await hlAsset(o.coin);
-        await hlMarketOrder(key, asset, o.side === "short", o.size, mids[o.coin] ?? o.entryPx, true);
+        const f = await hlMarketOrder(key, asset, o.side === "short", o.size, mids[o.coin] ?? o.entryPx, true);
+        const rest = closeRest(o.size, f.size, asset.szDecimals);
+        if (rest > 0) throw new Error(`fermeture partielle, reste ${rest}`); // 20/12 : pas inscrite, pas effacée, stop gardé
         const pnl0 = await realizedPnl(account, o.coin, mine[o.coin]?.openedAt ?? Date.now() - 86_400_000);
         const pnl = pnl0 != null ? pnl0 - (mine[o.coin]?.halfPnl ?? 0) : null; // 29/11 : moitié déjà inscrite à part
         admin.addTrade("perps", { action: "close", asset: o.coin, side: o.side, collateral_usd: o.valueUsd, pnl_usd: pnl ?? o.pnlUsd, reason: outcome, source: mine[o.coin]?.source, detail: { pourquoi: message, plateforme: "Hyperliquid" } });
         delete mine[o.coin];
-      } catch (e) { failures.push(`${o.coin} : ${(e as Error).message}`); }
+      } catch (e) { failures.push(`${o.coin} : ${(e as Error).message}`); left.add(o.coin); }
     }
     const gridCoins = new Set((mem.grids ?? []).map((g) => g.coin)); // 14/12 : ordres d'entrée des grilles (non « réduire seulement ») annulés aussi
-    for (const od of await hlOpenOrders(account).catch(() => [])) if (od.reduceOnly || gridCoins.has(od.coin)) await hlCancel(key, await hlAsset(od.coin), od.oid).catch(() => null);
+    for (const od of await hlOpenOrders(account).catch(() => [])) if ((od.reduceOnly && !left.has(od.coin)) || (gridCoins.has(od.coin) && !od.reduceOnly)) await hlCancel(key, await hlAsset(od.coin), od.oid).catch(() => null);
     if (!failures.length) mem.grids = [];
   } catch (e) { failures.push((e as Error).message); }
   admin.update("perps", {
