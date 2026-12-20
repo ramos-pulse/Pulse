@@ -727,6 +727,8 @@ export async function runHlTick(admin: Admin): Promise<string> {
         const estPnl = -(fill.size * fill.avgPx) * 2 * HL_RULES.takerFee; // illisible : estimation = deux frais preneur
         admin.addTrade("perps", { action: "close", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: rc?.exitPx ?? fill.avgPx, pnl_usd: rc?.pnl ?? estPnl, reason: "stop_refuse", source,
           detail: { pourquoi: label("stop_refuse"), entree: fill.avgPx, stop: fillStop, ...pid, strategie: source, plateforme: "Hyperliquid", ...(rc ? {} : { estimation: "résultat estimé (exécutions Hyperliquid illisibles)" }) } });
+        // 20/12 (vote S13, réserve du directeur) : un aller-retour d'essai compte aussi dans la somme de l'essai (arrêt à −plafond)
+        if (isEssai(source) && mem.essai && essaiRecord(mem.essai, rc?.pnl ?? estPnl, admin.essai?.cfg ?? null, now)) admin.alert?.(`⚠ Bot perps : essai réel arrêté, somme des trades d'essai ${mem.essai.pnlUsd.toFixed(2)} $ (plafond −${admin.essai?.cfg?.plafondUsd ?? ESSAI.plafondUsd} $). Plus aucune entrée d'essai.`);
         admin.alert?.(`Bot perps : ${plan.asset} ouvert mais stop refusé par Hyperliquid (${(e as Error).message.slice(0, 100)}) : position refermée aussitôt par sécurité.`);
         message = `${plan.asset} : stop refusé par Hyperliquid, position refermée par sécurité.`; // prioritaire sur tout autre message
         return await hold(message);
