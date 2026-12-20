@@ -16,18 +16,22 @@ function series(n: number, seed = 1): Candle[] {
 }
 
 const hasPandas = spawnSync("python3", ["-I", "-c", "import pandas"]).status === 0;
-test("reservoir15m.py : minute en microsecondes (ou ns, ou texte) → tranche 15m en millisecondes", { skip: !hasPandas && "pandas absent" }, () => {
+test("reservoir15m.py : minute en microsecondes (ou ns, ou texte) → tranche 15m en millisecondes ; 1 jour = 96 bougies", { skip: !hasPandas && "pandas absent" }, () => {
   const code = [
     "import sys, json; sys.path.insert(0, 'scripts'); import pandas as pd, reservoir15m as r",
     "us = pd.Series(pd.to_datetime(['2026-01-01 00:07:00', '2026-01-01 00:16:00'], utc=True)).astype('datetime64[us, UTC]')",
     "ns = pd.Series(pd.to_datetime(['2026-01-01 00:07:00', '2026-01-01 00:16:00'], utc=True)).astype('datetime64[ns, UTC]')",
     "tx = pd.Series(['2026-01-01T00:07:00Z', '2026-01-01T00:16:00Z'])",
-    "print(json.dumps([r.bucket15(us).tolist(), r.bucket15(ns).tolist(), r.bucket15(tx).tolist()]))",
+    "day = pd.Series(pd.date_range('2026-01-01', periods=1440, freq='min', tz='UTC')).astype('datetime64[us, UTC]')",
+    "b = r.bucket15(day)",
+    "print(json.dumps([r.bucket15(us).tolist(), r.bucket15(ns).tolist(), r.bucket15(tx).tolist(), int(b.nunique()), int(b.min()), int(b.max())]))",
   ].join("\n");
   const p = spawnSync("python3", ["-I", "-c", code], { encoding: "utf8" });
   assert.equal(p.status, 0, p.stderr);
   const want = [Date.UTC(2026, 0, 1, 0, 0), Date.UTC(2026, 0, 1, 0, 15)];
-  assert.deepEqual(JSON.parse(p.stdout), [want, want, want]);
+  const [a, b, c, n, lo, hi] = JSON.parse(p.stdout);
+  assert.deepEqual([a, b, c], [want, want, want]);
+  assert.deepEqual([n, lo, hi], [96, Date.UTC(2026, 0, 1), Date.UTC(2026, 0, 1, 23, 45)], "une journée de 1 440 minutes en µs = 96 bougies 15m");
 });
 
 test("chercheur.yml : pyarrow lisible (venv, jamais python3 -I hors venv) et cache v2 (ancien cache en secondes jamais relu)", () => {
