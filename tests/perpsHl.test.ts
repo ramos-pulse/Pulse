@@ -164,6 +164,7 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (o.t.trigger) { const oid = ++hl.oid; hl.orders.push({ oid, coin, trig: Number(o.t.trigger.triggerPx), isBuy: o.b, sz }); return ok({ status: "ok", response: { type: "order", data: { statuses: [{ resting: { oid } }] } } }); }
     if (hl.rejectMarket === coin) return ok({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Insufficient margin to place order" }] } } }); // 6/12 : ordre refusé
     const px = hl.mids[coin]!;
+    if (o.r && (!hl.pos[coin] || Math.sign(hl.pos[coin]!.szi) === (o.b ? 1 : -1))) return ok({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Reduce only order would increase position." }] } } }); // 20/12 : comme Hyperliquid
     if (hl.lostReply === "!" + coin && !o.r && o.t.limit?.tif === "Ioc") { hl.lostReply = ""; return new Response("coupure", { status: 503 }); } // 11/12 (T-B) : rien d'exécuté, réponse perdue
     if (o.b ? Number(o.p) < px : Number(o.p) > px) return ok({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Order could not immediately match" }] } } });
     const fsz = o.r && hl.partial[coin] ? Math.floor(sz * hl.partial[coin]! * 100) / 100 : sz; // 20/12 : IOC exécuté en partie, le reste annulé
@@ -821,4 +822,29 @@ test("moitié vendue (20/12) : le stop chez Hyperliquid monte à l'entrée + fra
   assert.ok(Math.abs(st[0]!.trig - q.stop!) / q.stop! < 0.001, `stop Hyperliquid ${st[0]!.trig} = stop du bot ${q.stop}`);
   assert.ok(st[0]!.trig > q.entry, "le stop protège l'entrée chez Hyperliquid");
   assert.ok(Math.abs(st[0]!.sz - hl.pos.SOL!.szi) < 1e-9, "stop sur la taille restante");
+});
+
+// 20/12 (soir) : Ramos trade aussi à la main sur le même compte. Une position du bot retournée hors du bot (long suivi, short réel
+// sur le même marché) était gérée comme si elle avait toujours le sens du bot : stop posé du mauvais côté, fermeture « réduire
+// seulement » dans le mauvais sens (refusée par Hyperliquid), et la vraie position sans aucun stop du bot.
+test("position retournée hors du bot (20/12) : l'ancienne est inscrite fermée, la nouvelle reprise dans son vrai sens avec son stop", async () => {
+  reset(); hl.mids.SOL = 70;
+  process.env.HL_ACCOUNT_ADDRESS = ACCOUNT; process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
+  setPerpsMarkets([{ asset: "BTC", candles: "hl:BTC" }, { asset: "ETH", candles: "hl:ETH" }, { asset: "SOL", candles: "hl:SOL" }]);
+  hl.pos.SOL = { szi: -1, entryPx: 70, lev: 5 }; hl.cash = 40;
+  hl.orders.push({ oid: 7, coin: "SOL", trig: 66, isBuy: false, sz: 1 }); // ancien stop du long
+  const { s, b, trades, alerts } = store({ autopilot: true, plans: [] });
+  b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now(), positions: { SOL: { key: "SOL", symbol: "SOL", side: "long", entry: 69, stop: 66, best: 70, initialRisk: 3, openedAt: Date.now() - 3_600_000, coinSize: 1, stopOid: 7, stopPx: 66 } } };
+  await runHlTick(s as never);
+  const p = (b.price_history as Mem).positions.SOL!;
+  assert.equal(p.side, "short", "suivie dans son vrai sens");
+  const closes = trades.filter((x) => x.action === "close");
+  assert.equal(closes.length, 1, "l'ancienne position longue est inscrite fermée");
+  assert.equal(closes[0]!.reason, "fermee_ailleurs");
+  const st = hl.orders.filter((o) => o.coin === "SOL");
+  assert.ok(!st.some((o) => !o.isBuy), "l'ancien stop (vente) est annulé");
+  assert.equal(st.filter((o) => o.isBuy).length, 1, "un stop d'achat protège le short");
+  assert.ok(st.find((o) => o.isBuy)!.trig > 70, "stop au-dessus du prix pour un short");
+  assert.ok(!alerts.some((a) => /refus/.test(a)), alerts.join(" | "));
+  assert.equal(hl.pos.SOL?.szi, -1, "aucun ordre ne touche la position");
 });
