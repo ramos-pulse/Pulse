@@ -744,6 +744,14 @@ export async function liquidateHl(admin: Admin, bot: PerpsRow, outcome: "success
         delete mine[o.coin];
       } catch (e) { failures.push(`${o.coin} : ${(e as Error).message}`); left.add(o.coin); }
     }
+    // 20/12 : position suivie déjà absente chez Hyperliquid (fermée par son stop juste avant, souvent la cause même de la ligne
+    // rouge) : inscrite avec son résultat réel. Avant, elle restait « ouverte » dans la mémoire et l'app, sa perte jamais inscrite.
+    const real = new Set(acct.positions.map((o) => o.coin)), cfg = loadPerpsConfig(bot.config);
+    for (const p of Object.values(mine)) {
+      if (real.has(p.key)) continue;
+      const rc = await realizedClose(account, p.key, p.openedAt ?? Date.now() - 86_400_000);
+      recordClose(admin, mem, cfg, p.key, acct.valueUsd, rc?.pnl ?? null, p.stopOid ? "stop_hl" : "fermee_ailleurs", exitPxAfterHalf(rc?.exitPx, rc?.closedSz, p.halfPx, p.halfSz));
+    }
     const gridCoins = new Set((mem.grids ?? []).map((g) => g.coin)); // 14/12 : ordres d'entrée des grilles (non « réduire seulement ») annulés aussi
     for (const od of await hlOpenOrders(account).catch(() => [])) if ((od.reduceOnly && !left.has(od.coin)) || (gridCoins.has(od.coin) && !od.reduceOnly)) await hlCancel(key, await hlAsset(od.coin), od.oid).catch(() => null);
     if (!failures.length) mem.grids = [];
