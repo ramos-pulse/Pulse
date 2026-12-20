@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { evaluate, randomCandidate, seeded, type Market } from "../supabase/functions/pulse/engine/research.ts";
-import { GATE, PAPER_TRADES, demoted, liveFailed, luckOf, paperOf, paperOk, planIdOf, requiredT, rOfTrade, testGate } from "../supabase/functions/pulse/engine/selection.ts";
+import { GATE, PAPER_TRADES, demoteStrict, demoted, liveFailed, luckOf, paperOf, paperOk, planIdOf, requiredT, rOfTrade, testGate } from "../supabase/functions/pulse/engine/selection.ts";
 import type { Candle } from "../supabase/functions/pulse/engine/strategy.ts";
 
 const perps: Market = { name: "Perps SOL", product: "SOL-USD", symbol: "SOL", kind: "perps", interval: "1h", feePct: 0.0012, hourlyCost: 0.00008, cap: 3 };
@@ -114,4 +114,16 @@ test("papier (13/12, tour 2) : le nombre de trades de papier est une constante v
   assert.equal(paperOf(log.slice(1), since).ok, false, "PAPER_TRADES − 1 : pas encore");
   assert.equal(paperOf(log, since).ok, true, "PAPER_TRADES : validé");
   assert.equal(paperOk({ trades: PAPER_TRADES, meanPct: 0.1 }), true);
+});
+
+test("déclassement strict des lignes Actions (20/12, tour 4, directeur) : PF < 0,8 jugé dès 15 trades réels au lieu de 20", () => {
+  const pf067 = [1, -1, 1, -1, 1, -1, -1, -1, 1, -1, 1, -1, 1, -1, -1]; // 15 trades, PF 6/9 = 0,67, R cumulé −3 (au-dessus de −5 R)
+  assert.equal(demoted(pf067, Array(15).fill(null)), false, "règle normale : PF jugé seulement à 20 trades");
+  assert.equal(demoted(pf067, Array(15).fill(null), true), true, "ligne gha : PF < 0,8 dès 15 trades");
+  assert.equal(demoted(pf067.slice(0, 14), Array(14).fill(null), true), false, "14 trades : trop tôt même en strict");
+  assert.equal(demoted([2, -1, 1, -1, 2, -1, 1, -1, 2, -1, 1, -1, 2, -1, 1], Array(15).fill(null), true), false, "PF 1,71 : gardée");
+  assert.equal(demoteStrict({ key: "gha|hl:SOL|perps|15m|x" }), true);
+  assert.equal(demoteStrict({ key: "hl:SOL|perps|15m|x" }), false);
+  assert.equal(demoteStrict({ key: null }), false);
+  assert.equal(GATE.demoteStrictPFTrades, 15);
 });
