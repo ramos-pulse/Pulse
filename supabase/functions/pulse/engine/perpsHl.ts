@@ -7,7 +7,7 @@
 // Marge ISOLÉE : chaque position a sa propre marge ; levier plafonné pour que la liquidation reste 3 fois plus loin que le stop.
 import { liveRegimeOf, regimeFitLabel } from "./math.ts";
 import { diversify } from "./trader.ts";
-import { hlMakerEntry, hlPlaceTakeProfit, hlOrderStatus, roundSize, hlBook, hlPlaceLimit, hlReserve } from "./hyperliquid.ts";
+import { hlMakerEntry, hlPlaceTakeProfit, hlOrderStatus, roundSize, hlBook, hlPlaceLimit, hlReserve, isBotEntryCloid } from "./hyperliquid.ts";
 import { gridCloseAll, gridRiskUsd, runGridTick, type GridIo } from "./grilleReel.ts";
 import type { BotState, Store } from "../store.ts";
 import { isBenched, learn, mindset, newBrain, riskPerTrade } from "./brain.ts";
@@ -204,6 +204,19 @@ export function stopAtr(entry: number, stop: number, atr: number): number | null
 export function lostStops<P extends { stopOid?: number }>(positions: readonly P[], orders: readonly { oid: number }[]): P[] {
   const open = new Set(orders.map((o) => o.oid));
   return positions.filter((p) => p.stopOid != null && !open.has(p.stopOid));
+}
+
+/**
+ * Ordres à annuler au nettoyage (toutes les 10 min, ou au passage suivant une entrée interrompue). Hors grilles :
+ * - un ordre « réduire seulement » (stop ou objectif) qui n'appartient à aucune position suivie, sauf les stops d'un marché
+ *   dont la position n'a pas de stop connu (peut-être sa seule protection) ;
+ * - 20/12 : une entrée « faiseur » du bot (cloid marqué) restée sur le carnet après une annulation ratée. Le nettoyage passe
+ *   avant les entrées, donc aucune entrée en cours n'est visée. Un ordre manuel n'est jamais annulé.
+ */
+export function strayOrders<O extends { coin: string; oid: number; isTrigger: boolean; reduceOnly: boolean; cloid?: string }>(orders: readonly O[],
+  ctx: { tracked: ReadonlySet<number>; unprotected: ReadonlySet<string>; onGrid: (coin: string) => boolean }): O[] {
+  return orders.filter((od) => !ctx.onGrid(od.coin) && !ctx.tracked.has(od.oid) &&
+    (od.reduceOnly ? (!od.isTrigger || !ctx.unprotected.has(od.coin)) : (!od.isTrigger && isBotEntryCloid(od.cloid))));
 }
 
 /** Pose (ou déplace) le stop chez Hyperliquid : le nouveau d'abord, l'ancien annulé ensuite (jamais sans stop). */
@@ -553,7 +566,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       // sécurité : une position suivie SANS stop connu garde tous les stops de son marché (ils sont peut-être sa seule protection)
       const unprotected = new Set(Object.values(mine).filter((p) => !p.stopOid).map((p) => p.key));
       // 29/11 : aussi les objectifs « faiseur » (ordres limites réduction seulement) qui ne sont plus suivis
-      for (const od of orders ?? []) if (!onGrid(od.coin) && od.reduceOnly && !tracked.has(od.oid) && (!od.isTrigger || !unprotected.has(od.coin))) await hlCancel(creds.key, await hlAsset(od.coin), od.oid).catch(() => null);
+      for (const od of strayOrders(orders ?? [], { tracked, unprotected, onGrid })) await hlCancel(creds.key, await hlAsset(od.coin), od.oid).catch(() => null); // 20/12 : + entrées du bot restées sur le carnet
     }
     const held = Object.values(mine);
     const posText = held.map((p) => `${p.side === "long" ? "long" : "short"} ${p.key} ${p.live ? `${p.live.pnlPct >= 0 ? "+" : ""}${p.live.pnlPct.toFixed(2)} %` : ""}`).join(", ");
@@ -673,6 +686,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       // sur la taille réelle, au même passage. Sinon (rien d'ouvert ou compte illisible), même comportement qu'avant.
       const fill = await hlMakerEntry(creds.key, creds.account, asset, sig.side === "long", size.coins, price).catch(async (e) => {
         const got = await hlAccount(creds.account).then((a) => a.positions.find((x) => x.coin === plan.asset) ?? null, () => null);
+        mem.hlOrphanAt = 0; // 20/12 : une entrée restée sur le carnet (annulation ratée) est annulée dès le passage suivant
         if (!got || got.side !== sig.side || !(got.size > 0) || !(got.entryPx > 0)) throw e;
         admin.alert?.(`Bot perps : entrée ${plan.asset} interrompue (${(e as Error).message.slice(0, 80)}), mais la position est ouverte chez Hyperliquid : stop de la stratégie posé sur la taille réelle.`);
         return { size: got.size, avgPx: got.entryPx, oid: 0, makerSize: 0 };

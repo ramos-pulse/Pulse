@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { addressOf, l1Digest, recoverAddress } from "../supabase/functions/pulse/engine/evm.ts";
 import { floatToWire, roundPrice, roundSize, RECOVER } from "../supabase/functions/pulse/engine/hyperliquid.ts";
 RECOVER.delaysMs = [0, 0]; RECOVER.sleep = async () => {}; // 11/12 (T-B) : relecture par cloid sans attente dans les simulations
-import { livePlansFirst } from "../supabase/functions/pulse/engine/perpsHl.ts";
+import { livePlansFirst, strayOrders } from "../supabase/functions/pulse/engine/perpsHl.ts";
 import { hlSafeLeverage, hlSizing, openRisk, paperOnlyPerps, pushPaper, PAPER_SIGNALS, softFallbackOk, resumeStopDist, runHlTick, stopAtr, HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
 const MERCREDI = Date.UTC(2026, 11, 2, 12); // mercredi 2/12/2026, 12 h UTC
 import { beStop, conviction, setPerpsMarkets, type Candle } from "../supabase/functions/pulse/engine/strategy.ts";
@@ -995,4 +995,22 @@ test("stop refusé à l'entrée : aller-retour inscrit avec son vrai résultat, 
   t.mock.timers.setTime(MERCREDI + 7 * 3_600_000 + 60_000); hl.mids.SOL = lastSol(); hl.rejectStops = false;
   assert.equal(await runHlTick(s as never), "open", String(b.last_message));
   hl.dir = 1;
+});
+
+test("ordres à nettoyer (20/12) : une entrée « faiseur » du bot restée sur le carnet est annulée, un ordre manuel jamais", async () => {
+  const { entryCloid } = await import("../supabase/functions/pulse/engine/hyperliquid.ts");
+  const bot = entryCloid(), od = (x: Partial<{ coin: string; oid: number; isTrigger: boolean; reduceOnly: boolean; cloid: string }>) => ({ coin: "ETH", oid: 1, isTrigger: false, reduceOnly: false, ...x });
+  const ctx = { tracked: new Set([5]), unprotected: new Set<string>(), onGrid: (c: string) => c === "SOL" };
+  const out = strayOrders([
+    od({ oid: 1, cloid: bot }),                          // entrée du bot laissée après une annulation ratée → annulée
+    od({ oid: 2 }),                                      // ordre limite manuel sans cloid → gardé
+    od({ oid: 3, cloid: "0x" + "cd".repeat(16) }),       // ordre manuel avec un autre cloid → gardé
+    od({ oid: 4, coin: "SOL", cloid: bot }),             // marché d'une grille → jamais touché ici
+    od({ oid: 5, reduceOnly: true, isTrigger: true }),   // stop suivi → gardé
+    od({ oid: 6, reduceOnly: true, isTrigger: true }),   // stop orphelin → annulé (règle d'avant)
+    od({ oid: 7, reduceOnly: true }),                    // objectif faiseur orphelin → annulé (règle d'avant)
+  ], ctx).map((o) => o.oid);
+  assert.deepEqual(out, [1, 6, 7]);
+  // position sans stop connu : ses stops sont gardés (peut-être sa seule protection), règle d'avant inchangée
+  assert.deepEqual(strayOrders([od({ oid: 6, reduceOnly: true, isTrigger: true })], { ...ctx, unprotected: new Set(["ETH"]) }), []);
 });
