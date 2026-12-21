@@ -57,11 +57,11 @@ export const echecApplies = (source: string | null | undefined): boolean => !/^e
  */
 export const GARDE_ECHEC = { minTrades: 20, keep: 400 } as const;
 export interface GardeEchec { depuis: number; ids: Record<string, number>; n: number; ecart: number; retireLe?: string }
-export interface GardeRow { id: string; ouvert: number; source?: string | null; base: number; echec3: number }
+export interface GardeRow { id: string; ouvert: number; source?: string | null; famille?: string | null; base: number; echec3: number }
 export function gardeEchec(prev: Partial<GardeEchec> | null | undefined, rows: GardeRow[], depuis: number, now: number): GardeEchec & { retirer: boolean } {
   const ids: Record<string, number> = { ...(prev?.ids && typeof prev.ids === "object" ? prev.ids : {}) };
   for (const r of rows) {
-    if (r.id in ids || !(r.ouvert >= depuis) || !echecApplies(r.source) || !Number.isFinite(r.base) || !Number.isFinite(r.echec3)) continue;
+    if (r.id in ids || !(r.ouvert >= depuis) || !echecApplies(r.source) || !echecFamily(r.famille) || !Number.isFinite(r.base) || !Number.isFinite(r.echec3)) continue;
     ids[r.id] = Math.round((r.echec3 - r.base) * 1000) / 1000;
   }
   const kept = Object.fromEntries(Object.entries(ids).slice(-GARDE_ECHEC.keep));
@@ -70,3 +70,9 @@ export function gardeEchec(prev: Partial<GardeEchec> | null | undefined, rows: G
   const retireLe = prev?.retireLe ?? (retirer ? new Date(now).toISOString() : undefined);
   return { depuis, ids: kept, n, ecart, ...(retireLe ? { retireLe } : {}), retirer };
 }
+
+/** S21 (21/12) : familles où le rejeu exit_retro a mesuré la règle (D-K du directeur : funding, volume, squeeze, tendance).
+ *  Les autres (range, ORB, VWAP, rebond, figures…) n'ont aucun trade dans ce rejeu : la règle n'y est pas appliquée.
+ *  Pas de famille = « tendance » (comme sorties.famille dans exitRecord). */
+export const ECHEC_FAMILIES: readonly string[] = ["tendance", "squeeze", "volume", "funding"];
+export const echecFamily = (family: string | null | undefined): boolean => ECHEC_FAMILIES.includes(family ?? "tendance");

@@ -1877,7 +1877,7 @@ async function gardeD_K(rows: { id: string; base: number; r: Record<string, numb
   const prev = (data?.[0] as { value?: Partial<GardeEchec> } | undefined)?.value ?? null;
   if (!cfg.echec && !prev?.retireLe) return { etat: "règle coupée", ...(prev ? { n: prev.n, ecart: prev.ecart } : {}) };
   const by = new Map(all.map((t) => [String(t.id), t]));
-  const gr = rows.flatMap((x) => { const t = by.get(x.id); const ouvert = Number(t?.detail?.sorties?.ouvert); return t && Number.isFinite(x.r.echec3) ? [{ id: x.id, ouvert, source: t.source, base: x.base, echec3: x.r.echec3 }] : []; });
+  const gr = rows.flatMap((x) => { const t = by.get(x.id); const ouvert = Number(t?.detail?.sorties?.ouvert); return t && Number.isFinite(x.r.echec3) ? [{ id: x.id, ouvert, source: t.source, famille: t.detail?.sorties?.famille ?? null /* S21 */, base: x.base, echec3: x.r.echec3 }] : []; });
   const g = gardeEchec(prev, gr, Number(prev?.depuis) > 0 ? Number(prev!.depuis) : now, now);
   const { retirer, ...keep } = g;
   await db.from("app_kv").upsert({ key: "echec_garde", value: keep, updated_at: new Date(now).toISOString() }, { onConflict: "key" });
