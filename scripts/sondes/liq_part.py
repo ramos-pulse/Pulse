@@ -27,9 +27,9 @@ pxc = next(c for c in df.columns if c.lower() in ("px", "price", "mark_px", "fil
 szc = next(c for c in df.columns if c.lower() in ("sz", "size", "fill_sz"))
 df["usd"] = df[pxc].astype(float) * df[szc].astype(float).abs()
 ts = df.timestamp
-df["t"] = pd.to_datetime(ts, unit="ms", utc=True) if np.issubdtype(ts.dtype, np.number) else pd.to_datetime(ts, utc=True)
+df["t"] = pd.to_datetime(ts, unit="ms", utc=True) if pd.api.types.is_numeric_dtype(ts) else pd.to_datetime(ts, utc=True)
 # une liquidation = une ligne par exécution ; on garde les deux côtés éventuels : dédoublonnage par tx_hash+coin+px+sz
-key = [c for c in ("tx_hash", "coin", pxc, szc, "timestamp") if c in df.columns]
+key = ["coin", "trade_id"] if "trade_id" in df.columns else [c for c in ("tx_hash", "coin", pxc, szc, "timestamp") if c in df.columns]
 n0 = len(df); df = df.drop_duplicates(subset=key)
 print(f"   lignes (marchés principaux) : {n0} ; après dédoublonnage : {len(df)} ; du {df.t.min()} au {df.t.max()} ; prix×taille en $ ({pxc}×{szc})")
 print("   méthodes :", df.liquidation_method.value_counts().to_dict())
