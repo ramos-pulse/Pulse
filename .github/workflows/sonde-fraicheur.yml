@@ -1,0 +1,23 @@
+name: Sonde fraicheur Reservoir
+on:
+  push:
+    branches: ['donnees/**']
+permissions:
+  contents: read
+jobs:
+  sonde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: lastModified et dernières tranches
+        run: |
+          R=https://huggingface.co/api/datasets/Hydromancer/hyperliquid-reservoir
+          curl -sf "$R" | jq '{lastModified, sha}'
+          echo "--- dossiers racine"
+          curl -sf "$R/tree/main" | jq -r '.[] | "\(.type) \(.path)"'
+          for d in candles_1m liquidations snapshots fills_perp; do
+            echo "--- $d (3 derniers)"
+            curl -sf "$R/tree/main/$d" | jq -r '[.[] | .path] | sort | .[-3:] | .[]' || echo "absent"
+          done
+          echo "--- 5 derniers commits"
+          curl -sf "$R/commits/main" | jq -r '.[:5][] | "\(.date) \(.title)"' || true
