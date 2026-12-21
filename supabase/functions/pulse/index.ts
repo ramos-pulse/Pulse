@@ -21,7 +21,7 @@ import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
 import { MULTI, SIM_TOUCH, cacheStale, mapLimit, queuePending, resumeNext, resumePin, type Pending, type ResumeState, adoptBasket, applyPlans, cacheBars, fitCount, mergeTail, packCandles, planBasketLoad, simExport, simImport, snapSets, unpackCandles, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
 import { essaiOf, essaiSource, type EssaiCfg } from "./engine/essai.ts";
-import { GATE, demoteStrict, demoted, gateOk, porteModeOf, type PorteMode, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, paperSince, planIdOf, rOfTrade } from "./engine/selection.ts";
+import { GATE, demoteStrict, demoted, gatePassed, porteModeOf, type PorteMode, v1Pick, planRefOf, planSourceOf, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, paperSince, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
 import { BOT1, bot1Agent, tickKinds } from "./engine/bot1.ts";
@@ -370,13 +370,13 @@ const tier = (r: ResearchRow) => (r.live?.confirmed ? 2 : r.live?.failed ? 0 : 1
 const byRank = (a: ResearchRow, b: ResearchRow) => tier(b) - tier(a) || effScore(b) - effScore(a);
 
 async function learnFromBots(): Promise<string[]> {
-  await loadPorte(); // 21/12 : porte v1 ou v2 (abandon rapide en v1)
+  await loadPorte(); // 21/12 : porte v1 ou v2
   const since = new Date(Date.now() - LIVE.days * 86_400_000).toISOString();
   const { data } = await db.from("trades").select("*").gt("created_at", since).limit(5000);
   const by = new Map<number, { pnl: number[]; rs: (number | null)[]; lastAt: string }>();
   // 30/11 : dans l'ordre chronologique (qualité SQN et filtre de courbe de capital sur papier en dépendent)
   for (const t of mergePartials((data ?? []) as TradeRow[]).sort((a, b) => a.created_at.localeCompare(b.created_at))) {
-    const id = planIdOf(t.source);
+    const id = planRefOf(t.source); // 21/12 : « chercheur #id » et « v1 #id » (un plan pris par la porte v1 apprend aussi de ses trades)
     if (id == null || typeof t.pnl_usd !== "number") continue; // seuls les trades clôturés comptent
     const e = by.get(id) ?? { pnl: [], rs: [], lastAt: t.created_at };
     e.pnl.push(t.pnl_usd); e.rs.push(rOfTrade((t as { detail?: unknown }).detail)); if (t.created_at > e.lastAt) e.lastAt = t.created_at;
@@ -393,7 +393,7 @@ async function learnFromBots(): Promise<string[]> {
     const row = rows?.[0] as ResearchRow | undefined;
     if (!row) continue;
     if (!live.demoted && demoteStrict(row) && demoted(e.pnl, e.rs, true)) live.demoted = true; // 20/12 (tour 4) : ligne Actions → −5 R dès le 1er trade, PF < 0,8 dès 15
-    live.failed = liveFailed(live.failed, !!live.demoted, (row.test as { gate?: number } | null)?.gate, PORTE); // 13/12 : nouvelle porte → seul le déclassement retire du réel ; 21/12 : en v1, l'abandon rapide revient
+    live.failed = liveFailed(live.failed, !!live.demoted, (row.test as { gate?: number } | null)?.gate, PORTE === "v1" && !gatePassed({ ...row, live: null })); // 21/12 : plan v1 → abandon rapide d'avant // 13/12 : nouvelle porte → seul le déclassement retire du réel
     if (live.demoted) live.confirmed = false; // déclassé → retiré du réel (une variante proche repasse par le papier)
     const patch: Record<string, unknown> = { live };
     if (live.failed && row.verdict !== "déçue en réel") {
@@ -1003,23 +1003,30 @@ async function loadPorte(): Promise<PorteMode> {
   PORTE = porteModeOf(await db.from("app_kv").select("value").eq("key", "porte_mode").limit(1).then((x) => (x.error ? null : x.data?.[0]?.value ?? null), () => null));
   return PORTE;
 }
+/** 21/12 : vrai si la ligne n'est prise que grâce à la porte v1 (source « v1 #id »). */
+const v1Only = (r: ResearchRow) => PORTE === "v1" && !gatePassed(r);
+const sourceOfRow = (r: ResearchRow) => planSourceOf(r, v1Only(r));
+/** 21/12 : même plan (« chercheur #id » ou « v1 #id »), quelle que soit la porte qui l'a pris. */
+const samePlan = (src: string | undefined, r: ResearchRow) => planRefOf(src) === r.id;
 function qualifies(r: ResearchRow, a: AgentSettings = { aggressive: false, nerve: 1 }): boolean {
   if (r.family === "grille") return false; // 29/11 : la grille est suivie à blanc, jamais tradée en réel pour l'instant
   if (r.kind === "spot" && r.symbol && tooExpensive(r.symbol)) return false; // 29/11 : token trop cher à trader (aller-retour mesuré > 0,5 %)
   // « fraîche » = créée ou re-validée sur des données récentes depuis moins de 10 jours (re-validation chaque semaine)
   const young = Date.now() - Date.parse(r.validated_at ?? r.created_at) < QUALIFY.maxAgeDays * 86_400_000;
   if (!young || r.verdict === "déçue en réel" || r.verdict === "périmée" || r.live?.failed) return false;
-  if (!gateOk(r, PORTE)) return false; // 13/12 : sélection sans hasard ; 21/12 : porte v1 si app_kv « porte_mode » = { mode: "v1" } (décision A de Ramos)
+  const v2 = gatePassed(r);
+  if (!v2 && PORTE !== "v1") return false; // 13/12 : sélection sans hasard ; 21/12 : en porte v1, les règles d'avant le 13/12 (v1Pick, plus bas)
   if (!paperPassed(r) && !vFastTrack(r)) return false; // 28/11 rebond, 30/11 tout réglage douteux : d'abord revérifié sur des données nouvelles avant l'argent réel (sauf « V encadré »)
   if ((r.params as { hours?: string } | null)?.hours === "actives") return false;
   if (r.family === "orb" && (r.params as { session?: string } | null)?.session !== "utc") return false; // ORB Europe / Wall Street : muette le week-end // 24 h/24 demandé : pas de stratégie qui s'arrête la nuit et le week-end
+  if (!v2) return v1Pick(r, a, tempo(r), { qualify: QUALIFY, aggr: QUALIFY_AGGR, soft: EXTRA_SOFT, luck: LUCK.reject, luckAggr: LUCK.rejectAggressive }); // 21/12 : porte v1 (qualifies de 5534ac9^)
   const luck = r.test.luck;
   // 13/12 : mode extra souple coupé (sélection sans hasard) : plus aucun critère assoupli
   if (luck != null && luck > (a.aggressive ? LUCK.rejectAggressive : LUCK.reject)) return false; // probablement de la chance
   const t = tempo(r);
   if (a.nerve === 0 && t > 1) return false;          // calme : pas de stratégie nerveuse
   if (a.nerve === 3 && t < 2) return false;          // très nerveux : seulement des stratégies nerveuses
-  if (!a.aggressive) return (PORTE === "v1" || r.verdict === "prometteuse") /* 21/12 : en v1, gateOk a déjà lu la porte v1 */ && (r.test.trades ?? 0) >= QUALIFY.minTestTrades && (r.test.profitFactor ?? 0) >= QUALIFY.minTestPF
+  if (!a.aggressive) return r.verdict === "prometteuse" && (r.test.trades ?? 0) >= QUALIFY.minTestTrades && (r.test.profitFactor ?? 0) >= QUALIFY.minTestPF
     && (r.test.maxDrawdownPct ?? 99) <= QUALIFY.maxTestDD;
   const Q = QUALIFY_AGGR;
   return (r.verdict === "prometteuse" || r.verdict === "à surveiller") && (r.test.trades ?? 0) >= Q.minTestTrades && (r.test.profitFactor ?? 0) >= Q.minTestPF
@@ -1061,8 +1068,8 @@ const SPOT_PLANS = { max: 10, maxGecko: 3 }; // 28/11 : 10 surveillées (6 aupar
 const riskForm = (r: ResearchRow) => vHalf(r) ? 0.5 /* 30/11 « V encadré » : risque ÷2 jusqu'à 10 trades réels */ : Math.round(Math.min(FORM.max, Math.max(FORM.min, formOf(r.live) * sqnRisk(strategySqn(r).sqn))) * 100) / 100;
 const toSpotPlan = (r: ResearchRow): SpotPlan => ({ symbol: symbolOfRow(r), family: spotFamily(r.family),
   params: r.family === "rsi" ? sanitizeRsi({ ...(r.params as RsiParams), riskPct: 1, naive: false }) : isSetup(r.family) ? sanitizeSetup(r.family, r.params)! : sanitizeTrend(r.params)!,
-  interval: r.interval === "15m" ? "15m" : "1h", source: `chercheur #${r.id} · ${r.market}`, score: effScore(r), confidence: confidenceOf(r), ...(riskForm(r) !== 1 ? { form: riskForm(r) } : {}) });
-const toPerpsPlan = (r: ResearchRow): PerpsPlan => ({ asset: symbolOfRow(r), ...(isSetup(r.family) ? { family: r.family, params: sanitizeSetup(r.family, r.params as SetupParams)! } : { params: sanitizeTrend(r.params) as Params }), interval: r.interval === "15m" ? "15m" : "1h", source: `chercheur #${r.id} · ${r.market}`, score: effScore(r), confidence: confidenceOf(r), ...(riskForm(r) !== 1 ? { form: riskForm(r) } : {}) });
+  interval: r.interval === "15m" ? "15m" : "1h", source: sourceOfRow(r) /* 21/12 : « v1 #id » si pris par la porte v1 seule */, score: effScore(r), confidence: confidenceOf(r), ...(riskForm(r) !== 1 ? { form: riskForm(r) } : {}) });
+const toPerpsPlan = (r: ResearchRow): PerpsPlan => ({ asset: symbolOfRow(r), ...(isSetup(r.family) ? { family: r.family, params: sanitizeSetup(r.family, r.params as SetupParams)! } : { params: sanitizeTrend(r.params) as Params }), interval: r.interval === "15m" ? "15m" : "1h", source: sourceOfRow(r) /* 21/12 : « v1 #id » si pris par la porte v1 seule */, score: effScore(r), confidence: confidenceOf(r), ...(riskForm(r) !== 1 ? { form: riskForm(r) } : {}) });
 /** 13/12 (multi-marché) : un plan du panier trade sur chacun de ses marchés encore listés, avec les règles actuelles (taille, positions max, ligne rouge). */
 const toPerpsPlans = (r: ResearchRow): PerpsPlan[] => multiAssets({ symbol: symbolOfRow(r), test: r.test }, perpsMarkets()).map((asset) => ({ ...toPerpsPlan(r), asset, ...((r.test as { multi?: unknown }).multi ? { multi: 1 as const } : {}) })); // 13/12 tour 2 : multi = 1 position du même côté par heure
 
@@ -1071,12 +1078,14 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   const bots = await readBots();
   const spotCfg = loadConfig(bots.spot.config), perpsCfg = loadPerpsConfig(bots.perps.config);
   if (!spotCfg.autopilot && !perpsCfg.autopilot) return "désactivé";
-  await loadPorte(); // 21/12 (décision A de Ramos) : app_kv « porte_mode »
   // extra souple réglé bot par bot : chaque bot qualifie les stratégies avec SON réglage
   const A0 = agentSettings(bots.spot.config);
-  // 13/12 (sélection sans hasard) : extra souple coupé, plus de repli sur une stratégie non validée
-  const AK = { spot: { ...A0, soft: false }, perps: { ...A0, soft: false } };
-  const A = { ...A0, soft: false };
+  // 13/12 (sélection sans hasard) : extra souple coupé, plus de repli sur une stratégie non validée.
+  // 21/12 (porte v1, décision A de Ramos) : en v1, extra souple et repli reviennent comme avant le 13/12, bot par bot.
+  if (spotCfg.autopilot || perpsCfg.autopilot) await loadPorte();
+  const v1 = PORTE === "v1";
+  const AK = { spot: { ...A0, soft: v1 && spotCfg.extraSoft }, perps: { ...A0, soft: v1 && perpsCfg.extraSoft } };
+  const A = { ...A0, soft: AK.spot.soft || AK.perps.soft };
   const { data } = A.soft ? await db.from("research").select("*").order("score", { ascending: false }).limit(600)
     : await db.from("research").select("*").neq("verdict", "rejetée").order("score", { ascending: false }).limit(300);
   const rows = (data ?? []) as ResearchRow[];
@@ -1088,7 +1097,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   // 30/11 RISQUE MIS LÀ OÙ LA STRATÉGIE EST BONNE : passe-t-elle les critères normaux (extra souple sans effet) ? mérite-t-elle
   // le plancher du cerveau (bonne qualité, pas en perte en réel) ?
   const planRisk = (src: string): { strict?: 1; floor?: number } => {
-    const r = rows.find((x) => src === `chercheur #${x.id} · ${x.market}`); if (!r) return {};
+    const r = rows.find((x) => samePlan(src, x)); if (!r) return {};
     const strict = qualifies(r, { ...AK[r.kind], soft: false }), q = strategySqn(r).sqn;
     const losing = !!r.live && (r.live.trades ?? 0) >= 3 && (r.live.pnlUsd ?? 0) < 0;
     return { ...(strict ? { strict: 1 as const } : {}), ...(q != null && q >= PLAN_RISK.minSqn && q <= SQN.suspect && !losing ? { floor: PLAN_RISK.floor } : {}) };
@@ -1097,13 +1106,21 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   // 6/12 (P1) : jumeaux « déçue en réel » lus à part (pas dans la liste des 300) ; un marché déclassé ne revient pas avant 14 jours
   const tw = await db.from("research").select("id, market, kind, family, interval, verdict, live").eq("verdict", "déçue en réel").limit(1000);
   const twins = (tw.error ? [] : tw.data ?? []) as TwinRow[], nowP = Date.now(), noTwin = (r: ResearchRow) => demotedTwin(r, twins, nowP) == null;
-  let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r) && noTwin(r) && !weakIsolatedVeto(r, rows, PORTE) /* 21/12 : en v1, règle d'avant pour toutes ; 30/11 soir : faible ET isolée → écartée ; 13/12 : jamais pour la nouvelle porte (seul demoted la retire) */).sort(pilotRank(A0, await liveRegimes(), (r) => tv(r).total));
-  // 13/12 : plus de repli « extra souple » quand un bot n'a aucune stratégie validée : il attend
+  let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r) && noTwin(r) && !(v1Only(r) ? weakIsolated(r, rows) : weakIsolatedVeto(r, rows)) /* 21/12 : plan v1 → règle d'avant ; 30/11 soir : faible ET isolée → écartée ; 13/12 : jamais pour la nouvelle porte (seul demoted la retire) */).sort(pilotRank(A0, await liveRegimes(), (r) => tv(r).total));
+  // 13/12 : plus de repli « extra souple » quand un bot n'a aucune stratégie validée : il attend.
+  // 21/12 : en porte v1 seulement, repli d'avant le 13/12 (extra souple : un bot sans stratégie prend les 3 meilleures positives sur le test).
+  if (v1 && A.soft) {
+    for (const kind of ["spot", "perps"] as const) {
+      if (!AK[kind].soft || good.some((r) => r.kind === kind)) continue;
+      const fallback = rows.filter((r) => r.kind === kind && (kind !== "spot" || !SPOT_SCALPING || r.interval === "15m") && softFallbackOk(kind, r.family) /* 10/12 (C2) : ni grille ni squeeze perps */ && r.verdict !== "déçue en réel" && r.verdict !== "périmée" && !r.live?.failed && !r.live?.demoted && noTwin(r) /* 6/12 (P1) */ && paperPassed(r) /* 30/11 : le rodage vaut aussi en extra souple */ && (r.test.returnPct ?? 0) > 0 && (r.test.trades ?? 0) >= 2 && (kind === "spot" || (r.train.profitFactor ?? 0) >= EXTRA_SOFT.minTrainPF)).slice(0, 3);
+      good = [...good, ...fallback];
+    }
+  }
   const changes: string[] = [];
   if (spotCfg.autopilot) {
     const spotRows = good.filter((r) => r.kind === "spot" && (!SPOT_SCALPING || r.interval === "15m")); // 30/11 soir : bot 1 dédié au scalping (15 min seulement)
     // garde les plans actuels encore qualifiés (évite de changer d'avis toutes les 5 minutes), complète avec les meilleurs, 3 tokens max
-    const keep = fresh ? [] : spotRows.filter( /* 28/11 : toute la liste qualifiée (avant : les 10 premières, trop peu pour 10 plans) */(r) => spotCfg.plans.some((p) => p.source === `chercheur #${r.id} · ${r.market}`) && !outclassed(r, spotRows)).map(toSpotPlan);
+    const keep = fresh ? [] : spotRows.filter( /* 28/11 : toute la liste qualifiée (avant : les 10 premières, trop peu pour 10 plans) */(r) => spotCfg.plans.some((p) => samePlan(p.source, r)) && !outclassed(r, spotRows)).map(toSpotPlan);
     const plans = [...keep];
     // 28/11 : jusqu'à 6 stratégies surveillées (2 positions au plus, une par token) ; au plus 2 sur les tokens de la sélection,
     // dont l'historique vient de GeckoTerminal (limité à ~30 appels par minute)
@@ -1127,7 +1144,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   if (perpsCfg.autopilot) {
     // une stratégie par marché (SOL, ETH, BTC) : garde celles encore qualifiées, complète avec les meilleures
     const perpsRows = good.filter((r) => r.kind === "perps");
-    const plans: PerpsPlan[] = fresh ? [] : perpsRows.filter( /* 28/11 : toute la liste qualifiée */(r) => perpsCfg.plans.some((p) => p.source === `chercheur #${r.id} · ${r.market}`) && !outclassed(r, perpsRows)).flatMap(toPerpsPlans);
+    const plans: PerpsPlan[] = fresh ? [] : perpsRows.filter( /* 28/11 : toute la liste qualifiée */(r) => perpsCfg.plans.some((p) => samePlan(p.source, r)) && !outclassed(r, perpsRows)).flatMap(toPerpsPlans);
     { // 30/11 agent trader : une stratégie par marché, et au plus 40 % des places pour une même famille
       const max = onHl() ? PERPS_PLANS_MAX : perpsCfg.maxPositions; /* Hyperliquid : plus de marchés surveillés que de positions possibles */
       const filled = livePlansFirst(perpsRows.flatMap(toPerpsPlans), max, (p) => p.asset, (p) => p.family ?? "tendance", plans); // 11/12 (T-A) : familles papier en dernier
@@ -1143,7 +1160,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
     }
   }
   // 30/11 : journal de l'agent trader (pourquoi chaque stratégie suivie a été choisie), affiché dans l'app
-  const journal = (kind: "spot" | "perps", sources: string[]) => sources.map((src) => { const r = rows.find((x) => src === `chercheur #${x.id} · ${x.market}`); const v = r ? tv(r) : null;
+  const journal = (kind: "spot" | "perps", sources: string[]) => sources.map((src) => { const r = rows.find((x) => samePlan(src, x)); const v = r ? tv(r) : null;
     return { source: src, family: r?.family ?? null, note: v ? Math.round(v.total * 100) / 100 : null, why: (r && vHalf(r) ? "V en réel encadré : rodage sauté (le V marche sur ce marché d'après le statisticien), risque ÷2 jusqu'à 10 trades réels · " : "")
       + (() => { const pr = planRisk(src), soft = kind === "spot" ? loadConfig(fresh2.spot.config).extraSoft : loadPerpsConfig(fresh2.perps.config).extraSoft; // 30/11 : risque expliqué
         return [soft ? (pr.strict ? "passe les critères normaux : pas de ÷2 de l'extra souple" : "ne passe que grâce à l'extra souple : risque ÷2") : "", pr.floor ? `bonne qualité : le cerveau ne descend pas sous ${Math.round(pr.floor * 100)} %` : ""].filter(Boolean).map((x) => x + " · ").join(""); })()
@@ -1308,7 +1325,7 @@ async function weeklyReport(force = false): Promise<string> {
     return `${k === "spot" ? "Bot 1" : "Bot 2"} : ${xs.length} trade(s), ${w} gagnant(s), ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} $ · valeur ${Number(bots[k].last_value_usd ?? 0).toFixed(2)} $`;
   };
   const by = new Map<string, number>();
-  for (const t of closes) { const k = (t.source ?? "autre").replace(/^chercheur #\d+ · /, ""); by.set(k, (by.get(k) ?? 0) + t.pnl_usd!); }
+  for (const t of closes) { const k = (t.source ?? "autre").replace(/^(?:chercheur|v1) #\d+ · /, ""); by.set(k, (by.get(k) ?? 0) + t.pnl_usd!); }
   const ranked = [...by].sort((a, b) => b[1] - a[1]);
   const best = ranked[0], worst = ranked.at(-1);
   const text = `Bilan de la semaine — ${line("spot")} — ${line("perps")}${best && best[1] > 0 ? ` — meilleure : ${best[0]} (+${best[1].toFixed(2)} $)` : ""}${worst && worst[1] < 0 ? ` — pire : ${worst[0]} (${worst[1].toFixed(2)} $)` : ""}`;
@@ -2089,10 +2106,10 @@ async function strategyReport() {
     if (t.created_at > e.last) e.last = t.created_at;
     by.set(key, e);
   }
-  const ids = [...by.values()].map((e) => /chercheur #(\d+)/.exec(e.source)?.[1]).filter(Boolean).map(Number);
+  const ids = [...by.values()].map((e) => planRefOf(e.source)).filter((x): x is number => x != null); // 21/12 : v1 #id aussi
   const { data: rs } = ids.length ? await db.from("research").select("id, family, interval, market").in("id", ids) : { data: [] };
   const fam = new Map(((rs ?? []) as { id: number; family: string; interval: string }[]).map((r) => [r.id, r]));
-  return { since, rows: [...by.values()].map((e) => { const id = Number(/chercheur #(\d+)/.exec(e.source)?.[1]); const r = fam.get(id);
+  return { since, rows: [...by.values()].map((e) => { const id = planRefOf(e.source) ?? NaN; const r = fam.get(id);
     return { ...e, pnl: Math.round((e.gain - e.loss) * 100) / 100, winRate: Math.round((e.wins / e.trades) * 100), profitFactor: e.loss > 0 ? Math.round((e.gain / e.loss) * 100) / 100 : e.gain > 0 ? 99 : 0,
       family: r?.family ?? null, interval: r?.interval ?? null }; }).sort((a, b) => b.pnl - a.pnl), journal: await settingsJournal() };
 }

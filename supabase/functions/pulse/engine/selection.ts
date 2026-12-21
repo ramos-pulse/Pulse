@@ -134,33 +134,76 @@ export const historyMin = (iv: Iv): number => Math.round(HISTORY_BASE[iv] * 0.6)
  * sur 30 trades, avant même le déclassement. Un plan passé par la nouvelle porte (test.gate = GATE.v, papier validé) n'est
  * retiré du réel que par `demoted` ; les lignes de l'ancienne porte gardent l'ancienne règle.
  */
-export const liveFailed = (earlyFail: boolean, isDemoted: boolean, gate: number | undefined, mode: PorteMode = "v2"): boolean =>
-  mode === "v1" || gate !== GATE.v ? earlyFail || isDemoted : isDemoted; // 21/12 : en porte v1, l'abandon rapide d'avant revient
+export const liveFailed = (earlyFail: boolean, isDemoted: boolean, gate: number | undefined, v1Only = false): boolean =>
+  v1Only || gate !== GATE.v ? earlyFail || isDemoted : isDemoted; // 21/12 : un plan pris par la porte v1 garde l'abandon rapide d'avant
 
-/**
- * 21/12 (décision A de Ramos, 06:58, contre l'avis du directeur) : MODE « PORTE V1 ». Réglage app_kv « porte_mode » = { mode: "v1" }
- * ou { mode: "v2" } ; absent, illisible ou autre valeur → v2 (la porte stricte reste le défaut, une faute de frappe ne l'assouplit
- * pas). En v1, le pilote reprend les critères d'avant le 13/12 (VALID et evaluate de 5534ac9^) : au moins 8 trades sur le test,
- * PF test ≥ 1,3, PF entraînement ≥ 1,15, 2 tiers gagnés sur 3 ; ni 50 trades, ni chance v2, ni papier v2. Restent en place :
- * QUALIFY (PF test ≥ 1,3, baisse ≤ 10 %), chance ≤ LUCK.reject, rodage (paperPassed), déclassement −5 R / PF < 0,8 et l'ancien
- * abandon rapide (liveFailed). Le chercheur, la grille (toujours v2) et l'essai ne changent pas. Repasser en v2 = { mode: "v2" }.
- * Note : « train » d'une ligne v2 = 1er tiers seulement (la v1 lisait les 2 premiers) ; la validation (2e tiers) est déjà ≥ 1
- * pour toute ligne non rejetée (judge).
- */
+// ---------------------------------------------------------------------------------------------------
+// 21/12 (décision A de Ramos, 06:58, contre l'avis du directeur) : MODE « PORTE V1 ».
+// app_kv « porte_mode » = "v1" → le pilote choisit les plans du réel avec les règles d'avant le 13/12 (index.ts, qualifies et
+// autopilot de 5534ac9^) ; "v2", absent, illisible ou toute autre valeur → la porte v2 actuelle, inchangée. Le chercheur calcule
+// toujours ses verdicts v2 : on peut revenir en arrière à tout moment. Un plan qui passe la v2 reste « chercheur #id » ; un plan
+// pris SEULEMENT grâce à la v1 porte la source « v1 #id » (stats à part, pas de plan_id) mais compte dans son apprentissage réel
+// (abandon rapide d'avant + déclassement −5 R / PF < 0,8). Les protections du bot (stops, ligne rouge, E-L, S10-S16, essai) ne
+// dépendent pas de ce mode.
 export type PorteMode = "v1" | "v2";
 export const porteModeOf = (kv: unknown): PorteMode =>
   kv === "v1" || (typeof kv === "object" && kv != null && (kv as { mode?: unknown }).mode === "v1") ? "v1" : "v2";
-export const GATE_V1 = { minTestTrades: 8, minTestPF: 1.3, minTrainPF: 1.15, minPeriodsWon: 2 };
-/** « Prometteuse » au sens de la porte v1, relue sur les chiffres déjà enregistrés de la ligne (aucun nouveau calcul). */
-export function v1Promising(r: { verdict: string; train: Record<string, unknown>; test: Record<string, unknown> }): boolean {
-  if (r.verdict !== "prometteuse" && r.verdict !== "à surveiller") return false;
-  const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : 0);
-  return n(r.test.trades) >= GATE_V1.minTestTrades && n(r.test.profitFactor) >= GATE_V1.minTestPF
-    && n(r.train.profitFactor) >= GATE_V1.minTrainPF && n(r.test.periodsWon) >= GATE_V1.minPeriodsWon;
+
+type V1Row = { verdict: string; train: Record<string, unknown>; test: Record<string, unknown>; kind: "spot" | "perps" };
+const num = (x: unknown, d = 0) => (typeof x === "number" && Number.isFinite(x) ? x : d);
+/** Exigences du verdict v1 (research.ts, VALID et evaluate de 5534ac9^). */
+export const VALID_V1 = { minTestTrades: 8, periodMinTrades: 3, periodMinPF: 1.1, promTestPF: 1.3, promTrainPF: 1.15, minPeriodsWon: 2 };
+/**
+ * Verdict v1 relu sur les chiffres déjà enregistrés de la ligne (aucun nouveau calcul) : rejetée si entraînement < 3 trades ou
+ * test < 2, PF entraînement < 1,05 ou PF test < 1 ; prometteuse si PF test ≥ 1,3, PF entraînement ≥ 1,15, test ≥ 8 trades, tiers
+ * du test gagné (≥ 3 trades et PF ≥ 1,1) et 2 tiers gagnés sur 3 ; sinon à surveiller. Écart connu : l'entraînement d'une ligne
+ * v2 = 1er tiers seulement (la v1 lisait les 2 premiers) ; la validation (2e tiers) d'une ligne non rejetée a déjà un PF ≥ 1.
+ */
+export function v1Verdict(r: Pick<V1Row, "verdict" | "train" | "test">): "prometteuse" | "à surveiller" | "rejetée" {
+  if (r.verdict === "périmée" || r.verdict === "déçue en réel") return "rejetée";
+  const tt = num(r.test.trades), tpf = num(r.test.profitFactor), trt = num(r.train.trades), trpf = num(r.train.profitFactor), V = VALID_V1;
+  if (trt < 3 || tt < 2 || trpf < 1.05 || tpf < 1) return "rejetée";
+  const wonTest = tt >= V.periodMinTrades && tpf >= V.periodMinPF;
+  return tpf >= V.promTestPF && trpf >= V.promTrainPF && tt >= V.minTestTrades && wonTest && num(r.test.periodsWon) >= V.minPeriodsWon ? "prometteuse" : "à surveiller";
 }
-/** Porte du pilote selon le mode : v2 = gatePassed (inchangé) ; v1 = v1Promising, jamais pour une ligne échouée ou déclassée. */
-export function gateOk(r: { verdict: string; train: Record<string, unknown>; test: Record<string, unknown>; live?: { failed?: boolean; demoted?: boolean } | null }, mode: PorteMode): boolean {
-  return mode === "v1" ? v1Promising(r) && !r.live?.failed && !r.live?.demoted : gatePassed(r);
+export interface V1Settings { aggressive: boolean; nerve: number; soft?: boolean }
+export interface V1Limits {
+  qualify: { minTestTrades: number; minTestPF: number; maxTestDD: number };
+  aggr: { minTestTrades: number; minTestPF: number; maxTestDD: number; minTrainPF: number };
+  soft: { minTestTrades: number; minTestPF: number; maxTestDD: number; minTrainPF: number };
+  luck: number; luckAggr: number;
+}
+/**
+ * Fin de qualifies() d'avant le 13/12, à l'identique (les contrôles communs — fraîcheur, périmée/déçue/échouée, rodage, heures
+ * actives, ORB hors UTC — restent dans index.ts, avant l'appel). `tempo` = nervosité de la stratégie (index.ts).
+ */
+export function v1Pick(r: V1Row, a: V1Settings, tempo: number, L: V1Limits): boolean {
+  const T = r.test, tt = num(T.trades), tpf = num(T.profitFactor), dd = num(T.maxDrawdownPct, 99), trpf = num(r.train.profitFactor);
+  if (a.soft) { // mode extra souple (risque ÷2 dans les bots pour les plans qui ne passent que grâce à lui : extraSoftMult)
+    if (a.nerve === 0 && tempo > 1) return false; if (a.nerve === 3 && tempo < 2) return false;
+    return tt >= L.soft.minTestTrades && tpf >= L.soft.minTestPF && dd <= L.soft.maxTestDD && (r.kind === "spot" || trpf >= L.soft.minTrainPF);
+  }
+  const luck = typeof T.luck === "number" ? T.luck : null;
+  if (luck != null && luck > (a.aggressive ? L.luckAggr : L.luck)) return false; // probablement de la chance
+  if (a.nerve === 0 && tempo > 1) return false;
+  if (a.nerve === 3 && tempo < 2) return false;
+  const v = v1Verdict(r);
+  if (!a.aggressive) return v === "prometteuse" && tt >= L.qualify.minTestTrades && tpf >= L.qualify.minTestPF && dd <= L.qualify.maxTestDD;
+  return (v === "prometteuse" || v === "à surveiller") && tt >= L.aggr.minTestTrades && tpf >= L.aggr.minTestPF && dd <= L.aggr.maxTestDD && trpf >= L.aggr.minTrainPF;
+}
+/** Id du plan dans la source d'un plan ou d'un trade, qu'il soit « chercheur #id » ou « v1 #id » (pas « essai #id »). */
+export function planRefOf(source: string | null | undefined): number | null {
+  const m = /(?:^|\s)(?:chercheur|v1) #(\d+)/.exec(source ?? "");
+  return m ? Number(m[1]) : null;
+}
+/** Source d'un plan du pilote : « v1 #id · marché » s'il n'est pris que grâce à la porte v1, sinon « chercheur #id · marché ». */
+export const planSourceOf = (r: { id: number; market: string }, v1Only: boolean) => `${v1Only ? "v1" : "chercheur"} #${r.id} · ${r.market}`;
+/** Marque d'un trade : plan_id (porte v2, stats de la porte) ou v1_id (porte v1, stats à part). */
+export function planTag(source: string | null | undefined): { plan_id?: number; v1_id?: number } {
+  const id = planIdOf(source);
+  if (id != null) return { plan_id: id };
+  const v = /(?:^|\s)v1 #(\d+)/.exec(source ?? "");
+  return v ? { v1_id: Number(v[1]) } : {};
 }
 
 // ---------------------------------------------------------------------------------------------------

@@ -8,7 +8,7 @@
 // Sinon le seuil baisserait sans qu'on ait plus d'information.
 
 import { candidateKey, judge, segment, simulate, splitsOf, stampGrid, type Candidate, type EvalContext, type Evaluation, type Market } from "./research.ts";
-import { GATE, HL_MAX_CANDLES, paperOf, planIdOf, type Paper } from "./selection.ts";
+import { GATE, HL_MAX_CANDLES, paperOf, planRefOf, type Paper } from "./selection.ts";
 import type { BacktestResult, Candle } from "./strategy.ts";
 
 export const MULTI = {
@@ -140,7 +140,7 @@ export function affordable<T>(others: readonly T[], count: number, budget: numbe
  * Un plan simple (sans `multi`) n'est jamais bloqué. Clé : id du plan du chercheur (sinon sa source) + côté.
  */
 export type MultiOpen = Record<string, number>;
-const openKey = (plan: { source?: string }, side: string) => { const id = planIdOf(plan.source); return `${id != null ? `#${id}` : plan.source ?? ""}|${side}`; };
+const openKey = (plan: { source?: string }, side: string) => { const id = planRefOf(plan.source); /* 21/12 : « v1 #id » = même plan que « chercheur #id » */ return `${id != null ? `#${id}` : plan.source ?? ""}|${side}`; };
 export function multiBlocked(log: MultiOpen | undefined, plan: { multi?: 1; source?: string }, side: string, now: number): boolean {
   if (plan.multi !== 1) return false;
   const t = log?.[openKey(plan, side)];

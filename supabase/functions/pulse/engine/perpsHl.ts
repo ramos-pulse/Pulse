@@ -20,7 +20,7 @@ import {
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, EDGE_FAMILIES, FAMILY_NAMES, expectedMove, needsFunding, needsOi, needsFundBasket, runnerStop, keepStop, RUNNER, type FundingParams } from "./setups.ts";
-import { planIdOf } from "./selection.ts";
+import { planTag } from "./selection.ts";
 import { ESSAI, essaiActive, essaiRecord, essaiSizing, essaiSync, isEssai } from "./essai.ts";
 import { multiBlocked, multiMark } from "./multimarche.ts";
 import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, snapPush, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, reculR, reculSignal, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
@@ -711,7 +711,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
         if (closeErr) { // 1/12 (directeur + technicien) : l'échec de la fermeture de secours n'est plus avalé en silence
           mine[plan.asset] = pos; // la position reste SUIVIE : stop retenté et sorties logicielles à chaque passage
           admin.addTrade("perps", { action: "open", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: fill.avgPx, reason: sig.reason, source,
-            detail: { pourquoi: pos.why, stop: fillStop, ...(planIdOf(source) != null ? { plan_id: planIdOf(source) } : {}) /* 13/12 : id du plan du chercheur */, strategie: source, levier: lev, plateforme: "Hyperliquid", alerte: "stop et fermeture de secours refusés" } });
+            detail: { pourquoi: pos.why, stop: fillStop, ...planTag(source) /* 21/12 : plan_id (porte v2) ou v1_id (porte v1) */ /* 13/12 : id du plan du chercheur */, strategie: source, levier: lev, plateforme: "Hyperliquid", alerte: "stop et fermeture de secours refusés" } });
           admin.alert?.(`⚠ Bot perps : ${plan.asset} ouvert, stop refusé (${(e as Error).message.slice(0, 80)}) ET fermeture de secours refusée (${closeErr.slice(0, 80)}). Position suivie, stop retenté à chaque passage : vérifie-la sur Hyperliquid.`);
           message = `⚠ ${plan.asset} : stop et fermeture de secours refusés par Hyperliquid, position suivie, stop retenté à chaque passage.`;
           await save(admin, mem, { ...patch, ...mirror(mine), last_message: message });
@@ -720,7 +720,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
         // 20/12 (technicien) : l'aller-retour est inscrit (ouverture + fermeture, résultat réel frais compris) et le marché attend
         // STOP_REFUSED.waitMs. Avant : rien d'inscrit (perte invisible pour le déclassement) et nouvel essai dès la bougie suivante.
         mem.stopRefused = Object.fromEntries([...Object.entries(mem.stopRefused ?? {}).filter(([, t]) => now - t < STOP_REFUSED.waitMs), [plan.asset, now]]);
-        const pid = planIdOf(source) != null ? { plan_id: planIdOf(source) } : {};
+        const pid = planTag(source); // 21/12 : plan_id ou v1_id
         admin.addTrade("perps", { action: "open", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: fill.avgPx, reason: sig.reason, source,
           detail: { pourquoi: pos.why, stop: fillStop, ...pid, strategie: source, levier: lev, plateforme: "Hyperliquid", alerte: "stop refusé, position refermée aussitôt" } });
         const rc = await realizedClose(creds.account, plan.asset, now, { tries: 2 });
@@ -735,7 +735,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       }
       mine[plan.asset] = pos;
       admin.addTrade("perps", { action: "open", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: fill.avgPx, reason: sig.reason, source,
-        detail: { pourquoi: pos.why, stop: fillStop, ...(planIdOf(source) != null ? { plan_id: planIdOf(source) } : {}) /* 13/12 : id du plan du chercheur */, ...((): { stop_atr?: number } => { const k = stopAtr(fill.avgPx, fillStop, sig.atr); return k != null ? { stop_atr: k } : {}; })() /* 6/12 (accord n° 5) */, strategie: source, levier: lev, plateforme: "Hyperliquid", entree_faiseur_pct: Math.round((fill.makerSize / fill.size) * 100),
+        detail: { pourquoi: pos.why, stop: fillStop, ...planTag(source) /* 21/12 : plan_id (porte v2) ou v1_id (porte v1) */ /* 13/12 : id du plan du chercheur */, ...((): { stop_atr?: number } => { const k = stopAtr(fill.avgPx, fillStop, sig.atr); return k != null ? { stop_atr: k } : {}; })() /* 6/12 (accord n° 5) */, strategie: source, levier: lev, plateforme: "Hyperliquid", entree_faiseur_pct: Math.round((fill.makerSize / fill.size) * 100),
           arrivee: price, signal_px: sig.price, ...(el ? { el: { px_signal: el.px, stop_signal: el.stop, attente_min: Math.round((now - el.t) / 60_000) } } : {}) /* 10/12 (P1) : garde-fou E-L */, /* 30/11 analyste des coûts : prix du marché à la décision, et clôture de la bougie du signal */ } });
       mem.signal = `${plan.asset} : ${sig.reason}`;
       await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value,
@@ -766,7 +766,7 @@ function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, 
   const essStop = isEssai(p?.source) && mem.essai ? essaiRecord(mem.essai, whole, admin.essai?.cfg ?? null, Date.now()) : false;
   if (essStop) admin.alert?.(`⚠ Bot perps : essai réel arrêté, somme des trades d'essai ${mem.essai!.pnlUsd.toFixed(2)} $ (plafond −${admin.essai?.cfg?.plafondUsd ?? ESSAI.plafondUsd} $). Plus aucune entrée d'essai.`);
   admin.addTrade("perps", { action: "close", asset: coin, side: p?.side, collateral_usd: (p?.collateralUsd ?? 0) + pnl, price: px, pnl_usd: pnl, reason, source: p?.source,
-    detail: { pourquoi: label(reason), entree: p?.entry, stop: p?.stop, strategie: p?.source, ...(planIdOf(p?.source) != null ? { plan_id: planIdOf(p?.source) } : {}) /* 13/12 */, duree_h: p?.openedAt ? Math.round((Date.now() - p.openedAt) / 360_000) / 10 : null, entree_pourquoi: p?.why, coffre: mem.vault, plateforme: "Hyperliquid", note: "résultat hors financement horaire (funding), qui s'ajoute ou se retire du compte à part",
+    detail: { pourquoi: label(reason), entree: p?.entry, stop: p?.stop, strategie: p?.source, ...planTag(p?.source) /* 13/12 */, duree_h: p?.openedAt ? Math.round((Date.now() - p.openedAt) / 360_000) / 10 : null, entree_pourquoi: p?.why, coffre: mem.vault, plateforme: "Hyperliquid", note: "résultat hors financement horaire (funding), qui s'ajoute ou se retire du compte à part",
       ...(pnlUsd == null ? { estimation: "résultat estimé (exécutions Hyperliquid illisibles)" } : {}),
       ...(isEssai(p?.source) && mem.essai ? { essai: { somme_usd: mem.essai.pnlUsd, trades: mem.essai.trades, plafond_usd: admin.essai?.cfg?.plafondUsd ?? ESSAI.plafondUsd, ...(mem.essai.stoppedAt ? { arret: mem.essai.stoppedAt } : {}) } } : {}),
       ...(p?.regimeFit ? { regime: p.regime, regime_accord: p.regimeFit } : {}), ...exitRecord(p, px), ...(p?.iaP != null ? { ia_p: p.iaP } : {}) } });

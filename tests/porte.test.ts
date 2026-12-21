@@ -1,66 +1,92 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GATE, GATE_V1, gateOk, liveFailed, porteModeOf, v1Promising } from "../supabase/functions/pulse/engine/selection.ts";
+import { readFileSync, readdirSync } from "node:fs";
+import { GATE, VALID_V1, gatePassed, liveFailed, planIdOf, planRefOf, planSourceOf, planTag, porteModeOf, v1Pick, v1Verdict } from "../supabase/functions/pulse/engine/selection.ts";
+import { EXTRA_SOFT } from "../supabase/functions/pulse/engine/strategy.ts";
+import { essaiSource, isEssai } from "../supabase/functions/pulse/engine/essai.ts";
 
-// 21/12 (décision A de Ramos, 06:58) : mode « porte v1 » réglable par app_kv « porte_mode », retour possible en v2.
-const row = (o: { verdict?: string; tt?: number; tpf?: number; trpf?: number; won?: number; gate?: number; luck?: number; paper?: { trades: number; meanPct: number }; live?: { failed?: boolean; demoted?: boolean } } = {}) => ({
-  verdict: o.verdict ?? "à surveiller",
-  train: { profitFactor: o.trpf ?? 1.3 },
-  test: { trades: o.tt ?? 12, profitFactor: o.tpf ?? 1.5, periodsWon: o.won ?? 2, gate: o.gate ?? GATE.v, luck: o.luck ?? 0.4, ...(o.paper ? { paper: o.paper } : {}) },
-  live: o.live ?? null,
+// 21/12 (décision A de Ramos, 06:58) : mode « porte v1 » (app_kv « porte_mode »), retour possible en v2.
+// Limites passées par index.ts (QUALIFY, QUALIFY_AGGR, EXTRA_SOFT, LUCK.reject) : mêmes valeurs qu'avant le 13/12.
+const L = { qualify: { minTestTrades: 5, minTestPF: 1.3, maxTestDD: 10 }, aggr: { minTestTrades: 4, minTestPF: 1.15, maxTestDD: 20, minTrainPF: 1.0 }, soft: EXTRA_SOFT, luck: 0.5, luckAggr: 0.5 };
+const N = { aggressive: false, nerve: 1 };
+const row = (o: { verdict?: string; tt?: number; tpf?: number; dd?: number; trt?: number; trpf?: number; won?: number; luck?: number; paper?: { trades: number; meanPct: number } } = {}) => ({
+  id: 7, market: "Perps AAA", kind: "perps" as const, verdict: o.verdict ?? "à surveiller",
+  train: { trades: o.trt ?? 20, profitFactor: o.trpf ?? 1.3 },
+  test: { trades: o.tt ?? 12, profitFactor: o.tpf ?? 1.5, maxDrawdownPct: o.dd ?? 6, periodsWon: o.won ?? 2, gate: GATE.v, luck: o.luck ?? 0.3, ...(o.paper ? { paper: o.paper } : {}) },
+  live: null,
 });
 
-test("porte_mode : v2 par défaut, v1 seulement si demandé explicitement", () => {
-  assert.equal(porteModeOf(undefined), "v2");
-  assert.equal(porteModeOf(null), "v2");
-  assert.equal(porteModeOf({}), "v2");
-  assert.equal(porteModeOf({ mode: "V1 " }), "v2"); // pas de tolérance : une faute de frappe garde la porte stricte
-  assert.equal(porteModeOf({ mode: "n'importe" }), "v2");
-  assert.equal(porteModeOf({ mode: "v2" }), "v2");
-  assert.equal(porteModeOf({ mode: "v1" }), "v1");
+test("porte_mode : v2 si absent ou autre valeur, v1 seulement pour \"v1\" exact (la migration écrit la chaîne JSON \"v1\")", () => {
+  for (const x of [undefined, null, {}, "V1", " v1", "v2", { mode: "v2" }, 1, true]) assert.equal(porteModeOf(x), "v2");
   assert.equal(porteModeOf("v1"), "v1");
+  assert.equal(porteModeOf({ mode: "v1" }), "v1");
 });
 
-test("porte v1 : critères d'avant le 13/12 (8 trades de test, PF test ≥ 1,3, PF entraînement ≥ 1,15, 2 tiers gagnés)", () => {
-  assert.deepEqual(GATE_V1, { minTestTrades: 8, minTestPF: 1.3, minTrainPF: 1.15, minPeriodsWon: 2 });
-  assert.equal(v1Promising(row()), true);
-  assert.equal(v1Promising(row({ tt: 7 })), false);
-  assert.equal(v1Promising(row({ tpf: 1.29 })), false);
-  assert.equal(v1Promising(row({ trpf: 1.14 })), false);
-  assert.equal(v1Promising(row({ won: 1 })), false);
-  assert.equal(v1Promising(row({ verdict: "rejetée" })), false);
-  assert.equal(v1Promising(row({ verdict: "périmée" })), false);
-  assert.equal(v1Promising(row({ verdict: "déçue en réel" })), false);
-  assert.equal(v1Promising(row({ verdict: "prometteuse" })), true);
+test("v1 laisse passer un plan que la v2 refuse (12 trades de test, pas de papier)", () => {
+  const r = row();
+  assert.equal(gatePassed(r), false, "v2 : refusé (50 trades exigés, papier absent)");
+  assert.equal(v1Pick(r, N, 1, L), true, "v1 : passe");
 });
 
-test("gateOk : v2 = gatePassed inchangé ; v1 = v1Promising, sans papier v2 ni 50 trades", () => {
-  const v1Only = row();                                   // 12 trades de test, pas de papier : refusé en v2, accepté en v1
-  assert.equal(gateOk(v1Only, "v2"), false);
-  assert.equal(gateOk(v1Only, "v1"), true);
-  const v2Full = row({ verdict: "prometteuse", tt: 60, luck: 0.05, paper: { trades: 20, meanPct: 0.1 } });
-  assert.equal(gateOk(v2Full, "v2"), true);
-  assert.equal(gateOk(v2Full, "v1"), true);
+test("verdict v1 relu sur les chiffres enregistrés = règles d'avant le 13/12", () => {
+  assert.deepEqual(VALID_V1, { minTestTrades: 8, periodMinTrades: 3, periodMinPF: 1.1, promTestPF: 1.3, promTrainPF: 1.15, minPeriodsWon: 2 });
+  assert.equal(v1Verdict(row()), "prometteuse");
+  assert.equal(v1Verdict(row({ tt: 7 })), "à surveiller");
+  assert.equal(v1Verdict(row({ tpf: 1.29 })), "à surveiller");
+  assert.equal(v1Verdict(row({ trpf: 1.14 })), "à surveiller");
+  assert.equal(v1Verdict(row({ won: 1 })), "à surveiller");
+  assert.equal(v1Verdict(row({ tpf: 0.99 })), "rejetée");
+  assert.equal(v1Verdict(row({ trpf: 1.04 })), "rejetée");
+  assert.equal(v1Verdict(row({ trt: 2 })), "rejetée");
+  assert.equal(v1Verdict(row({ tt: 1 })), "rejetée");
+  assert.equal(v1Verdict(row({ verdict: "périmée" })), "rejetée");
+  assert.equal(v1Verdict(row({ verdict: "déçue en réel" })), "rejetée");
 });
 
-test("gateOk v1 : toutes les protections du réel restent (échouée ou déclassée = refusée)", () => {
-  assert.equal(gateOk(row({ live: { failed: true } }), "v1"), false);
-  assert.equal(gateOk(row({ live: { demoted: true } }), "v1"), false);
+test("v1Pick : fin de qualifies() d'avant le 13/12 (normal, agressif, extra souple, chance, nervosité)", () => {
+  assert.equal(v1Pick(row({ dd: 10.5 }), N, 1, L), false, "baisse du test > 10 %");
+  assert.equal(v1Pick(row({ luck: 0.6 }), N, 1, L), false, "probablement de la chance");
+  assert.equal(v1Pick(row({ tpf: 1.2 }), N, 1, L), false, "à surveiller : refusé en normal");
+  assert.equal(v1Pick(row({ tpf: 1.2 }), { aggressive: true, nerve: 1 }, 1, L), true, "agressif : à surveiller accepté");
+  assert.equal(v1Pick(row(), { aggressive: false, nerve: 0 }, 2, L), false, "calme : pas de stratégie nerveuse");
+  assert.equal(v1Pick(row(), { aggressive: false, nerve: 3 }, 1, L), false, "très nerveux : seulement les nerveuses");
+  const weak = row({ tt: 3, tpf: 1.0, dd: 20, trpf: 1.0, luck: 0.9 });
+  assert.equal(v1Pick(weak, N, 1, L), false);
+  assert.equal(v1Pick(weak, { ...N, soft: true }, 1, L), true, "extra souple : ≥ 3 trades, PF ≥ 1, baisse ≤ 25 %, PF entraînement ≥ 1 (perps)");
+  assert.equal(v1Pick(row({ tt: 3, tpf: 1.0, dd: 20, trpf: 0.9 }), { ...N, soft: true }, 1, L), false, "perps : jamais une stratégie qui perd à l'entraînement");
 });
 
-test("liveFailed : en v1, l'ancien abandon rapide (PF < 0,8 dès 6 trades) s'ajoute au déclassement ; v2 inchangé", () => {
-  assert.equal(liveFailed(true, false, GATE.v), false);           // v2 : seul le déclassement
-  assert.equal(liveFailed(true, false, GATE.v, "v2"), false);
-  assert.equal(liveFailed(true, false, GATE.v, "v1"), true);      // v1 : jamais plus souple que la v1 d'avant
-  assert.equal(liveFailed(false, true, GATE.v, "v1"), true);
-  assert.equal(liveFailed(false, false, GATE.v, "v1"), false);
+test("sources : « v1 #id » compté pour l'apprentissage, hors plan_id ; « chercheur #id » inchangé ; essai non touché", () => {
+  assert.equal(planSourceOf({ id: 7, market: "Perps AAA" }, true), "v1 #7 · Perps AAA");
+  assert.equal(planSourceOf({ id: 7, market: "Perps AAA" }, false), "chercheur #7 · Perps AAA");
+  assert.equal(planRefOf("v1 #7 · Perps AAA"), 7);
+  assert.equal(planRefOf("chercheur #8 · Perps AAA"), 8);
+  assert.equal(planIdOf("v1 #7 · Perps AAA"), null, "stats de la porte v2 : un trade v1 n'y entre pas");
+  assert.deepEqual(planTag("v1 #7 · Perps AAA"), { v1_id: 7 });
+  assert.deepEqual(planTag("chercheur #8 · Perps AAA"), { plan_id: 8 });
+  for (const s of ["essai #26492 · Perps AAVE", "réglages de l'app", null]) { assert.equal(planRefOf(s), null); assert.deepEqual(planTag(s), {}); }
+  assert.equal(planRefOf(essaiSource(26492, "Perps AAVE")), null, "essai : jamais lu comme plan v1 ou chercheur"); assert.equal(isEssai(planSourceOf({ id: 7, market: "Perps AAA" }, true)), false);
 });
 
-test("weakIsolatedVeto : en porte v1, faible ET isolée est de nouveau écartée (comme avant le 13/12) ; v2 inchangé", async () => {
-  const { weakIsolatedVeto } = await import("../supabase/functions/pulse/engine/trader.ts");
-  const r = { id: 1, market: "Perps AAA", kind: "perps" as const, family: "tendance", verdict: "prometteuse",
-    test: { trades: 60, meanPct: 1, sdPct: 2, gate: GATE.v }, live: { trades: 10, sqn: 0.4 } };
-  assert.equal(weakIsolatedVeto(r, [r]), false);
-  assert.equal(weakIsolatedVeto(r, [r], "v2"), false);
-  assert.equal(weakIsolatedVeto(r, [r], "v1"), true);
+test("liveFailed : plan v1 → abandon rapide d'avant + déclassement ; plan v2 inchangé", () => {
+  assert.equal(liveFailed(true, false, GATE.v), false);
+  assert.equal(liveFailed(true, false, GATE.v, true), true);
+  assert.equal(liveFailed(false, true, GATE.v, true), true);
+  assert.equal(liveFailed(false, false, GATE.v, true), false);
+});
+
+test("migration : création seule de porte_mode = \"v1\", rien d'existant modifié", () => {
+  const dir = "supabase/migrations", f = readdirSync(dir).find((x) => x.includes("porte_mode"));
+  assert.ok(f, "migration porte_mode présente");
+  const sql = readFileSync(`${dir}/${f}`, "utf8").replace(/--.*$/gm, "").toLowerCase();
+  assert.match(sql, /insert into (public\.)?app_kv/);
+  assert.match(sql, /'"v1"'/);
+  assert.match(sql, /on conflict \(key\) do nothing/);
+  assert.doesNotMatch(sql, /\b(update|delete|drop|alter|truncate)\b/);
+});
+
+test("multi : un plan passé de « v1 #id » à « chercheur #id » garde son attente d'une heure (même clé)", async () => {
+  const { multiBlocked, multiMark } = await import("../supabase/functions/pulse/engine/multimarche.ts");
+  const log = multiMark(undefined, { multi: 1, source: "v1 #7 · Panier AAA" }, "long", 1_000);
+  assert.equal(multiBlocked(log, { multi: 1, source: "chercheur #7 · Panier AAA" }, "long", 2_000), true);
 });

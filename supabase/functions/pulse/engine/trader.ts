@@ -124,8 +124,8 @@ export function weakIsolated(r: TraderRow, all: TraderRow[]): boolean {
 /** 13/12 (relecture du directeur, tour 2, correction 3) : une ligne jugée par la nouvelle porte (test.gate === GATE.v) n'est jamais
  *  écartée par weakIsolated : à 10 trades réels, le SQN réel d'un vrai plan (PF 1,3) vaut environ 0,4 et la ferait sauter avant le
  *  déclassement. Seul `demoted` (selection.ts) la retire. Les anciennes lignes gardent la règle. */
-export function weakIsolatedVeto(r: TraderRow, all: TraderRow[], mode: "v1" | "v2" = "v2"): boolean { // 21/12 : en porte v1, la règle d'avant s'applique à toutes les lignes
-  return (mode === "v1" || r.test?.gate !== GATE.v) && weakIsolated(r, all);
+export function weakIsolatedVeto(r: TraderRow, all: TraderRow[]): boolean {
+  return r.test?.gate !== GATE.v && weakIsolated(r, all);
 }
 /** Taille du risque selon la qualité (Tharp : meilleur système = plus de place pour la taille) : ×0,75 à ×1,25. */
 export function sqnRisk(s: number | null): number {
