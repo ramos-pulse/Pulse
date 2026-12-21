@@ -1,0 +1,20 @@
+"""21/12 (collecteur de liquidations en direct) : derniers hash de liquidations « market » des marchés principaux dans Reservoir
+(Hydromancer, CC BY 4.0), pour retrouver le compte qui publie les mises à jour d'oracle (SetGlobalAction). Écrit des HASH de
+transactions seulement (aucune adresse). Usage : python -I scripts/liq_oracle_hashes.py <sortie>"""
+import io, sys, datetime, urllib.request
+import pandas as pd
+RAW = "https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir/resolve/main/liquidations/liquidations_{}.parquet"
+today = datetime.date.today()
+months = [today.strftime("%Y-%m"), (today.replace(day=1) - datetime.timedelta(days=1)).strftime("%Y-%m")]
+for m in months:
+    try:
+        raw = urllib.request.urlopen(RAW.format(m), timeout=300).read()
+    except Exception as e:
+        print(f"{m} : indisponible ({str(e)[:60]})"); continue
+    df = pd.read_parquet(io.BytesIO(raw), columns=["tx_hash", "liquidation_method", "timestamp", "coin"])
+    df = df[(df.liquidation_method == "market") & ~df.coin.astype(str).str.contains(":")]
+    hs = df.sort_values("timestamp").tx_hash.drop_duplicates().tail(12).tolist()
+    if hs:
+        open(sys.argv[1], "w").write("\n".join(hs) + "\n")
+        print(f"{m} : {len(hs)} hash de liquidations market"); sys.exit(0)
+print("aucun hash trouvé"); sys.exit(1)
