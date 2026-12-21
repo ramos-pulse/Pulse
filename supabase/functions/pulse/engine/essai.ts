@@ -9,7 +9,7 @@
  */
 import { HL_RULES, minOrderSize } from "./hyperliquid.ts";
 
-export const ESSAI = { plafondUsd: 3, maxPlafondUsd: 10, feePct: 0.0006 /* frais + glissement réels par côté (~0,06 %) */ };
+export const ESSAI = { plafondUsd: 3, maxPlafondUsd: 10, maxPlans: 8 /* 21/12 (D-L) : 4 → 8, une position d'essai à la fois et −plafond communs inchangés */, feePct: 0.0006 /* frais + glissement réels par côté (~0,06 %) */ };
 
 /** Réglage (app_kv « essai_reel ») : { on, plans: [26492, 29693], plafondUsd: 3, debut: "2026-12-20T17:00:00Z" }. */
 export interface EssaiCfg { on: boolean; plans: number[]; plafondUsd: number; debut: string }
@@ -19,7 +19,7 @@ export interface EssaiState { debut: string; pnlUsd: number; trades: number; sto
 export function essaiOf(raw: unknown): EssaiCfg | null {
   const o = (raw && typeof raw === "object" ? raw : null) as Partial<EssaiCfg> | null;
   if (!o) return null;
-  const plans = Array.isArray(o.plans) ? o.plans.map(Number).filter((x) => Number.isInteger(x) && x > 0).slice(0, 4) : [];
+  const plans = Array.isArray(o.plans) ? o.plans.map(Number).filter((x) => Number.isInteger(x) && x > 0).slice(0, ESSAI.maxPlans) : [];
   const p = Number(o.plafondUsd);
   const debut = typeof o.debut === "string" && Number.isFinite(Date.parse(o.debut)) ? new Date(Date.parse(o.debut)).toISOString() : null;
   if (!plans.length || !debut) return null;
