@@ -1,0 +1,81 @@
+// 21/12 (D-K du directeur, technicien, proposition) : sortie « échec 3 » en réel.
+// Même règle que echec3 du labo des sorties (exitlab.ts) : si le meilleur prix des 3 bougies qui suivent celle de l'entrée
+// n'a pas atteint +0,3 R, on sort (décidé à la clôture de la 3e, sorti au passage suivant).
+// Prix inventés (dépôt public).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { ECHEC, echecDue, echecLate, echecSignal, echecOf } from "../supabase/functions/pulse/engine/echec.ts";
+import { loadPerpsConfig, type Candle } from "../supabase/functions/pulse/engine/strategy.ts";
+import { replay, RETRO_RULES as RULES } from "../supabase/functions/pulse/engine/exitlab.ts";
+
+const H = 3_600_000;
+const E = Date.UTC(2026, 0, 5, 10); // ouverture de la bougie d'entrée
+const k = (i: number, h: number, l: number, c = (h + l) / 2): Candle => ({ t: E + i * H, o: c, h, l, c });
+
+test("D-K : réglage par défaut = 3 bougies, +0,3 R, allumé", () => {
+  assert.deepEqual({ bars: ECHEC.bars, minR: ECHEC.minR }, { bars: 3, minR: 0.3 });
+  assert.equal(loadPerpsConfig({}).echec, true);
+  assert.equal(loadPerpsConfig({ echec: false }).echec, false);
+  assert.equal(echecOf(undefined), true);
+  assert.equal(echecOf("non"), true); // seule la valeur false coupe
+});
+
+test("D-K : jugée seulement après la clôture de la 3e bougie qui suit celle de l'entrée", () => {
+  const opened = E + 20 * 60_000; // entrée à 10:20
+  assert.equal(echecDue(opened, E + 4 * H - 1, "1h"), false); // 13:59 : la 3e bougie (13:00) n'est pas close
+  assert.equal(echecDue(opened, E + 4 * H, "1h"), true);      // 14:00 : close
+  assert.equal(echecDue(undefined, E + 9 * H, "1h"), false);  // date d'entrée inconnue : jamais
+  assert.equal(echecDue(opened, E + 5 * 900_000 - 1, "15m"), false); // bougie d'entrée 10:15, 3e bougie après = 11:00
+  assert.equal(echecDue(opened, E + 5 * 900_000, "15m"), true);
+});
+
+test("D-K : long qui n'a pas atteint +0,3 R → sortie ; qui l'a atteint → on garde", () => {
+  const entry = 1.0, risk = 0.02; // +0,3 R = 1,006
+  const flat = [k(0, 1.004, 0.996), k(1, 1.005, 0.99), k(2, 1.003, 0.992), k(3, 1.0059, 0.995), k(4, 1.02, 1.0)];
+  assert.equal(echecSignal("long", entry, risk, flat, E + 60_000, "1h"), true);
+  const ok = [k(0, 1.004, 0.996), k(1, 1.005, 0.99), k(2, 1.0061, 0.992), k(3, 1.0, 0.995)];
+  assert.equal(echecSignal("long", entry, risk, ok, E + 60_000, "1h"), false);
+});
+
+test("D-K : le plus haut de la bougie d'entrée ne compte pas (comme au labo)", () => {
+  const c = [k(0, 1.05, 0.99), k(1, 1.004, 0.99), k(2, 1.003, 0.99), k(3, 1.002, 0.99)];
+  assert.equal(echecSignal("long", 1.0, 0.02, c, E + 60_000, "1h"), true);
+});
+
+test("D-K : short, le meilleur prix est le plus bas", () => {
+  const entry = 1.0, risk = 0.02; // +0,3 R = 0,994
+  const c = [k(0, 1.0, 0.99), k(1, 1.01, 0.995), k(2, 1.01, 0.9945), k(3, 1.008, 0.996)];
+  assert.equal(echecSignal("short", entry, risk, c, E + 60_000, "1h"), true);
+  const c2 = [k(0, 1.0, 0.99), k(1, 1.01, 0.995), k(2, 1.01, 0.9939), k(3, 1.008, 0.996)];
+  assert.equal(echecSignal("short", entry, risk, c2, E + 60_000, "1h"), false);
+});
+
+test("D-K : donnée manquante → aucune décision (null), jamais de fermeture", () => {
+  const c = [k(0, 1.004, 0.996), k(1, 1.005, 0.99), k(3, 1.0, 0.995)]; // bougie 2 absente
+  assert.equal(echecSignal("long", 1.0, 0.02, c, E + 60_000, "1h"), null);
+  const full = [k(0, 1.0, 0.99), k(1, 1.0, 0.99), k(2, 1.0, 0.99), k(3, 1.0, 0.99)];
+  assert.equal(echecSignal("long", 1.0, undefined, full, E + 60_000, "1h"), null); // risque inconnu
+  assert.equal(echecSignal("long", 1.0, 0, full, E + 60_000, "1h"), null);
+  assert.equal(echecSignal("long", 1.0, 0.02, full, undefined, "1h"), null);
+  assert.equal(echecSignal("long", 1.0, 0.02, [k(0, 1.0, 0.99), k(1, NaN, 0.99), k(2, 1.0, 0.99), k(3, 1.0, 0.99)], E + 60_000, "1h"), null);
+});
+
+test("D-K : même verdict que la règle echec3 du labo des sorties", () => {
+  const rule = RULES.find((r) => r.id === "echec3")!;
+  const t = { side: "long" as const, entry: 1.0, risk: 0.02, kind: "perps" as const, trailAtr: 50 };
+  // 20 bougies plates avant (ATR), entrée à la bougie 20, puis 3 bougies sous +0,3 R, puis une forte hausse
+  const pre = Array.from({ length: 20 }, (_, i): Candle => ({ t: E + (i - 20) * H, o: 1, h: 1.002, l: 0.998, c: 1 }));
+  const post = [k(0, 1.002, 0.998, 1.0), k(1, 1.004, 0.999, 1.002), k(2, 1.005, 0.999, 1.003), k(3, 1.005, 0.999, 1.004), { t: E + 4 * H, o: 1.004, h: 1.06, l: 1.0, c: 1.05 }];
+  const c = [...pre, ...post];
+  const withRule = replay(c, t as never, rule, 10, 20), base = replay(c, t as never, null, 10, 20);
+  assert.ok(Math.abs(withRule - 0.2) < 1e-9, "labo : sortie à l'ouverture de la 4e bougie (+0,2 R)");
+  assert.ok(base > withRule);
+  assert.equal(echecSignal("long", 1.0, 0.02, post, E + 60_000, "1h"), true);
+});
+
+test("D-K : trop tard (position d'avant l'installation, passages manqués) → on garde, sans relire les bougies à chaque minute", () => {
+  const opened = E + 20 * 60_000;
+  assert.equal(echecLate(opened, E + 6 * H - 1, "1h"), false); // jusqu'à 2 bougies de retard : encore jugée
+  assert.equal(echecLate(opened, E + 6 * H, "1h"), true);
+  assert.equal(echecLate(undefined, E, "1h"), true); // date d'entrée inconnue : jamais jugée
+});
