@@ -895,6 +895,9 @@ test("essai (20/12) : réglage lu prudemment, taille = ordre minimum de Hyperliq
   assert.equal(essaiOf({ on: true, plans: [], debut: ESSAI_DEBUT }), null, "sans plan : pas d'essai");
   assert.equal(essaiOf({ on: true, plans: [7], debut: ESSAI_DEBUT, plafondUsd: 50 })!.plafondUsd, 10, "plafond borné à 10 $");
   assert.equal(essaiOf({ plans: [7], debut: ESSAI_DEBUT })!.on, false, "coupé par défaut");
+  // 21/12 (D-L) : 2 squeeze AAVE + 4 tendance 15m = 6 plans, aucun perdu ; au-delà de ESSAI.maxPlans, coupé
+  assert.deepEqual(essaiOf({ on: true, plans: [26492, 29693, 14829, 8813, 6744, 29333], debut: ESSAI_DEBUT })!.plans, [26492, 29693, 14829, 8813, 6744, 29333]);
+  assert.equal(essaiOf({ on: true, plans: [1, 2, 3, 4, 5, 6, 7, 8, 9], debut: ESSAI_DEBUT })!.plans.length, 8);
   const z = essaiSizing(300, 6, 2, 50, 40, 25, 3, 50)!;
   assert.equal(z.coins, minOrderSize(300, 2));
   assert.ok(z.notional >= 10 && z.notional <= 12.01, `valeur minimale (${z.notional} $)`);
