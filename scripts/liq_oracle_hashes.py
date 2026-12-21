@@ -15,7 +15,9 @@ for m in months:
     df = df[~df.coin.astype(str).str.contains(":")].sort_values("timestamp")
     hs = df[df.liquidation_method == "market"].tx_hash.drop_duplicates().tail(12).tolist()
     # 21/12 (backstop) : aussi les derniers `liquidate` → coffres liquidateurs (defaultLiquidator) et leurs émetteurs
-    hb = df[df.liquidation_method == "backstop"].tx_hash.drop_duplicates().tail(12).tolist()
+    # (12 derniers + 12 répartis sur le mois : chaque coffre a son émetteur, la sonde du 21/12 en a vu 4 en décembre)
+    b = df[df.liquidation_method == "backstop"].tx_hash.drop_duplicates()
+    hb = list(dict.fromkeys(b.tail(12).tolist() + b.iloc[::max(1, len(b) // 12)].tolist()))
     if hs:
         open(sys.argv[1], "w").write("\n".join(hs + hb) + "\n")
         print(f"{m} : {len(hs)} hash de liquidations market, {len(hb)} backstop"); sys.exit(0)
