@@ -208,8 +208,10 @@ jobs:
             \if :dol
               create temp table q (coin text, t timestamptz, long_usd double precision, short_usd double precision, n_long int, n_short int);
               \copy q from '/tmp/liq.csv' with (format csv, header true)
+              -- 21/12 (collecteur en direct) : plus de « après la dernière heure en base » : avec le collecteur, la dernière heure est
+              -- récente et Reservoir (publié ~toutes les 2 semaines) ne comblerait plus jamais le trou d'avant. On complète les heures
+              -- absentes ; une heure déjà écrite (direct ou ancien import) est gardée telle quelle.
               insert into hl_liq select * from q
-                where q.t > coalesce((select max(h.t) from hl_liq h where h.coin = q.coin), '-infinity'::timestamptz)
                 on conflict (coin, t) do nothing;
               select count(distinct coin) marches_liq, count(*) heures_liq, to_char(min(t) at time zone 'UTC', 'YYYY-MM-DD') debut_liq from hl_liq;
             \endif

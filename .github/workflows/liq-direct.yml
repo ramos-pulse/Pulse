@@ -1,0 +1,92 @@
+# 21/12 (séance ponctuelle, décision A de Ramos 08:23, technicien) : COLLECTEUR DE LIQUIDATIONS EN DIRECT — PROPOSITION non installée.
+# Source (chasseur, donnees/2026-12-20-liq-direct) : un trade du flux public dont le hash est celui d'une mise à jour d'oracle
+# (SetGlobalAction) est une liquidation au marché. Chaque job écoute ~50 min en segments de ~9,5 min (scripts/liq-direct.ts) ;
+# chaque segment est écrit pendant que le suivant écoute (scripts/liq-direct.sql) : hl_liq_direct (une ligne par exécution),
+# hl_liq_direct_runs (validité), et hl_liq (heures couvertes à ≥ 55 min, on conflict do nothing). Un horaire ne tourne que sur main.
+# Données publiques, IP de GitHub (jamais celle du bot) : aucune clé de trading, aucun ordre, aucun effet sur les bots.
+# Limite : les liquidations « backstop » (~1 % du nombre, ~10 % des dollars, surtout les jours de krach) ne sont pas vues.
+# ARRÊT : désactiver le workflow (Actions → « Liquidations en direct » → Disable workflow), ou supprimer ce fichier sur main.
+name: Liquidations en direct (proposition)
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "durée d'écoute du job, en minutes (10 à 50)"
+        required: false
+        default: "50"
+  schedule:
+    - cron: "*/10 * * * *"   # un job à la fois (concurrency) : le suivant attend et démarre dès la fin du précédent
+concurrency:
+  group: liq-direct
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  ecoute:
+    runs-on: ubuntu-latest
+    timeout-minutes: 58
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+      MINUTES: ${{ inputs.minutes || '50' }}
+    steps:
+      - name: Début
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.62.10
+      - name: Connexion et marchés
+        run: |
+          set -euo pipefail
+          supabase link --project-ref "$PROJECT_REF" --password "$PGPASSWORD" >/dev/null 2>&1 || true
+          URL=$(cat supabase/.temp/pooler-url 2>/dev/null || true)
+          [ -z "$URL" ] && URL="postgresql://postgres.$PROJECT_REF@aws-0-eu-central-1.pooler.supabase.com:5432/postgres"
+          URL=$(echo "$URL" | sed 's/:\[YOUR-PASSWORD\]//')
+          echo "::add-mask::$URL"; echo "URL=$URL" >> "$GITHUB_ENV"
+          T=$(psql "$URL" -X -At -v ON_ERROR_STOP=1 -c "select (to_regclass('public.hl_liq_direct') is not null and to_regclass('public.hl_liq_direct_runs') is not null and to_regclass('public.hl_liq') is not null)::int")
+          [ "$T" = "1" ] || { echo "::error::tables absentes (migration 20261221120000_hl_liq_direct non installée) : rien à faire"; exit 1; }
+          # marchés de Pulse (hl_markets du bot 2), sans les marchés « # » (outcome)
+          COINS=$(psql "$URL" -X -At -v ON_ERROR_STOP=1 -c "select string_agg(m->>'asset', ',' order by n) from app_kv, jsonb_array_elements(value->'markets') with ordinality x(m, n) where key = 'hl_markets' and m->>'asset' not like '#%'")
+          [ -n "$COINS" ] || { echo "::error::aucun marché"; exit 1; }
+          echo "COINS=$COINS" >> "$GITHUB_ENV"; echo "marchés écoutés : $COINS"
+      - name: Compte d'oracle (cache)
+        uses: actions/cache@v4
+        with:
+          path: ~/liq-oracle
+          key: liq-oracle-v1-${{ github.run_id }}
+          restore-keys: liq-oracle-v1-
+      - name: Écoute et écriture
+        run: |
+          set -uo pipefail
+          mkdir -p ~/liq-oracle /tmp/liq
+          O=~/liq-oracle/oracle.txt
+          discover() { # hash Reservoir → txDetails → compte(s) SetGlobalAction ; seul leur NOMBRE est journalisé
+            [ -x /tmp/v/bin/python ] || { python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "pandas>=2.1" "pyarrow>=14"; }
+            /tmp/v/bin/python -I scripts/liq_oracle_hashes.py /tmp/liq/h.txt && \
+              node --experimental-strip-types --no-warnings scripts/liq-direct.ts oracle /tmp/liq/h.txt "$O.new" && mv "$O.new" "$O" && date +%s > ~/liq-oracle/at
+          }
+          AGE=$(( $(date +%s) - $(cat ~/liq-oracle/at 2>/dev/null || echo 0) ))
+          if [ ! -s "$O" ] || [ "$AGE" -gt 86400 ]; then discover || { echo "::error::compte d'oracle introuvable : rien d'écrit"; exit 1; }; fi
+          while read -r a; do [ -n "$a" ] && echo "::add-mask::$a"; done < "$O"
+          END=$(( JOB_START + $(printf '%d' "$MINUTES") * 60 )); [ "$END" -gt $(( JOB_START + 52 * 60 )) ] && END=$(( JOB_START + 52 * 60 ))
+          i=0; bad=0
+          while [ $(( $(date +%s) + 300 )) -le "$END" ]; do
+            i=$((i + 1)); D=/tmp/liq/s$i
+            SEG=$(( (END - $(date +%s)) * 1000 )); [ "$SEG" -gt 570000 ] && SEG=570000
+            SEG_MS=$SEG ORACLE_FILE="$O" node --experimental-strip-types --no-warnings scripts/liq-direct.ts segment "$D" || echo "::warning::segment $i en échec"
+            wait # l'écriture du segment précédent est finie avant de lancer la suivante (ordre des heures garanti)
+            if [ -s "$D/run.json" ]; then
+              ( cd "$D" && psql "$URL" -X -q -At -v run="$(cat run.json)" -f "$GITHUB_WORKSPACE/scripts/liq-direct.sql" | sed 's/^/écrit (segment, heures couvertes, heures hl_liq) : /' ) &
+              if grep -q '"oracle":0' "$D/run.json"; then # le compte d'oracle ne publie plus : on le recherche une fois
+                bad=$((bad + 1)); [ "$bad" -ge 2 ] && { echo "::error::aucune mise à jour d'oracle deux fois de suite : arrêt"; break; }
+                discover || { echo "::error::compte d'oracle introuvable : arrêt"; break; }
+              else bad=0; fi
+            fi
+          done
+          wait
+          echo "segments : $i"
