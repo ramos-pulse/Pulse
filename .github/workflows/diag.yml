@@ -207,6 +207,8 @@ jobs:
           echo "=== RUGCHECK BONK ==="; curl -s https://api.rugcheck.xyz/v1/tokens/DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263/report/summary | head -c 600; echo
           echo "=== RUGCHECK LP ==="; for m in 5KSw6G5P1dwgKLWp31Cj5ie8WGg5YEfUWz7gCxYxJLqh $(curl -s https://api.rugcheck.xyz/v1/stats/recent | jq -r '.[0:3][]?.mint'); do curl -s https://api.rugcheck.xyz/v1/tokens/$m/report | jq -c '{mint, totalMarketLiquidity, lpLockedPct: [.markets[]? | {t: .marketType, lp: .lp.lpLockedPct, usd: .lp.lpLockedUSD, q: .lp.quoteUSD}][0:3], insiders: .graphInsidersDetected, nets: (.insiderNetworks // [] | length), transferFee: .transferFee, rugged}' | head -c 700; echo; sleep 1; done
           echo "=== RUGCHECK NEW ==="; curl -s https://api.rugcheck.xyz/v1/stats/new_tokens | jq -c '.[0:2]' | head -c 600; echo
+          echo "=== PORTE V1 ==="   # 21/12 (technicien) : lignes que le pilote lirait, pour compter les plans de la porte v1 (lecture seule)
+          psql "$URL" -X -At -c "select json_build_object('cfg',(select json_object_agg(kind, json_build_object('extraSoft',config->'extraSoft','researchAggressive',config->'researchAggressive','nerve',config->'nerve','autopilot',config->'autopilot','half',config->'half')) from bot_state),'kv',(select value from app_kv where key='porte_mode'),'rows',(select coalesce(json_agg(x),'[]') from (select id, key, market, kind, family, interval, verdict, params, score, created_at, validated_at, live, json_build_object('trades',train->'trades','profitFactor',train->'profitFactor') train, (test - 'multi' - 'temoin') test from research where verdict <> 'rejetée' order by score desc limit 400) x))" 2>&1 | head -c 900000; echo
       - name: Chiffrement du résultat
         if: always()
         run: |
