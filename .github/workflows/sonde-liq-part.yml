@@ -1,0 +1,33 @@
+name: Sonde part des liquidations vues
+on:
+  push:
+    branches: ['donnees/**']
+permissions:
+  contents: read
+jobs:
+  reservoir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pandas==2.2.3 pyarrow==17.0.0
+      - run: python -I scripts/sondes/liq_part.py
+  direct:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install websockets==13.1 pandas==2.2.3 pyarrow==17.0.0
+      - run: python -I scripts/sondes/liq_direct5.py 1800
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: liq-reperees
+          path: sortie/
+          retention-days: 30
