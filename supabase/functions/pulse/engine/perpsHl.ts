@@ -259,7 +259,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
   if (!(bot.status === "running" || paused)) return "idle";
   const now = Date.now();
   const cfg = loadPerpsConfig(bot.config);
-  const { level, cooled } = coolAggr(effectiveAggr(cfg), mem.brain?.streak), L = AGGR_LEVELS[level]!; // 29/11 : « Normal » après 3 pertes d'affilée
+  const level = effectiveAggr(cfg), cooled = false, L = AGGR_LEVELS[level]!; // 21/12 (Ramos) : plus de retour à « Normal » après des pertes d'affilée ; // 29/11 : « Normal » après 3 pertes d'affilée
   const aggressive = level >= AGGR_AGGRESSIVE;
   const patch: Partial<PerpsRow> = {};
   // 20/12 (décision A) : essai réel à mise minimale (app_kv « essai_reel ») ; état dans la mémoire, remis à zéro à chaque nouveau début
@@ -670,7 +670,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const conv = conviction(plan.score);
       const confidence = riskFactor(plan.confidence) * (plan.form ?? 1) * extraSoftMult(cfg.extraSoft, plan); // 29/11 : × la forme en réel ; 30/11 : extra souple ÷2 seulement pour les stratégies qui ne passent que grâce à lui
       const vol = volScale(c);
-      const wanted = Math.min(L.maxRisk, Math.min(L.maxRisk, riskPerTrade({ ...brain, riskMult: brainMult(brain.riskMult, plan) }) * L.riskMult * conv) /* 30/11 : plancher du cerveau pour une bonne stratégie */ * mult * confidence * vol) * dayLock(mem.dayStartValue, value) * ss.mult; // 29/11 : × cliquet de journée × 3e position du même sens (moitié) // 29/11 : la forme ne dépasse jamais le plafond par trade
+      const wanted = Math.min(L.maxRisk, Math.min(L.maxRisk, riskPerTrade({ ...brain, riskMult: brainMult(1, plan) }) /* 21/12 (Ramos) : plus de risque réduit après des pertes */ * L.riskMult * conv) /* 30/11 : plancher du cerveau pour une bonne stratégie */ * mult * confidence * vol) * dayLock(mem.dayStartValue, value) * ss.mult; // 29/11 : × cliquet de journée × 3e position du même sens (moitié) // 29/11 : la forme ne dépasse jamais le plafond par trade
       const room = L.maxRisk * TOTAL_RISK.perpsMult - openRisk(held, value);
       const T = tradable(value, acct.withdrawable, mem.vault);
       // 13/12 LIGNE ROUGE (a) : capital − 1,5 × risque ouvert − 1,5 × risque de la nouvelle position ≥ seuil (taille réduite ou refus)
