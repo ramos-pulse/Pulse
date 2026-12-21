@@ -21,7 +21,7 @@ import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
 import { MULTI, SIM_TOUCH, cacheStale, mapLimit, queuePending, resumeNext, resumePin, type Pending, type ResumeState, adoptBasket, applyPlans, cacheBars, fitCount, mergeTail, packCandles, planBasketLoad, simExport, simImport, snapSets, unpackCandles, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
 import { essaiOf, essaiSource, type EssaiCfg } from "./engine/essai.ts";
-import { GATE, demoteStrict, demoted, gatePassed, porteModeOf, type PorteMode, v1Pick, planRefOf, planSourceOf, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, paperSince, planIdOf, rOfTrade } from "./engine/selection.ts";
+import { GATE, demoteStrict, demoted, gatePassed, porteModeOf, type PorteMode, v1Pick, planRefOf, planSourceFor, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, paperSince, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
 import { BOT1, bot1Agent, tickKinds } from "./engine/bot1.ts";
@@ -1005,7 +1005,7 @@ async function loadPorte(): Promise<PorteMode> {
 }
 /** 21/12 : vrai si la ligne n'est prise que grâce à la porte v1 (source « v1 #id »). */
 const v1Only = (r: ResearchRow) => PORTE === "v1" && !gatePassed(r);
-const sourceOfRow = (r: ResearchRow) => planSourceOf(r, v1Only(r));
+const sourceOfRow = (r: ResearchRow) => planSourceFor(r); // 21/12 (solutions du jour) : sans PORTE, même résultat pour le pilote et « Appliquer »
 /** 21/12 : même plan (« chercheur #id » ou « v1 #id »), quelle que soit la porte qui l'a pris. */
 const samePlan = (src: string | undefined, r: ResearchRow) => planRefOf(src) === r.id;
 function qualifies(r: ResearchRow, a: AgentSettings = { aggressive: false, nerve: 1 }): boolean {

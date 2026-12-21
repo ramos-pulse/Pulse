@@ -198,6 +198,15 @@ export function planRefOf(source: string | null | undefined): number | null {
 }
 /** Source d'un plan du pilote : « v1 #id · marché » s'il n'est pris que grâce à la porte v1, sinon « chercheur #id · marché ». */
 export const planSourceOf = (r: { id: number; market: string }, v1Only: boolean) => `${v1Only ? "v1" : "chercheur"} #${r.id} · ${r.market}`;
+/**
+ * 21/12 (technicien, solutions du jour) : source d'un plan d'après sa ligne SEULEMENT, jamais d'après le mode global (PORTE d'index.ts).
+ * « Appliquer » à la main ne relisait pas app_kv : sur un worker neuf, PORTE valait "v2" et un plan hors porte v2 recevait un plan_id
+ * (stats de la porte v2 faussées) ; sur un worker déjà servi, le résultat dépendait de la requête précédente. Désormais : porte v2
+ * passée (verdict, hors état réel, comme learnFromBots) → « chercheur #id » ; sinon → « v1 #id » (stats à part). En mode v2, le pilote
+ * ne prend que des lignes qui passent la v2 : rien ne change pour lui.
+ */
+export const planSourceFor = (r: { id: number; market: string; verdict: string; test: Record<string, unknown> }) =>
+  planSourceOf(r, !gatePassed({ verdict: r.verdict, test: r.test, live: null }));
 /** Marque d'un trade : plan_id (porte v2, stats de la porte) ou v1_id (porte v1, stats à part). */
 export function planTag(source: string | null | undefined): { plan_id?: number; v1_id?: number } {
   const id = planIdOf(source);

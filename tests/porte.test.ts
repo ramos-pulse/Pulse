@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { GATE, VALID_V1, gatePassed, liveFailed, planIdOf, planRefOf, planSourceOf, planTag, porteModeOf, v1Pick, v1Verdict } from "../supabase/functions/pulse/engine/selection.ts";
+import { GATE, VALID_V1, gatePassed, liveFailed, planIdOf, planRefOf, planSourceFor, planSourceOf, planTag, porteModeOf, v1Pick, v1Verdict } from "../supabase/functions/pulse/engine/selection.ts";
 import { EXTRA_SOFT } from "../supabase/functions/pulse/engine/strategy.ts";
 import { essaiSource, isEssai } from "../supabase/functions/pulse/engine/essai.ts";
 
@@ -89,4 +89,26 @@ test("multi : un plan passé de « v1 #id » à « chercheur #id » garde son at
   const { multiBlocked, multiMark } = await import("../supabase/functions/pulse/engine/multimarche.ts");
   const log = multiMark(undefined, { multi: 1, source: "v1 #7 · Panier AAA" }, "long", 1_000);
   assert.equal(multiBlocked(log, { multi: 1, source: "chercheur #7 · Panier AAA" }, "long", 2_000), true);
+});
+
+// 21/12 (technicien, solutions du jour) : la source d'un plan ne dépend plus de la variable globale PORTE d'index.ts. « Appliquer »
+// à la main (applyResearch) ne relisait jamais app_kv : sur un worker neuf, PORTE valait "v2" par défaut et un plan hors porte v2
+// recevait « chercheur #id », donc un plan_id compté dans les stats de la porte v2. Règle : « chercheur #id » seulement si la ligne
+// passe la porte v2, sinon « v1 #id » (stats à part), quel que soit le mode et quel que soit le chemin (pilote ou bouton).
+test("source d'un plan : « chercheur » seulement si la porte v2 est passée, sans lire le mode (pilote = bouton Appliquer)", () => {
+  const v2 = row({ verdict: "prometteuse", tt: GATE.minTestTrades, luck: 0.05, paper: { trades: 20, meanPct: 0.1 } });
+  assert.equal(gatePassed(v2), true, "ligne de contrôle : passe la porte v2");
+  assert.equal(planSourceFor(v2), "chercheur #7 · Perps AAA");
+  assert.deepEqual(planTag(planSourceFor(v2)), { plan_id: 7 });
+  const hors = row({ verdict: "prometteuse", tt: 12, luck: 0.3 });
+  assert.equal(gatePassed(hors), false);
+  assert.equal(planSourceFor(hors), "v1 #7 · Perps AAA", "hors porte v2 : jamais de plan_id, même appliqué à la main en mode v2");
+  assert.deepEqual(planTag(planSourceFor(hors)), { v1_id: 7 });
+  assert.equal(planSourceFor({ ...v2, live: { demoted: true } }), "chercheur #7 · Perps AAA", "le label suit le verdict, pas l'état réel (comme learnFromBots)");
+});
+
+test("index.ts : la source des plans passe par planSourceFor (plus de PORTE dans le label), applyResearch compris", () => {
+  const src = readFileSync("supabase/functions/pulse/index.ts", "utf8");
+  assert.match(src, /const sourceOfRow = \(r: ResearchRow\) => planSourceFor\(r\)/);
+  assert.doesNotMatch(src, /planSourceOf\(r, v1Only\(r\)\)/);
 });
