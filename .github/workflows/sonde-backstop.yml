@@ -5,13 +5,28 @@ on:
 permissions:
   contents: read
 jobs:
-  sonde:
+  essai:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: proposition/2026-12-21-backstop
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: pip install pandas==2.2.3 pyarrow==17.0.0
-      - run: python -I scripts/sondes/backstop4.py
+      - name: Essai du collecteur (sans base, sans secret)
+        run: |
+          set -uo pipefail
+          mkdir -p /tmp/liq; O=/tmp/liq/oracle.txt
+          python -I scripts/liq_oracle_hashes.py /tmp/liq/h.txt
+          node --experimental-strip-types --no-warnings scripts/liq-direct.ts oracle /tmp/liq/h.txt "$O"
+          while read -r a; do [ -n "$a" ] && echo "::add-mask::$a"; done < "$O"
+          while read -r _ a; do [ -n "$a" ] && echo "::add-mask::$a"; done < "$O.backstop"
+          echo "lignes du fichier backstop : $(wc -l < $O.backstop) (v = coffres : $(grep -c '^v ' $O.backstop), s = émetteurs : $(grep -c '^s ' $O.backstop))"
+          COINS=BTC,ETH,SOL,HYPE,XRP,DOGE,SUI,AAVE,ENA,LINK SEG_MS=180000 ORACLE_FILE="$O" BACKSTOP_FILE="$O.backstop" node --experimental-strip-types --no-warnings scripts/liq-direct.ts segment /tmp/liq/s1
+          echo "run.json : $(cat /tmp/liq/s1/run.json)"; head -5 /tmp/liq/s1/events.csv
