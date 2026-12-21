@@ -582,7 +582,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
     const posText = held.map((p) => `${p.side === "long" ? "long" : "short"} ${p.key} ${p.live ? `${p.live.pnlPct >= 0 ? "+" : ""}${p.live.pnlPct.toFixed(2)} %` : ""}`).join(", ");
     const essNote = essCfg?.on && mem.essai ? ` · essai ${mem.essai.stoppedAt ? "ARRÊTÉ" : "en cours"} : ${mem.essai.pnlUsd >= 0 ? "+" : ""}${mem.essai.pnlUsd.toFixed(2)} $ / −${essCfg.plafondUsd} $` : ""; // 20/12 (essai) : visible dans l'app et le diagnostic
     const hold = async (msg: string, blocked: string | null = null) => {
-      mem.mindset = mindset(brain, { inPosition: held.length > 0, blocked, goalPct: (value / Number(bot.goal_usd)) * 100 });
+      mem.mindset = mindset({ ...brain, riskMult: 1, streak: Math.max(brain.streak, -2) }, { /* 21/12 (Ramos) : plus de « je réduis mon risque » */ inPosition: held.length > 0, blocked, goalPct: (value / Number(bot.goal_usd)) * 100 });
       await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value, last_message: (message || (held.length ? `${msg} · ${posText}` : msg)) + essNote });
       return "hold";
     };
