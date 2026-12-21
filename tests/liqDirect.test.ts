@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { LIQ_DIRECT, checkFills, coveredHours, eventsCsv, hourly, liqEvents, liquidatedSide, oracleHashes, oracleMaxGap, segmentOk, type HlTrade } from "../supabase/functions/pulse/engine/liqDirect.ts";
+import { LIQ_DIRECT, backstopEvents, backstopSide, checkFills, liquidateRefs, nextFillCursor, coveredHours, eventsCsv, hourly, liqEvents, liquidatedSide, oracleHashes, oracleMaxGap, segmentOk, type HlTrade } from "../supabase/functions/pulse/engine/liqDirect.ts";
 
 const H = 3_600_000, T0 = Date.UTC(2026, 11, 21, 10);
 const hx = (n: number) => "0x" + n.toString(16).padStart(64, "0");
@@ -59,9 +59,9 @@ test("segmentOk : flux coupé, oracle troué ou contrôles faux → segment non 
 
 test("eventsCsv : colonnes de hl_liq_direct, aucune adresse ni hash", () => {
   const csv = eventsCsv(liqEvents([tr({ tid: 1 })], new Set([hx(1)])));
-  assert.equal(csv.split("\n")[0], "coin,tid,time,side,px,sz,usd");
+  assert.equal(csv.split("\n")[0], "coin,tid,time,side,px,sz,usd,method");
   assert.ok(!/0xbuyer|0xseller|0x0+1\b/.test(csv));
-  assert.match(csv, /^AAA,1,2026-12-21T10:00:01\.000Z,short,1\.02,10,/m);
+  assert.match(csv, /^AAA,1,2026-12-21T10:00:01\.000Z,short,1\.02,10,[0-9.]+,market$/m);
 });
 
 test("coveredHours + hourly : seules les heures terminées et couvertes à ≥ 55 min par des segments valables", () => {
@@ -95,4 +95,56 @@ test("écriture SQL et migration : création et insertion seules (on conflict do
 test("script : se charge sans réseau et refuse un mode inconnu", () => {
   const p = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "scripts/liq-direct.ts"], { encoding: "utf8" });
   assert.equal(p.status, 2, p.stderr);
+});
+
+// ─── 21/12 (séance ponctuelle du chasseur, backstop) ─── données inventées, aucune adresse réelle
+const A = (n: number) => "0x" + n.toString(16).padStart(40, "0");
+const fill = (o: Record<string, unknown>) => ({ coin: "AAA", px: "1.02", sz: "10", side: "B", time: T0 + 1_000, tid: 1, dir: "Liquidated Isolated Long", crossed: true, fee: "0.0", liquidation: { markPx: "1.03", method: "backstop" }, ...o });
+
+test("liquidateRefs : coffres (defaultLiquidator) et émetteurs des seules tx liquidate, txDetails ou userDetails, adresses valides", () => {
+  const txs = [
+    { user: A(1), action: { type: "liquidate", user: A(9), defaultLiquidator: A(2).toUpperCase().replace("0X", "0x") } },
+    { user: A(1), action: { type: "liquidate", defaultLiquidator: A(3) } },
+    { user: A(4), action: { type: "SetGlobalAction" } }, { user: "x", action: { type: "liquidate", defaultLiquidator: "pas une adresse" } }, null,
+  ];
+  const r = liquidateRefs({ txs });
+  assert.deepEqual([...r.vaults].sort(), [A(2), A(3)]);
+  assert.deepEqual([...r.senders], [A(1)]);
+  assert.deepEqual([...liquidateRefs({ tx: txs[1] }).vaults], [A(3)]);
+  assert.equal(liquidateRefs({ erreur: 1 }).vaults.size, 0);
+});
+
+test("backstopEvents : champ liquidation backstop + dir « Liquidated » ; côté liquidé lu dans dir (pas dans le sens du coffre)", () => {
+  const ev = backstopEvents([
+    fill({ tid: 1 }), fill({ tid: 1 }) /* lu deux fois */, fill({ tid: 2, side: "A", dir: "Liquidated Cross Short", sz: "-4", px: "0.99" }),
+    fill({ tid: 3, dir: "Close Long", liquidation: null }) /* revente du coffre */, fill({ tid: 4, liquidation: { method: "market" } }),
+    fill({ tid: 5, coin: "xyz:AAA" }), fill({ tid: 6, coin: "ZZZ" }), fill({ tid: 7, px: "0" }), fill({ tid: 8, dir: "Liquidated ?" }),
+    fill({ tid: 9, time: T0 - 1 }) /* avant la fenêtre */, fill({ tid: 10, time: T0 + H }) /* après */,
+  ], new Set(["AAA"]), T0, T0 + H);
+  assert.deepEqual(ev.map((e) => [e.tid, e.side, e.sz, e.method]), [[1, "long", 10, "backstop"], [2, "short", 4, "backstop"]]);
+  assert.ok(Math.abs(ev[0].usd - 10.2) < 1e-9);
+  assert.equal(backstopSide("Liquidated Isolated Long"), "long"); assert.equal(backstopSide("Liquidated Cross Short"), "short");
+  assert.equal(backstopSide("Close Long"), null); assert.equal(backstopSide(undefined), null);
+  assert.deepEqual(backstopEvents({ erreur: 1 }), []);
+  assert.match(eventsCsv(ev), /^AAA,1,2026-12-21T10:00:01\.000Z,long,1\.02,10,[0-9.]+,backstop$/m);
+  assert.ok(!/0x/.test(eventsCsv(ev)), "aucune adresse");
+});
+
+test("nextFillCursor : page pleine → reprise à la dernière heure lue, jamais en arrière ni sur place ; page incomplète → fin", () => {
+  const page = (t: number) => Array.from({ length: 2000 }, (_, i) => ({ time: t + i }));
+  assert.equal(nextFillCursor(page(100), 50), 2099);
+  assert.equal(nextFillCursor(Array.from({ length: 2000 }, () => ({ time: 50 })), 50), 51);
+  assert.equal(nextFillCursor([{ time: 5 }], 0), null);
+  assert.equal(nextFillCursor({ erreur: 1 }, 0), null);
+  assert.equal(LIQ_DIRECT.vaultPollMs, 60_000);
+});
+
+test("backstop : migration en ajout de colonnes seulement, SQL en insertion seule avec method, workflow masque les coffres", () => {
+  const mig = readFileSync("supabase/migrations/20261221150000_hl_liq_direct_backstop.sql", "utf8").replace(/--.*$/gm, "");
+  assert.ok(!/\b(update|delete|drop|truncate|insert|rename)\b/i.test(mig));
+  assert.equal((mig.match(/alter table/gi) ?? []).length, (mig.match(/alter table public\.hl_liq_direct(_runs)?\s+add column if not exists/gi) ?? []).length);
+  const sql = readFileSync("scripts/liq-direct.sql", "utf8");
+  assert.match(sql, /insert into hl_liq_direct \(coin, tid, time, side, px, sz, usd, method\)/);
+  const y = readFileSync(".github/workflows/liq-direct.yml", "utf8");
+  assert.match(y, /BACKSTOP_FILE="\$O\.backstop"/); assert.match(y, /add-mask::\$a"; done < "\$O\.backstop"/);
 });

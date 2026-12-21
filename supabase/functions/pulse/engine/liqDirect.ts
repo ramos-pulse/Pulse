@@ -16,12 +16,14 @@ export const LIQ_DIRECT = {
   minPrecision: 0.8,           // en dessous de 80 % de liquidations confirmées (ou de bons sens) → segment non valable
   checksPerSegment: 3,         // au plus 3 contrôles par segment (userFillsByTime, poids 20 chacun, IP de GitHub)
   hourMinCoveredS: 3_300,      // une heure n'est écrite dans hl_liq que si ≥ 55 min sont couvertes par des segments valables
+  vaultPollMs: 60_000,         // 21/12 (backstop) : exécutions publiques des coffres liquidateurs lues chaque minute
+  vaultMaxPages: 5,            // au plus 5 pages de 2 000 exécutions par coffre et par lecture (le coffre revend beaucoup un jour de krach)
 } as const;
 
 /** Trade du flux public Hyperliquid (canal « trades ») : users = [acheteur, vendeur], gardés en mémoire seulement. */
 export interface HlTrade { coin: string; side: string; px: string | number; sz: string | number; time: number; hash: string; tid: number; users?: [string, string] }
 /** Liquidation repérée. side = côté LIQUIDÉ : un short liquidé rachète (trade « B »), un long liquidé vend (trade « A »). */
-export interface LiqEvent { coin: string; tid: number; time: number; side: "long" | "short"; px: number; sz: number; usd: number }
+export interface LiqEvent { coin: string; tid: number; time: number; side: "long" | "short"; px: number; sz: number; usd: number; method?: "market" | "backstop" }
 
 const ZERO_HASH = /^0x0+$/;
 
@@ -95,9 +97,62 @@ export function segmentOk(s: SegmentStats): { ok: boolean; why: string } {
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
-/** CSV des liquidations (colonnes de la table hl_liq_direct) : aucune adresse, aucun hash. */
+/** CSV des liquidations (colonnes de la table hl_liq_direct) : aucune adresse, aucun hash. method = market (défaut) ou backstop. */
 export function eventsCsv(ev: LiqEvent[]): string {
-  return ["coin,tid,time,side,px,sz,usd", ...ev.map((e) => `${e.coin},${e.tid},${iso(e.time)},${e.side},${e.px},${e.sz},${e.usd}`)].join("\n") + "\n";
+  return ["coin,tid,time,side,px,sz,usd,method", ...ev.map((e) => `${e.coin},${e.tid},${iso(e.time)},${e.side},${e.px},${e.sz},${e.usd},${e.method ?? "market"}`)].join("\n") + "\n";
+}
+
+// ─── 21/12 (séance ponctuelle du chasseur, backstop) ────────────────────────────────────────────────────────────────────────
+// Une liquidation « backstop » n'est pas un trade au hash d'oracle : la position est reprise par un coffre liquidateur
+// (transaction `liquidate`, champ action.defaultLiquidator). Les exécutions publiques du coffre (userFillsByTime, sans clé)
+// portent alors le champ liquidation (méthode backstop) et dir « Liquidated … Long|Short ». Sonde donnees/2026-12-21-backstop
+// (run 50807763239) : 4 coffres en décembre ; 427/427 reprises de Reservoir retrouvées (100 % des dollars), 0 fausse.
+// Les coffres se retrouvent (et se redécouvrent) par les transactions `liquidate` (txDetails, userDetails de l'explorateur).
+
+const ADDR = /^0x[0-9a-fA-F]{40}$/;
+/** Coffres liquidateurs et émetteurs cités par des transactions `liquidate` (réponse txDetails, userDetails, ou liste de tx). */
+export function liquidateRefs(resp: unknown): { vaults: Set<string>; senders: Set<string> } {
+  const r = resp as { tx?: unknown; txs?: unknown } | unknown[];
+  const txs = Array.isArray(r) ? r : Array.isArray((r as { txs?: unknown })?.txs) ? (r as { txs: unknown[] }).txs : (r as { tx?: unknown })?.tx ? [(r as { tx: unknown }).tx] : [];
+  const vaults = new Set<string>(), senders = new Set<string>();
+  for (const t of txs as { user?: unknown; action?: { type?: unknown; defaultLiquidator?: unknown } }[]) {
+    if (t?.action?.type !== "liquidate") continue;
+    const v = t.action.defaultLiquidator;
+    if (typeof v === "string" && ADDR.test(v)) vaults.add(v.toLowerCase());
+    if (typeof t.user === "string" && ADDR.test(t.user)) senders.add(t.user.toLowerCase());
+  }
+  return { vaults, senders };
+}
+
+/** Côté liquidé d'une reprise backstop, lu dans dir (« Liquidated Isolated Long » → long). null si illisible. */
+export const backstopSide = (dir: unknown): "long" | "short" | null =>
+  typeof dir !== "string" || !/^Liquidated\b/.test(dir) ? null : /Long$/.test(dir) ? "long" : /Short$/.test(dir) ? "short" : null;
+
+/**
+ * Reprises backstop parmi les exécutions publiques d'un coffre : champ liquidation de méthode backstop et dir « Liquidated … ».
+ * Marchés de Pulse (si `coins`), pas de marché tiers, fenêtre [t0, t1) si donnée, une fois par (marché, tid).
+ */
+export function backstopEvents(fills: unknown, coins?: Set<string>, t0 = -Infinity, t1 = Infinity): LiqEvent[] {
+  if (!Array.isArray(fills)) return [];
+  const seen = new Set<string>(), out: LiqEvent[] = [];
+  for (const f of fills as { coin?: unknown; px?: unknown; sz?: unknown; time?: unknown; tid?: unknown; dir?: unknown; liquidation?: { method?: unknown } | null }[]) {
+    if (!f || f.liquidation?.method !== "backstop") continue;
+    if (typeof f.coin !== "string" || f.coin.includes(":") || (coins && !coins.has(f.coin))) continue;
+    const side = backstopSide(f.dir), px = Number(f.px), sz = Math.abs(Number(f.sz)), time = Number(f.time), tid = Number(f.tid);
+    if (!side || !(px > 0) || !(sz > 0) || !Number.isFinite(time) || !Number.isFinite(tid) || time < t0 || time >= t1) continue;
+    const k = `${f.coin}|${tid}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ coin: f.coin, tid, time, side, px, sz, usd: px * sz, method: "backstop" });
+  }
+  return out.sort((a, b) => a.time - b.time || a.tid - b.tid);
+}
+
+/** Prochain début de lecture d'un coffre après une page d'exécutions (pages de 2 000 au plus ; jamais en arrière ni sur place). */
+export function nextFillCursor(fills: unknown, start: number): number | null {
+  if (!Array.isArray(fills) || fills.length < 2000) return null;
+  const m = Math.max(...(fills as { time?: unknown }[]).map((f) => Number(f?.time)).filter(Number.isFinite));
+  return Number.isFinite(m) ? Math.max(m, start + 1) : null;
 }
 
 /** Heures (début, ms) couvertes à au moins `minS` secondes par des segments valables, terminées avant `now`. Miroir du SQL du workflow. */

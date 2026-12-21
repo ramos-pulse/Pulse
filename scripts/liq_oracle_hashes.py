@@ -12,9 +12,11 @@ for m in months:
     except Exception as e:
         print(f"{m} : indisponible ({str(e)[:60]})"); continue
     df = pd.read_parquet(io.BytesIO(raw), columns=["tx_hash", "liquidation_method", "timestamp", "coin"])
-    df = df[(df.liquidation_method == "market") & ~df.coin.astype(str).str.contains(":")]
-    hs = df.sort_values("timestamp").tx_hash.drop_duplicates().tail(12).tolist()
+    df = df[~df.coin.astype(str).str.contains(":")].sort_values("timestamp")
+    hs = df[df.liquidation_method == "market"].tx_hash.drop_duplicates().tail(12).tolist()
+    # 21/12 (backstop) : aussi les derniers `liquidate` → coffres liquidateurs (defaultLiquidator) et leurs émetteurs
+    hb = df[df.liquidation_method == "backstop"].tx_hash.drop_duplicates().tail(12).tolist()
     if hs:
-        open(sys.argv[1], "w").write("\n".join(hs) + "\n")
-        print(f"{m} : {len(hs)} hash de liquidations market"); sys.exit(0)
+        open(sys.argv[1], "w").write("\n".join(hs + hb) + "\n")
+        print(f"{m} : {len(hs)} hash de liquidations market, {len(hb)} backstop"); sys.exit(0)
 print("aucun hash trouvé"); sys.exit(1)

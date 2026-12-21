@@ -4,7 +4,8 @@
 # chaque segment est écrit pendant que le suivant écoute (scripts/liq-direct.sql) : hl_liq_direct (une ligne par exécution),
 # hl_liq_direct_runs (validité), et hl_liq (heures couvertes à ≥ 55 min, on conflict do nothing). Un horaire ne tourne que sur main.
 # Données publiques, IP de GitHub (jamais celle du bot) : aucune clé de trading, aucun ordre, aucun effet sur les bots.
-# Limite : les liquidations « backstop » (~1 % du nombre, ~10 % des dollars, surtout les jours de krach) ne sont pas vues.
+# 21/12 (chasseur, backstop) : les reprises « backstop » (~1 % du nombre, ~10 % des dollars, surtout les jours de krach) sont lues
+# dans les exécutions publiques des coffres liquidateurs (userFillsByTime, chaque minute) et écrites avec method = backstop.
 # ARRÊT : désactiver le workflow (Actions → « Liquidations en direct » → Disable workflow), ou supprimer ce fichier sur main.
 name: Liquidations en direct (proposition)
 on:
@@ -68,17 +69,19 @@ jobs:
           discover() { # hash Reservoir → txDetails → compte(s) SetGlobalAction ; seul leur NOMBRE est journalisé
             [ -x /tmp/v/bin/python ] || { python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "pandas>=2.1" "pyarrow>=14"; }
             /tmp/v/bin/python -I scripts/liq_oracle_hashes.py /tmp/liq/h.txt && \
-              node --experimental-strip-types --no-warnings scripts/liq-direct.ts oracle /tmp/liq/h.txt "$O.new" && mv "$O.new" "$O" && date +%s > ~/liq-oracle/at
+              node --experimental-strip-types --no-warnings scripts/liq-direct.ts oracle /tmp/liq/h.txt "$O.new" && mv "$O.new" "$O" && { [ -s "$O.new.backstop" ] && mv "$O.new.backstop" "$O.backstop" || touch "$O.backstop"; } && date +%s > ~/liq-oracle/at
           }
           AGE=$(( $(date +%s) - $(cat ~/liq-oracle/at 2>/dev/null || echo 0) ))
-          if [ ! -s "$O" ] || [ "$AGE" -gt 86400 ]; then discover || { echo "::error::compte d'oracle introuvable : rien d'écrit"; exit 1; }; fi
+          if [ ! -s "$O" ] || [ ! -e "$O.backstop" ] || [ "$AGE" -gt 86400 ]; then discover || { echo "::error::compte d'oracle introuvable : rien d'écrit"; exit 1; }; fi
           while read -r a; do [ -n "$a" ] && echo "::add-mask::$a"; done < "$O"
+          [ -s "$O.backstop" ] || echo "::warning::coffres liquidateurs introuvables : backstop non lu"
+          while read -r _ a; do [ -n "$a" ] && echo "::add-mask::$a"; done < "$O.backstop" 2>/dev/null || true
           END=$(( JOB_START + $(printf '%d' "$MINUTES") * 60 )); [ "$END" -gt $(( JOB_START + 52 * 60 )) ] && END=$(( JOB_START + 52 * 60 ))
           i=0; bad=0
           while [ $(( $(date +%s) + 300 )) -le "$END" ]; do
             i=$((i + 1)); D=/tmp/liq/s$i
             SEG=$(( (END - $(date +%s)) * 1000 )); [ "$SEG" -gt 570000 ] && SEG=570000
-            SEG_MS=$SEG ORACLE_FILE="$O" node --experimental-strip-types --no-warnings scripts/liq-direct.ts segment "$D" || echo "::warning::segment $i en échec"
+            SEG_MS=$SEG ORACLE_FILE="$O" BACKSTOP_FILE="$O.backstop" node --experimental-strip-types --no-warnings scripts/liq-direct.ts segment "$D" || echo "::warning::segment $i en échec"
             wait # l'écriture du segment précédent est finie avant de lancer la suivante (ordre des heures garanti)
             if [ -s "$D/run.json" ]; then
               ( cd "$D" && psql "$URL" -X -q -At -v run="$(cat run.json)" -f "$GITHUB_WORKSPACE/scripts/liq-direct.sql" | sed 's/^/écrit (segment, heures couvertes, heures hl_liq) : /' ) &
