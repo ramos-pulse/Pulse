@@ -134,8 +134,34 @@ export const historyMin = (iv: Iv): number => Math.round(HISTORY_BASE[iv] * 0.6)
  * sur 30 trades, avant même le déclassement. Un plan passé par la nouvelle porte (test.gate = GATE.v, papier validé) n'est
  * retiré du réel que par `demoted` ; les lignes de l'ancienne porte gardent l'ancienne règle.
  */
-export const liveFailed = (earlyFail: boolean, isDemoted: boolean, gate: number | undefined): boolean =>
-  gate === GATE.v ? isDemoted : earlyFail || isDemoted;
+export const liveFailed = (earlyFail: boolean, isDemoted: boolean, gate: number | undefined, mode: PorteMode = "v2"): boolean =>
+  mode === "v1" || gate !== GATE.v ? earlyFail || isDemoted : isDemoted; // 21/12 : en porte v1, l'abandon rapide d'avant revient
+
+/**
+ * 21/12 (décision A de Ramos, 06:58, contre l'avis du directeur) : MODE « PORTE V1 ». Réglage app_kv « porte_mode » = { mode: "v1" }
+ * ou { mode: "v2" } ; absent, illisible ou autre valeur → v2 (la porte stricte reste le défaut, une faute de frappe ne l'assouplit
+ * pas). En v1, le pilote reprend les critères d'avant le 13/12 (VALID et evaluate de 5534ac9^) : au moins 8 trades sur le test,
+ * PF test ≥ 1,3, PF entraînement ≥ 1,15, 2 tiers gagnés sur 3 ; ni 50 trades, ni chance v2, ni papier v2. Restent en place :
+ * QUALIFY (PF test ≥ 1,3, baisse ≤ 10 %), chance ≤ LUCK.reject, rodage (paperPassed), déclassement −5 R / PF < 0,8 et l'ancien
+ * abandon rapide (liveFailed). Le chercheur, la grille (toujours v2) et l'essai ne changent pas. Repasser en v2 = { mode: "v2" }.
+ * Note : « train » d'une ligne v2 = 1er tiers seulement (la v1 lisait les 2 premiers) ; la validation (2e tiers) est déjà ≥ 1
+ * pour toute ligne non rejetée (judge).
+ */
+export type PorteMode = "v1" | "v2";
+export const porteModeOf = (kv: unknown): PorteMode =>
+  kv === "v1" || (typeof kv === "object" && kv != null && (kv as { mode?: unknown }).mode === "v1") ? "v1" : "v2";
+export const GATE_V1 = { minTestTrades: 8, minTestPF: 1.3, minTrainPF: 1.15, minPeriodsWon: 2 };
+/** « Prometteuse » au sens de la porte v1, relue sur les chiffres déjà enregistrés de la ligne (aucun nouveau calcul). */
+export function v1Promising(r: { verdict: string; train: Record<string, unknown>; test: Record<string, unknown> }): boolean {
+  if (r.verdict !== "prometteuse" && r.verdict !== "à surveiller") return false;
+  const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : 0);
+  return n(r.test.trades) >= GATE_V1.minTestTrades && n(r.test.profitFactor) >= GATE_V1.minTestPF
+    && n(r.train.profitFactor) >= GATE_V1.minTrainPF && n(r.test.periodsWon) >= GATE_V1.minPeriodsWon;
+}
+/** Porte du pilote selon le mode : v2 = gatePassed (inchangé) ; v1 = v1Promising, jamais pour une ligne échouée ou déclassée. */
+export function gateOk(r: { verdict: string; train: Record<string, unknown>; test: Record<string, unknown>; live?: { failed?: boolean; demoted?: boolean } | null }, mode: PorteMode): boolean {
+  return mode === "v1" ? v1Promising(r) && !r.live?.failed && !r.live?.demoted : gatePassed(r);
+}
 
 // ---------------------------------------------------------------------------------------------------
 // D-1 (20/12, réunion « points faibles », accord des quatre) : LE TÉMOIN DANS LA PORTE.

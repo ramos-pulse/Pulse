@@ -21,7 +21,7 @@ import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
 import { MULTI, SIM_TOUCH, cacheStale, mapLimit, queuePending, resumeNext, resumePin, type Pending, type ResumeState, adoptBasket, applyPlans, cacheBars, fitCount, mergeTail, packCandles, planBasketLoad, simExport, simImport, snapSets, unpackCandles, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
 import { essaiOf, essaiSource, type EssaiCfg } from "./engine/essai.ts";
-import { GATE, demoteStrict, demoted, gatePassed, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, paperSince, planIdOf, rOfTrade } from "./engine/selection.ts";
+import { GATE, demoteStrict, demoted, gateOk, porteModeOf, type PorteMode, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, paperSince, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
 import { BOT1, bot1Agent, tickKinds } from "./engine/bot1.ts";
@@ -370,6 +370,7 @@ const tier = (r: ResearchRow) => (r.live?.confirmed ? 2 : r.live?.failed ? 0 : 1
 const byRank = (a: ResearchRow, b: ResearchRow) => tier(b) - tier(a) || effScore(b) - effScore(a);
 
 async function learnFromBots(): Promise<string[]> {
+  await loadPorte(); // 21/12 : porte v1 ou v2 (abandon rapide en v1)
   const since = new Date(Date.now() - LIVE.days * 86_400_000).toISOString();
   const { data } = await db.from("trades").select("*").gt("created_at", since).limit(5000);
   const by = new Map<number, { pnl: number[]; rs: (number | null)[]; lastAt: string }>();
@@ -392,7 +393,7 @@ async function learnFromBots(): Promise<string[]> {
     const row = rows?.[0] as ResearchRow | undefined;
     if (!row) continue;
     if (!live.demoted && demoteStrict(row) && demoted(e.pnl, e.rs, true)) live.demoted = true; // 20/12 (tour 4) : ligne Actions → −5 R dès le 1er trade, PF < 0,8 dès 15
-    live.failed = liveFailed(live.failed, !!live.demoted, (row.test as { gate?: number } | null)?.gate); // 13/12 : nouvelle porte → seul le déclassement retire du réel
+    live.failed = liveFailed(live.failed, !!live.demoted, (row.test as { gate?: number } | null)?.gate, PORTE); // 13/12 : nouvelle porte → seul le déclassement retire du réel ; 21/12 : en v1, l'abandon rapide revient
     if (live.demoted) live.confirmed = false; // déclassé → retiré du réel (une variante proche repasse par le papier)
     const patch: Record<string, unknown> = { live };
     if (live.failed && row.verdict !== "déçue en réel") {
@@ -996,13 +997,19 @@ const paperOfRow = (r: ResearchRow) => (r.test as unknown as { paper?: { trades?
  * le nombre d'essais), passée sur papier (PAPER_TRADES trades après sa découverte, frais ×2, gain moyen > 0) et non déclassée en réel
  * peut piloter un bot. Extra souple et mode agressif n'assouplissent plus rien ; « V encadré » ne saute plus le papier.
  */
+/** 21/12 (décision A de Ramos) : mode de la porte, relu dans app_kv « porte_mode » au début de chaque pilote, apprentissage et tableau. Défaut et erreur de lecture : v2. */
+let PORTE: PorteMode = "v2";
+async function loadPorte(): Promise<PorteMode> {
+  PORTE = porteModeOf(await db.from("app_kv").select("value").eq("key", "porte_mode").limit(1).then((x) => (x.error ? null : x.data?.[0]?.value ?? null), () => null));
+  return PORTE;
+}
 function qualifies(r: ResearchRow, a: AgentSettings = { aggressive: false, nerve: 1 }): boolean {
   if (r.family === "grille") return false; // 29/11 : la grille est suivie à blanc, jamais tradée en réel pour l'instant
   if (r.kind === "spot" && r.symbol && tooExpensive(r.symbol)) return false; // 29/11 : token trop cher à trader (aller-retour mesuré > 0,5 %)
   // « fraîche » = créée ou re-validée sur des données récentes depuis moins de 10 jours (re-validation chaque semaine)
   const young = Date.now() - Date.parse(r.validated_at ?? r.created_at) < QUALIFY.maxAgeDays * 86_400_000;
   if (!young || r.verdict === "déçue en réel" || r.verdict === "périmée" || r.live?.failed) return false;
-  if (!gatePassed(r)) return false; // 13/12 : sélection sans hasard (remplace extra souple, mode agressif et « V encadré »)
+  if (!gateOk(r, PORTE)) return false; // 13/12 : sélection sans hasard ; 21/12 : porte v1 si app_kv « porte_mode » = { mode: "v1" } (décision A de Ramos)
   if (!paperPassed(r) && !vFastTrack(r)) return false; // 28/11 rebond, 30/11 tout réglage douteux : d'abord revérifié sur des données nouvelles avant l'argent réel (sauf « V encadré »)
   if ((r.params as { hours?: string } | null)?.hours === "actives") return false;
   if (r.family === "orb" && (r.params as { session?: string } | null)?.session !== "utc") return false; // ORB Europe / Wall Street : muette le week-end // 24 h/24 demandé : pas de stratégie qui s'arrête la nuit et le week-end
@@ -1012,7 +1019,7 @@ function qualifies(r: ResearchRow, a: AgentSettings = { aggressive: false, nerve
   const t = tempo(r);
   if (a.nerve === 0 && t > 1) return false;          // calme : pas de stratégie nerveuse
   if (a.nerve === 3 && t < 2) return false;          // très nerveux : seulement des stratégies nerveuses
-  if (!a.aggressive) return r.verdict === "prometteuse" && (r.test.trades ?? 0) >= QUALIFY.minTestTrades && (r.test.profitFactor ?? 0) >= QUALIFY.minTestPF
+  if (!a.aggressive) return (PORTE === "v1" || r.verdict === "prometteuse") /* 21/12 : en v1, gateOk a déjà lu la porte v1 */ && (r.test.trades ?? 0) >= QUALIFY.minTestTrades && (r.test.profitFactor ?? 0) >= QUALIFY.minTestPF
     && (r.test.maxDrawdownPct ?? 99) <= QUALIFY.maxTestDD;
   const Q = QUALIFY_AGGR;
   return (r.verdict === "prometteuse" || r.verdict === "à surveiller") && (r.test.trades ?? 0) >= Q.minTestTrades && (r.test.profitFactor ?? 0) >= Q.minTestPF
@@ -1064,6 +1071,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   const bots = await readBots();
   const spotCfg = loadConfig(bots.spot.config), perpsCfg = loadPerpsConfig(bots.perps.config);
   if (!spotCfg.autopilot && !perpsCfg.autopilot) return "désactivé";
+  await loadPorte(); // 21/12 (décision A de Ramos) : app_kv « porte_mode »
   // extra souple réglé bot par bot : chaque bot qualifie les stratégies avec SON réglage
   const A0 = agentSettings(bots.spot.config);
   // 13/12 (sélection sans hasard) : extra souple coupé, plus de repli sur une stratégie non validée
@@ -1089,7 +1097,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   // 6/12 (P1) : jumeaux « déçue en réel » lus à part (pas dans la liste des 300) ; un marché déclassé ne revient pas avant 14 jours
   const tw = await db.from("research").select("id, market, kind, family, interval, verdict, live").eq("verdict", "déçue en réel").limit(1000);
   const twins = (tw.error ? [] : tw.data ?? []) as TwinRow[], nowP = Date.now(), noTwin = (r: ResearchRow) => demotedTwin(r, twins, nowP) == null;
-  let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r) && noTwin(r) && !weakIsolatedVeto(r, rows) /* 30/11 soir : faible ET isolée → écartée ; 13/12 : jamais pour la nouvelle porte (seul demoted la retire) */).sort(pilotRank(A0, await liveRegimes(), (r) => tv(r).total));
+  let good = rows.filter((r) => qualifies(r, AK[r.kind]) && noHalf(r) && noTwin(r) && !weakIsolatedVeto(r, rows, PORTE) /* 21/12 : en v1, règle d'avant pour toutes ; 30/11 soir : faible ET isolée → écartée ; 13/12 : jamais pour la nouvelle porte (seul demoted la retire) */).sort(pilotRank(A0, await liveRegimes(), (r) => tv(r).total));
   // 13/12 : plus de repli « extra souple » quand un bot n'a aucune stratégie validée : il attend
   const changes: string[] = [];
   if (spotCfg.autopilot) {
@@ -1208,7 +1216,9 @@ async function researchBoard() {
     readBots(),
   ]);
   const A = agentSettings(bots.spot.config);
+  await loadPorte();
   return {
+    porte: PORTE, // 21/12 : mode de la porte affiché (v1 ou v2)
     trader: await db.from("app_kv").select("value").eq("key", "trader").limit(1).then((x) => x.data?.[0]?.value ?? null, () => null), // 30/11 : journal de l'agent trader
     tested: count ?? 0, lastAt: last?.[0]?.created_at ?? null, settings: { ...A, levels: NERVE_LEVELS, qualify: A.aggressive ? QUALIFY_AGGR : QUALIFY },
     best: ((top ?? []) as ResearchRow[]).sort(byRank).map((r) => ({ ...r, description: describe({ ...r, interval: r.interval === "15m" ? "15m" : "1h" }), qualifies: qualifies(r, A), tempo: tempo(r) })),
