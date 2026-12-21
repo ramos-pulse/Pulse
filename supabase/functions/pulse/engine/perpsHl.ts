@@ -23,7 +23,7 @@ import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, typ
 import { planTag } from "./selection.ts";
 import { ESSAI, essaiActive, essaiRecord, essaiSizing, essaiSync, isEssai } from "./essai.ts";
 import { multiBlocked, multiMark } from "./multimarche.ts";
-import { ECHEC, echecDue, echecLate, echecSignal } from "./echec.ts"; // 21/12 (D-K)
+import { ECHEC, echecApplies, echecDue, echecLate, echecSignal } from "./echec.ts"; // 21/12 (D-K)
 import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, snapPush, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, reculR, reculSignal, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
 
 type Admin = Store;
@@ -479,8 +479,9 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const hitTarget = p.target != null && (p.side === "long" ? price >= p.target : price <= p.target);
       const manual = admin.closeRequests?.has(p.key) ? "fermeture_manuelle" : null; // 29/11 : bouton « Fermer ce trade »
       // 21/12 (D-K) : sortie « échec 3 », jugée une seule fois, à la clôture de la 3e bougie après celle de l'entrée (echec.ts)
-      if (cfg.echec && !p.echec && echecLate(p.openedAt, now, iv)) p.echec = "garder"; // trop tard ou date inconnue : on garde
-      if (cfg.echec && !p.echec && !manual && echecDue(p.openedAt, now, iv)) {
+      const dk = cfg.echec && echecApplies(p.source); // séance 21/12 07:48 : jamais sur une position d'essai
+      if (dk && !p.echec && echecLate(p.openedAt, now, iv)) p.echec = "garder"; // trop tard ou date inconnue : on garde
+      if (dk && !p.echec && !manual && echecDue(p.openedAt, now, iv)) {
         const ce = await getCandles(candles, iv, ECHEC.bars + 8, now).catch(() => []);
         const d = echecSignal(p.side, entry, p.initialRisk, ce, p.openedAt, iv);
         if (d != null) p.echec = d ? "sortir" : "garder"; // null (donnée manquante) : rejugé au passage suivant, jamais de fermeture sur un trou
@@ -488,7 +489,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const exit = manual ?? (isRangePos
         ? ((p.side === "long" ? price <= (p.stop ?? 0) : price >= (p.stop ?? Infinity)) ? (p.runner ? "trailing_stop" : "stop_loss") : hitTarget ? "objectif" : rangeOut)
         : exitCheck({ side: p.side, entry, price, stop: p.stop ?? entry, initialRisk: p.initialRisk ?? entry * 0.03, openedAt: p.openedAt ?? now, interval: iv }, now))
-        ?? (cfg.echec && p.echec === "sortir" ? "echec" : null) // 21/12 (D-K) : retentée tant que la fermeture échoue
+        ?? (dk && p.echec === "sortir" ? "echec" : null) // 21/12 (D-K) : retentée tant que la fermeture échoue
         ?? (reculSignal(p.side, entry, p.initialRisk, p.peak, price, cfg.recul) ? "recul" : null); // 8/12 (P7) : en dernier, après les autres sorties
       if (exit) {
         const tpGone = p.tpOid ? await hlCancel(creds.key, asset, p.tpOid).then(() => true, () => false) : false; // 29/11 : l'objectif faiseur d'abord (sinon il resterait seul)

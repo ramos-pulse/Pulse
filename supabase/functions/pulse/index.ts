@@ -21,6 +21,7 @@ import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
 import { MULTI, SIM_TOUCH, cacheStale, mapLimit, queuePending, resumeNext, resumePin, type Pending, type ResumeState, adoptBasket, applyPlans, cacheBars, fitCount, mergeTail, packCandles, planBasketLoad, simExport, simImport, snapSets, unpackCandles, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
 import { essaiOf, essaiSource, type EssaiCfg } from "./engine/essai.ts";
+import { gardeEchec, GARDE_ECHEC, type GardeEchec } from "./engine/echec.ts"; // 21/12 (D-K)
 import { GATE, demoteStrict, demoted, gatePassed, porteModeOf, type PorteMode, v1Pick, planRefOf, planSourceOf, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, paperSince, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
@@ -1868,16 +1869,35 @@ async function runExitLab(): Promise<string> {
   return `${todo.length} trade(s) étudié(s), ${replayed} rejoué(s)`;
 }
 
+/** 21/12 (D-K, garde-fou du directeur) : écarts appariés echec3 − base des trades ouverts après l'allumage (hors essai), app_kv
+ *  « echec_garde ». Dès 20 trades, somme négative → `echec` coupé dans la config perps (une fois) et alerte. Rien si la règle est coupée. */
+async function gardeD_K(rows: { id: string; base: number; r: Record<string, number> }[], all: { id: number | string; source?: string | null; detail?: { sorties?: SortieRec } | null }[], now: number) {
+  const bots = await readBots(), cfg = loadPerpsConfig(bots.perps.config);
+  const { data } = await db.from("app_kv").select("value").eq("key", "echec_garde").limit(1);
+  const prev = (data?.[0] as { value?: Partial<GardeEchec> } | undefined)?.value ?? null;
+  if (!cfg.echec && !prev?.retireLe) return { etat: "règle coupée", ...(prev ? { n: prev.n, ecart: prev.ecart } : {}) };
+  const by = new Map(all.map((t) => [String(t.id), t]));
+  const gr = rows.flatMap((x) => { const t = by.get(x.id); const ouvert = Number(t?.detail?.sorties?.ouvert); return t && Number.isFinite(x.r.echec3) ? [{ id: x.id, ouvert, source: t.source, base: x.base, echec3: x.r.echec3 }] : []; });
+  const g = gardeEchec(prev, gr, Number(prev?.depuis) > 0 ? Number(prev!.depuis) : now, now);
+  const { retirer, ...keep } = g;
+  await db.from("app_kv").upsert({ key: "echec_garde", value: keep, updated_at: new Date(now).toISOString() }, { onConflict: "key" });
+  if (retirer && cfg.echec) {
+    await setBot("perps", { config: { ...cfg, echec: false } });
+    await pushAll(`Bot perps : sortie « échec 3 » (D-K) retirée automatiquement : écart ${g.ecart} R sur ${g.n} trades, rejeu apparié négatif.`).catch(() => 0);
+  }
+  return { etat: g.retireLe ? `retirée le ${g.retireLe}` : cfg.echec ? "active" : "règle coupée", depuis: new Date(g.depuis).toISOString(), n: g.n, ecart: g.ecart, seuil: GARDE_ECHEC.minTrades };
+}
+
 /** 8/12 (accord « rejeu rétroactif ») : chaque trade fermé du bot 2 (30 j) rejoué une fois sur son intervalle (9/12), base contre AB_RULES.
  *  Papier seulement, clé app_kv `exit_retro` (lignes + comparaison en paires par famille). Quelques trades par cycle. */
 async function runExitRetro(): Promise<string> {
   const { data: kv } = await db.from("app_kv").select("value").eq("key", "exit_retro").limit(1);
   const st = loadRetro((kv?.[0] as { value?: unknown } | undefined)?.value), now = Date.now();
   const seen = new Set([...st.rows.map((x) => x.id), ...st.skip]);
-  const { data, error } = await db.from("trades").select("id, bot, symbol, asset, detail").eq("bot", "perps").not("pnl_usd", "is", null)
+  const { data, error } = await db.from("trades").select("id, bot, symbol, asset, source, detail").eq("bot", "perps").not("pnl_usd", "is", null)
     .gt("created_at", new Date(now - 30 * 86_400_000).toISOString()).order("created_at", { ascending: false }).limit(400);
   if (error) throw new Error(error.message);
-  const all = ((data ?? []) as { id: number | string; symbol?: string | null; asset?: string | null; detail?: { sorties?: SortieRec } | null }[]).filter((t) => t.detail?.sorties?.entree);
+  const all = ((data ?? []) as { id: number | string; symbol?: string | null; asset?: string | null; source?: string | null; detail?: { sorties?: SortieRec } | null }[]).filter((t) => t.detail?.sorties?.entree);
   const todo = retroTodo(all, seen, now);
   // 10/12 (T2 « alléger ») : E1 retiré, BTC n'est plus lu ici
   let added = 0;
@@ -1899,7 +1919,8 @@ async function runExitRetro(): Promise<string> {
     if (row) added++;
   }
   const at = new Date(now).toISOString();
-  const value = { ...loadRetro({ ...st, at }), vue: retroView(st.rows), total: all.length };
+  const garde = await gardeD_K(st.rows, all, now).catch((e) => ({ erreur: String((e as Error).message ?? e).slice(0, 120) })); // 21/12 (D-K) : garde-fou des 20 trades
+  const value = { ...loadRetro({ ...st, at }), vue: retroView(st.rows), total: all.length, garde_echec: garde };
   await db.from("app_kv").upsert({ key: "exit_retro", value, updated_at: at }, { onConflict: "key" });
   return `${added} trade(s) rejoué(s), ${value.rows.length}/${all.length}`;
 }
@@ -2448,7 +2469,8 @@ async function handle(req: Request): Promise<Response> {
       const current = loadPerpsConfig((await readBots()).perps.config);
       const config = loadPerpsConfig({ ...current, aggr: body.aggr ?? current.aggr, maxLev: body.maxLev ?? current.maxLev, bias: body.bias ?? current.bias, redLineUsd: body.redLineUsd ?? current.redLineUsd, // 13/12 : seuil de la ligne rouge (0 = coupée)
         recul: typeof body.recul === "boolean" ? { ...current.recul, on: body.recul, actif: body.recul } : current.recul,
-        echec: typeof body.echec === "boolean" ? body.echec : current.echec }); // 21/12 (D-K) : interrupteur de la sortie « échec 3 », sans réinstaller // 8/12 (P7) : interrupteur sans redéploiement ; 10/12 (T1) : actif = rallumage voulu
+        echec: typeof body.echec === "boolean" ? body.echec : current.echec });
+      if (body.echec === true && !current.echec) await db.from("app_kv").upsert({ key: "echec_garde", value: { depuis: Date.now(), ids: {}, n: 0, ecart: 0 }, updated_at: new Date().toISOString() }, { onConflict: "key" }); // 21/12 (D-K) : rallumée à la main → nouveau garde-fou // 21/12 (D-K) : interrupteur de la sortie « échec 3 », sans réinstaller // 8/12 (P7) : interrupteur sans redéploiement ; 10/12 (T1) : actif = rallumage voulu
       if (body.trend === null) { config.trend = null; config.plan = null; config.plans = []; config.autopilot = false; delete config.source; }
       await setBot("perps", { config });
       await notify(perpsConfigNote(config)); // 6/12 (accord 12) : texte du levier

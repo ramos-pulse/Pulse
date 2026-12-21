@@ -44,3 +44,29 @@ export function echecSignal(side: Side, entry: number, risk: number | undefined,
   }
   return best < minR;
 }
+
+/** Séance du 21/12 07:48 : la règle ne touche jamais une position d'essai (« essai #id », essai A inchangé). */
+export const echecApplies = (source: string | null | undefined): boolean => !/^essai #\d+/.test(source ?? "");
+
+/**
+ * GARDE-FOU exigé par le directeur. Chaque trade du bot 2 OUVERT après l'allumage (hors essai) est compté une fois, avec l'écart
+ * apparié du rejeu exit_retro : R avec la règle (echec3) − R sans la règle (base), mêmes bougies, mêmes frais (aucun) des deux
+ * côtés. On compare deux rejeux et non le réel au rejeu : le résultat réel paie frais et glissement, la base n'en paie pas, et
+ * l'écart serait faussé contre la règle. Dès GARDE_ECHEC.minTrades trades comptés, si la somme des écarts est négative, la règle
+ * est retirée (une seule fois ; index.ts coupe alors `echec` dans la config perps). État visible dans le diag (exit_retro.garde_echec).
+ */
+export const GARDE_ECHEC = { minTrades: 20, keep: 400 } as const;
+export interface GardeEchec { depuis: number; ids: Record<string, number>; n: number; ecart: number; retireLe?: string }
+export interface GardeRow { id: string; ouvert: number; source?: string | null; base: number; echec3: number }
+export function gardeEchec(prev: Partial<GardeEchec> | null | undefined, rows: GardeRow[], depuis: number, now: number): GardeEchec & { retirer: boolean } {
+  const ids: Record<string, number> = { ...(prev?.ids && typeof prev.ids === "object" ? prev.ids : {}) };
+  for (const r of rows) {
+    if (r.id in ids || !(r.ouvert >= depuis) || !echecApplies(r.source) || !Number.isFinite(r.base) || !Number.isFinite(r.echec3)) continue;
+    ids[r.id] = Math.round((r.echec3 - r.base) * 1000) / 1000;
+  }
+  const kept = Object.fromEntries(Object.entries(ids).slice(-GARDE_ECHEC.keep));
+  const vals = Object.values(kept), n = vals.length, ecart = Math.round(vals.reduce((a, x) => a + x, 0) * 1000) / 1000;
+  const retirer = !prev?.retireLe && n >= GARDE_ECHEC.minTrades && ecart < 0;
+  const retireLe = prev?.retireLe ?? (retirer ? new Date(now).toISOString() : undefined);
+  return { depuis, ids: kept, n, ecart, ...(retireLe ? { retireLe } : {}), retirer };
+}

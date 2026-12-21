@@ -79,3 +79,47 @@ test("D-K : trop tard (position d'avant l'installation, passages manqués) → o
   assert.equal(echecLate(opened, E + 6 * H, "1h"), true);
   assert.equal(echecLate(undefined, E, "1h"), true); // date d'entrée inconnue : jamais jugée
 });
+
+// --- Séance ponctuelle du 21/12 07:48 : essai exclu + garde-fou des 20 trades ---
+import { echecApplies, gardeEchec, GARDE_ECHEC } from "../supabase/functions/pulse/engine/echec.ts";
+
+test("D-K : jamais sur une position d'essai (essai A inchangé)", () => {
+  assert.equal(echecApplies("essai #26492 · Perps AAVE"), false);
+  assert.equal(echecApplies("chercheur #12 · Perps SOL"), true);
+  assert.equal(echecApplies("v1 #12 · Perps SOL"), true);
+  assert.equal(echecApplies(undefined), true);
+});
+
+const T0 = Date.UTC(2026, 11, 21, 8);
+const row = (id: number, ouvert: number, base: number, echec3: number, source = "chercheur #1 · Perps X") => ({ id: String(id), ouvert, source, base, echec3 });
+
+test("garde D-K : 20 trades au moins, comptés seulement s'ils sont ouverts après l'allumage, essai exclu", () => {
+  assert.equal(GARDE_ECHEC.minTrades, 20);
+  const rows = [row(1, T0 - 1, 0, -5), row(2, T0 + 1, 0.5, 0.2, "essai #3 · Perps AAVE"),
+    ...Array.from({ length: 19 }, (_, i) => row(10 + i, T0 + 60_000 * (i + 1), 0, -0.1))];
+  const g = gardeEchec(null, rows, T0, T0 + 86_400_000);
+  assert.equal(g.n, 19); // trade 1 (avant) et trade 2 (essai) écartés
+  assert.equal(g.retirer, false); // pas encore 20 trades, même si l'écart est négatif
+  assert.ok(Math.abs(g.ecart - -1.9) < 1e-9);
+});
+
+test("garde D-K : écart négatif sur 20 trades → retrait, une seule fois ; positif → on garde", () => {
+  const neg = Array.from({ length: 20 }, (_, i) => row(i, T0 + 1000 * (i + 1), 0.3, i === 0 ? 1.3 : 0.2)); // +1 −19×0,1 = −0,9
+  const g = gardeEchec(null, neg, T0, T0 + 1);
+  assert.equal(g.n, 20); assert.equal(g.retirer, true); assert.ok(g.retireLe);
+  const g2 = gardeEchec(g, neg, T0, T0 + 2);
+  assert.equal(g2.retirer, false); // déjà retirée : pas de deuxième retrait
+  assert.equal(g2.retireLe, g.retireLe);
+  const pos = Array.from({ length: 20 }, (_, i) => row(i, T0 + 1000 * (i + 1), 0, 0.05));
+  const g3 = gardeEchec(null, pos, T0, T0 + 1);
+  assert.equal(g3.retirer, false); assert.ok(g3.ecart > 0);
+});
+
+test("garde D-K : un trade déjà compté le reste même s'il sort de la fenêtre du rejeu (30 j)", () => {
+  const first = Array.from({ length: 12 }, (_, i) => row(i, T0 + 1000 * (i + 1), 0, -0.1));
+  const g = gardeEchec(null, first, T0, T0 + 1);
+  const later = Array.from({ length: 8 }, (_, i) => row(100 + i, T0 + 9e6 + i, 0, -0.1));
+  const g2 = gardeEchec(g, later, T0, T0 + 2); // les 12 premiers ne sont plus dans les lignes
+  assert.equal(g2.n, 20); assert.equal(g2.retirer, true);
+  assert.equal(gardeEchec(g2, first, T0, T0 + 3).n, 20); // jamais comptés deux fois
+});
