@@ -34,6 +34,12 @@ jobs:
           [ -z "$URL" ] && URL="postgresql://postgres.$PROJECT_REF@aws-0-eu-central-1.pooler.supabase.com:5432/postgres"
           URL=$(echo "$URL" | sed 's/:\[YOUR-PASSWORD\]//')
           q() { psql "$URL" -X -A -F ' | ' -c "$1" 2>&1 | cut -c1-4000; echo; }
+          echo "=== INDEX RESEARCH 22/12 (demandés par Ramos, mode concurrent) ==="
+          # Ajout d'index seulement, sans bloquer la table (le bot continue). Idempotent (if not exists).
+          psql "$URL" -X -q -c "set statement_timeout = 0" -c "create index concurrently if not exists research_created_at on public.research (created_at desc)" 2>&1 | tail -2
+          psql "$URL" -X -q -c "set statement_timeout = 0" -c "create index concurrently if not exists research_market on public.research (product, kind, interval)" 2>&1 | tail -2
+          q "select indexrelid::regclass, indisvalid from pg_index where indrelid = 'public.research'::regclass"
+          q "select pg_size_pretty(pg_database_size(current_database())) base, pg_size_pretty(pg_total_relation_size('public.research')) research, (select reltuples::bigint from pg_class where oid = 'public.research'::regclass) lignes"
           echo "=== CONTROLE DEPLOY ==="
           q "select status_code, coalesce(timed_out,false) as to, count(*) as n, max(created) as dernier from net._http_response where created > now() - interval '24 hours' group by 1,2 order by 3 desc"
           q "select left(coalesce(error_msg,''),120) as err, count(*) from net._http_response where created > now() - interval '24 hours' and (status_code is null or status_code >= 300) group by 1 order by 2 desc limit 5"
