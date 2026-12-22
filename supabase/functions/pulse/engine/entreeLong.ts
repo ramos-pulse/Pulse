@@ -39,8 +39,9 @@ export function elVerdict(p: ElPending, c: Candle[], closedNow: number): { d: El
  * 16/12 : null aussi sous `minFrac` × la distance du signal (px − stop) : un prix retombé près du stop multiplierait la taille
  * (même risque sur une distance minuscule) avec un stop à quelques ticks.
  */
-export function elDist(p: Pick<ElPending, "stop"> & Partial<Pick<ElPending, "px">>, price: number, minFrac = EL.minDistFrac): number | null {
+export function elDist(p: Pick<ElPending, "stop"> & Partial<Pick<ElPending, "px">>, price: number, minFrac = EL.minDistFrac, maxMult = Infinity): number | null {
   const d = price - p.stop, d0 = p.px != null ? p.px - p.stop : 0;
+  if (d0 > 0 && d > maxMult * d0 + 1e-12) return null; // 22/12 (S24) : « pas de poursuite », plafond optionnel (config perps elMax)
   return price > 0 && d > 0 && d >= minFrac * d0 - 1e-12 ? d : null;
 }
 

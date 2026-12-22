@@ -58,3 +58,20 @@ test("E-L branché dans perpsHl : mise en attente des longs AVANT tout ordre, sh
   assert.ok(src.includes("elD ?? Math.abs(sig.price - sig.stop)"), "stop au prix du signal pour l'entrée confirmée");
   assert.ok(EL.on, "E-L en réel (go de Ramos du 10/12)");
 });
+// 22/12 (S24, technicien) : « pas de poursuite ». Une clôture de confirmation très au-dessus du prix du signal élargit la distance
+// au stop (stop gardé au prix du signal) : le bot entrait au sommet d'une bougie verticale. Plafond optionnel `maxMult` × la distance
+// du signal ; absent (Infinity) → comportement inchangé.
+test("E-L : plafond « pas de poursuite » — pas d'entrée au-delà de maxMult × la distance du signal", () => {
+  assert.ok(Math.abs(elDist(P, 1.02)! - 0.03) < 1e-12, "sans plafond : inchangé");
+  assert.equal(elDist(P, 1.02, EL.minDistFrac, 2), null, "0,03 > 2 × 0,01 : refusé");
+  assert.ok(Math.abs(elDist(P, 1.01, EL.minDistFrac, 2)! - 0.02) < 1e-12, "pile 2 × : entrée");
+  assert.ok(Math.abs(elDist(P, 1.005, EL.minDistFrac, 2)! - 0.015) < 1e-12);
+  assert.equal(elDist(P, 0.994, EL.minDistFrac, 2), null, "le plancher de la moitié reste");
+});
+test("E-L : config perps elMax — absent ou invalide → null (aucun plafond), nombre ≥ 1 → gardé", async () => {
+  const { loadPerpsConfig } = await import("../supabase/functions/pulse/engine/strategy.ts");
+  assert.equal(loadPerpsConfig({}).elMax, null);
+  assert.equal(loadPerpsConfig({ elMax: "x" }).elMax, null);
+  assert.equal(loadPerpsConfig({ elMax: 0.5 }).elMax, null, "sous 1 : toute entrée confirmée serait refusée, ignoré");
+  assert.equal(loadPerpsConfig({ elMax: 2 }).elMax, 2);
+});

@@ -2465,11 +2465,11 @@ async function handle(req: Request): Promise<Response> {
       return json({ ok: true, spot, perps });
     }
     if (req.method === "POST" && route === "/api/perps/config") {
-      const body = (await req.json().catch(() => ({}))) as { aggr?: number; maxLev?: number; bias?: number; trend?: null; recul?: boolean; echec?: boolean; redLineUsd?: number };
+      const body = (await req.json().catch(() => ({}))) as { aggr?: number; maxLev?: number; bias?: number; trend?: null; recul?: boolean; echec?: boolean; redLineUsd?: number; elMax?: number | null };
       const current = loadPerpsConfig((await readBots()).perps.config);
       const config = loadPerpsConfig({ ...current, aggr: body.aggr ?? current.aggr, maxLev: body.maxLev ?? current.maxLev, bias: body.bias ?? current.bias, redLineUsd: body.redLineUsd ?? current.redLineUsd, // 13/12 : seuil de la ligne rouge (0 = coupée)
         recul: typeof body.recul === "boolean" ? { ...current.recul, on: body.recul, actif: body.recul } : current.recul,
-        echec: typeof body.echec === "boolean" ? body.echec : current.echec });
+        echec: typeof body.echec === "boolean" ? body.echec : current.echec, elMax: body.elMax === undefined ? current.elMax : body.elMax }); // 22/12 (S24) : null = plafond retiré
       if (body.echec === true && !current.echec) await db.from("app_kv").upsert({ key: "echec_garde", value: { depuis: Date.now(), ids: {}, n: 0, ecart: 0 }, updated_at: new Date().toISOString() }, { onConflict: "key" }); // 21/12 (D-K) : rallumée à la main → nouveau garde-fou // 21/12 (D-K) : interrupteur de la sortie « échec 3 », sans réinstaller // 8/12 (P7) : interrupteur sans redéploiement ; 10/12 (T1) : actif = rallumage voulu
       if (body.trend === null) { config.trend = null; config.plan = null; config.plans = []; config.autopilot = false; delete config.source; }
       await setBot("perps", { config });

@@ -487,7 +487,7 @@ export type PerpsMode = "normal" | "agressif";
 export interface PerpsConfig { mode: PerpsMode; aggr: number; maxLev: number; pilotAggressive: boolean; bias: number; trend: Params | null; source?: string; autopilot: boolean;
   plans: PerpsPlan[]; plan: PerpsPlan | null; // plans : une stratégie par marché (SOL, ETH, BTC) ; plan = la première (compatibilité)
   maxPositions: number; vaultPct: number; partialTp: boolean; extraSoft: boolean; dailyStop: boolean; carousel: boolean; half: boolean; lossPause: boolean;
-  recul: ReculParams; echec: boolean /* 21/12 (D-K) : sortie « échec 3 » (echec.ts), false = coupée */; redLineUsd: number; gridLive: boolean /* 14/12 : grille en réel (grilleReel.ts), coupée par défaut */ } // 13/12 : ligne rouge (ligneRouge.ts) ; 8/12 (P7) : recul depuis le meilleur, en réel // bias : -100 = shorts seulement, 0 = équilibré, +100 = longs seulement
+  recul: ReculParams; echec: boolean /* 21/12 (D-K) : sortie « échec 3 » (echec.ts), false = coupée */; elMax: number | null /* 22/12 (S24) : E-L « pas de poursuite », null = pas de plafond */; redLineUsd: number; gridLive: boolean /* 14/12 : grille en réel (grilleReel.ts), coupée par défaut */ } // 13/12 : ligne rouge (ligneRouge.ts) ; 8/12 (P7) : recul depuis le meilleur, en réel // bias : -100 = shorts seulement, 0 = équilibré, +100 = longs seulement
 
 /** Mode agressif : risque doublé (plafond 3 %), levier jusqu'à x5, perte max 8 %/jour, trade même sans réglage validé. */
 export const AGGRESSIVE = { riskMult: 2, maxRisk: 0.03, maxLeverage: 5, dailyLoss: 0.08 };
@@ -526,7 +526,7 @@ export function loadPerpsConfig(raw: unknown): PerpsConfig {
   return { mode: aggr >= AGGR_AGGRESSIVE ? "agressif" : "normal", aggr, maxLev, pilotAggressive: o.pilotAggressive === true,
     bias: Number.isFinite(bias) ? Math.round(Math.min(100, Math.max(-100, bias))) : 0,
     trend: sanitizeTrend(o.trend), ...(typeof o.source === "string" ? { source: o.source.slice(0, 120) } : {}),
-    autopilot: o.autopilot === true, extraSoft: o.extraSoft === true, dailyStop: o.dailyStop === true, lossPause: o.lossPause !== false, carousel: o.carousel !== false, half: o.half !== false, recul: reculOf(o.recul), echec: echecOf(o.echec), redLineUsd: redLineUsdOf(o.redLineUsd), gridLive: o.gridLive === true, ...plansOf(o), ...protections(o) };
+    autopilot: o.autopilot === true, extraSoft: o.extraSoft === true, dailyStop: o.dailyStop === true, lossPause: o.lossPause !== false, carousel: o.carousel !== false, half: o.half !== false, recul: reculOf(o.recul), echec: echecOf(o.echec), elMax: typeof o.elMax === "number" && Number.isFinite(o.elMax) && o.elMax >= 1 ? o.elMax : null, redLineUsd: redLineUsdOf(o.redLineUsd), gridLive: o.gridLive === true, ...plansOf(o), ...protections(o) };
 }
 
 /** Une stratégie par marché, PERPS_PLANS_MAX au maximum. Reprend l'ancien champ `plan` s'il n'y a pas encore de liste. */

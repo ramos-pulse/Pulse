@@ -68,3 +68,18 @@ test("rejeu : bougies 4 h complètes seulement, résumé par famille et plans du
   const p = plansFrom([{ market: "hl:ETH", family: "funding", params: { level: 0.00004, stopAtr: 2, hold: 16 }, interval: "1h" }, { asset: "X", family: "grille", params: {} }]);
   assert.equal(p.length, 1); assert.equal(p[0]!.asset, "ETH");
 });
+
+// 22/12 (S24, technicien) : variante « elmax2 » du rejeu, même plafond qu'en réel (config perps elMax).
+test("rejeu : variante elmax2 — long E-L refusé si la confirmation a emmené le prix à plus d'une distance de stop", () => {
+  const v = VARIANTS.find((x) => x.id === "elmax2");
+  assert.ok(v, "variante elmax2 présente");
+  // signal à 100 (ouverture 421), stop 98 ; confirmation clôture à 103, entrée à 103 : risque 5 > 2 × 2
+  const c = flat(560); c[421] = { ...c[421]!, h: 103.2, c: 103 }; c[422] = { ...c[422]!, o: 103, h: 103.2, l: 102.8, c: 103 };
+  for (let k = 423; k < 560; k++) c[k] = { ...c[k]!, o: 103, h: 103.2, l: 102.8, c: 103 };
+  const sig = longAt(420).signal!;
+  assert.equal(replayPlan(FUND, c, { feePct: 0.0007, el: true }, { ...longAt(420) }).length, 1, "base : entrée");
+  assert.equal(replayPlan(FUND, c, { feePct: 0.0007, el: true }, { ...v!, signal: sig }).length, 0, "elmax2 : refusé");
+  // confirmation modeste (101,5 : risque 3,5 ≤ 4) : entrée gardée
+  const d = flat(560); d[421] = { ...d[421]!, h: 101.6, c: 101.5 }; d[422] = { ...d[422]!, o: 101.5 }; for (let k = 423; k < 560; k++) d[k] = { ...d[k]!, o: 101.5, h: 101.7, l: 101.3, c: 101.5 };
+  assert.equal(replayPlan(FUND, d, { feePct: 0.0007, el: true }, { ...v!, signal: sig }).length, 1);
+});
