@@ -106,6 +106,17 @@ export function loadLab(raw: unknown): LabState {
 export const cellKey = (t: Pick<ExitTrade, "kind" | "family">) => `${t.kind}|${t.family}`;
 
 /** Ajoute un trade rejoué (et sa part rendue, si mesurable) à la case de sa famille. */
+/**
+ * 22/12 (S23, technicien) : fenêtre de bougies du labo pour un trade. Mûr seulement après maxBars + 2 bougies depuis l'ouverture
+ * (avant : 12 h après la fermeture, base coupée à « maintenant ») ; la fenêtre finit alors à l'horizon du trade, pas à « maintenant »,
+ * avec 40 bougies avant l'entrée (ATR, start ≥ 15). Sans date d'ouverture : mûr tout de suite (aucun rejeu, comme avant).
+ */
+export function labWindow(openedAt: number, iv: string, now: number): { mature: boolean; end: number; need: number } {
+  const bar = iv === "15m" ? 900_000 : 3_600_000, maxBars = EXIT_LAB.maxBars[iv === "15m" ? "15m" : "1h"]!;
+  if (!(openedAt > 0)) return { mature: true, end: now, need: 0 };
+  const end = Math.min(now, openedAt + (maxBars + 2) * bar);
+  return { mature: now >= openedAt + (maxBars + 2) * bar, end, need: Math.ceil((end - openedAt) / bar) + 40 };
+}
 export function addToLab(st: LabState, id: string, t: ExitTrade, candles: Candle[] | null, iv: string, start = 0): LabState {
   if (st.done.includes(id)) return st;
   const key = cellKey(t), cell: LabCell = st.cells[key] ?? { n: 0, base: 0, rules: {}, giveN: 0, give: 0 };

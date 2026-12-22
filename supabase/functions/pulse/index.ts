@@ -35,7 +35,7 @@ import { fundBasket, planFundingFetch, emptyAdvance, FUNDREL, type FundBasketPoi
 import { fundingHistory } from "./engine/funding.ts";
 import { backtestGrid, gridStale, type GridParams } from "./engine/grid.ts";
 import { gridLiveView, gridPlanOf, type GridPlanIn } from "./engine/grilleReel.ts";
-import { addToLab, labBias, labView, loadLab, loadRetro, manualView, retroRecord, retroRow, retroTodo, retroView, watchLog, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState, type ManualTrade } from "./engine/exitlab.ts";
+import { addToLab, labBias, labWindow, labView, loadLab, loadRetro, manualView, retroRecord, retroRow, retroTodo, retroView, watchLog, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState, type ManualTrade } from "./engine/exitlab.ts";
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
 import { NEWS, newsBlock, newsText, nextEvents, parseCalendar, type EcoEvent } from "./engine/calendar.ts";
 import { researchFee, summarizeTca, type TcaFill, type TcaSummary } from "./engine/tca.ts";
@@ -1840,7 +1840,7 @@ async function runExitLab(): Promise<string> {
   const { data } = await db.from("trades").select("id, bot, symbol, asset, pnl_usd, created_at, detail").not("pnl_usd", "is", null)
     .lt("created_at", new Date(now - 12 * 3_600_000).toISOString()).gt("created_at", new Date(now - 30 * 86_400_000).toISOString()).order("created_at", { ascending: false }).limit(200);
   const todo = ((data ?? []) as { id: number | string; bot: string; symbol?: string | null; asset?: string | null; detail?: { sorties?: SortieRec } | null }[])
-    .filter((t) => t.detail?.sorties?.entree && !st0.done.includes(String(t.id))).slice(0, 3);
+    .filter((t) => t.detail?.sorties?.entree && !st0.done.includes(String(t.id)) && labWindow(Number(t.detail.sorties.ouvert) || 0, t.detail.sorties.iv === "15m" ? "15m" : "1h", now).mature).slice(0, 3); // 22/12 (S23) : trade étudié une fois son horizon passé
   // 6/12 (accord 9 + P2 étape 1) : fermetures à la main, en lecture seule (comptées et décrites, aucune orientation du chercheur)
   const man = await db.from("trades").select("id, reason, created_at, detail").eq("reason", "fermeture_manuelle").order("created_at", { ascending: false }).limit(200);
   const manuel = man.error ? null : manualView((man.data ?? []) as ManualTrade[]);
@@ -1857,8 +1857,8 @@ async function runExitLab(): Promise<string> {
     let candles: Candle[] | null = null, start = 0;
     if (LAB_TRAIL.includes(T.family) && T.risk > 0 && T.openedAt > 0) {
       const name = t.asset ?? t.symbol ?? "", product = kind === "perps" ? (perpsMarkets().find((m) => m.asset === name)?.candles ?? `hl:${name}`) : allTokens().find((x) => x.symbol === name)?.candles;
-      const bar = iv === "15m" ? 900_000 : 3_600_000, need = Math.min(EXIT_LAB.maxBars[iv]! + 40, Math.ceil((now - T.openedAt) / bar) + 40);
-      const c = product ? await getCandles(product, iv, need, now).catch(() => null) : null;
+      const bar = iv === "15m" ? 900_000 : 3_600_000, w = labWindow(T.openedAt, iv, now); // 22/12 (S23) : fenêtre fixée sur le trade, pas sur « maintenant »
+      const c = product ? await getCandles(product, iv, w.need, w.end).catch(() => null) : null;
       if (c && c.length > 40) { start = c.findIndex((k) => k.t + bar > T.openedAt); if (start >= 15) { candles = c; replayed++; } }
     }
     st = addToLab(st, String(t.id), T, candles, iv, Math.max(0, start));

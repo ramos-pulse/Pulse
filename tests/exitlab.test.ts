@@ -464,3 +464,20 @@ test("3A — règles perdantes retirées du rejeu : plus calculées, anciennes l
   assert.equal(loadRetro({ rows: [ancienne], skip: [] }).rows.length, 1, "ligne avec les anciennes clés : gardée, pas rejouée");
   assert.ok(["suiv25", "suiv3", "recul50", "be07"].every((id) => AB_RULES.some((r) => r.id === id)), "le labo (AB_RULES) n'est pas touché");
 });
+
+// 22/12 (S23, technicien) : le labo des sorties (runExitLab, qui oriente le chercheur par labBias) étudiait un trade 12 h après sa
+// fermeture, la base coupée à « maintenant » ; et un trade étudié tard ne recevait plus les bougies de son entrée (fenêtre finie à now).
+import { labWindow, EXIT_LAB } from "../supabase/functions/pulse/engine/exitlab.ts";
+
+test("S23 : labWindow — pas mûr avant maxBars + 2 bougies ; à maturité, fenêtre fixée sur l'entrée, même 20 jours après", () => {
+  const H = 3_600_000, o = Date.UTC(2026, 11, 1, 8);
+  assert.equal(labWindow(o, "1h", o + 13 * H).mature, false); // 12 h après une fermeture rapide : trop tôt
+  assert.equal(labWindow(o, "15m", o + 2 * 86_400_000).mature, false);
+  const w = labWindow(o, "1h", o + 20 * 86_400_000);
+  assert.equal(w.mature, true);
+  assert.equal(w.end, o + (EXIT_LAB.maxBars["1h"]! + 2) * H); // pas « maintenant »
+  assert.ok(w.end - w.need * H <= o - 15 * H, "au moins 15 bougies avant l'entrée (ATR)");
+  const q = labWindow(o, "15m", o + (EXIT_LAB.maxBars["15m"]! + 2) * 900_000);
+  assert.equal(q.mature, true); assert.ok(q.end - q.need * 900_000 <= o - 15 * 900_000);
+  assert.equal(labWindow(0, "1h", o).mature, true); // sans date : traité tout de suite (pas de rejeu, comme avant)
+});
