@@ -34,10 +34,6 @@ jobs:
           [ -z "$URL" ] && URL="postgresql://postgres.$PROJECT_REF@aws-0-eu-central-1.pooler.supabase.com:5432/postgres"
           URL=$(echo "$URL" | sed 's/:\[YOUR-PASSWORD\]//')
           q() { psql "$URL" -X -A -F ' | ' -c "$1" 2>&1 | cut -c1-4000; echo; }
-          echo "=== SONDES RÉSEAU 22/12 (lecture seule) ==="
-          curl -s -o /dev/null -m 30 -w "hyperliquid info: HTTP %{http_code} en %{time_total}s\n" -X POST https://api.hyperliquid.xyz/info -H 'content-type: application/json' -d '{"type":"meta"}'
-          curl -s -o /dev/null -m 60 -w "fonction pulse (sans jeton): HTTP %{http_code} en %{time_total}s\n" "https://$PROJECT_REF.supabase.co/functions/v1/pulse/api/state"
-          for i in 1 2 3; do curl -s -o /dev/null -m 60 -w "fonction pulse essai $i: HTTP %{http_code} en %{time_total}s\n" "https://$PROJECT_REF.supabase.co/functions/v1/pulse/api/push/key"; done
           echo "=== CONTROLE DEPLOY ==="
           q "select status_code, coalesce(timed_out,false) as to, count(*) as n, max(created) as dernier from net._http_response where created > now() - interval '24 hours' group by 1,2 order by 3 desc"
           q "select left(coalesce(error_msg,''),120) as err, count(*) from net._http_response where created > now() - interval '24 hours' and (status_code is null or status_code >= 300) group by 1 order by 2 desc limit 5"
