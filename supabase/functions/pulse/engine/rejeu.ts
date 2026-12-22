@@ -1,7 +1,8 @@
 // 13/12 (demande de Ramos, proposition) : REJEU DES ENTRÉES du bot 2, hors ligne, sans argent réel.
 // Rejoue les signaux d'entrée ACTUELS du moteur (trendSignal / setupSignal, mêmes fonctions qu'en réel), famille par famille,
 // avec le stop et les sorties actuels (stop suiveur, moitié à hr R, stop à l'entrée + frais à 1,5 R, durée maximale et
-// prolongation, funding laissé courir, recul P7 si actif, E-L pour les longs), frais compris.
+// prolongation, funding laissé courir, recul P7 si actif, E-L pour les longs avec son plancher de distance,
+// sortie « échec 3 » D-K depuis le 22/12 (T-M)), frais compris.
 // Pas de regard vers le futur : le signal est décidé sur la bougie i CLOSE (fenêtre candles[..i]), l'entrée se fait à
 // l'OUVERTURE de la bougie i+1 (i+2 pour un long confirmé E-L). Les sorties logicielles décidées à la clôture d'une bougie
 // sont exécutées à l'ouverture de la suivante ; stop et objectif sont touchés pendant la bougie (stop d'abord si les deux).
@@ -11,6 +12,7 @@
 import { atr, beStop, btcWind, ema, exitCheck, HALF, INTERVAL_MS, PARTIAL, reculSignal, trailStop, trendSignal, DEFAULT_PARAMS, type Candle, type Interval, type Params, type ReculParams, type Side, type Signal, windBlocks } from "./strategy.ts";
 import { extendOnTime, isSetup, keepStop, runnerStop, RUNNER, setupExit, setupSignal, trailParams, TRAILING, type Extra, type FundingParams, type SetupFamily, type SetupParams, type SetupSignal } from "./setups.ts";
 import { EL } from "./entreeLong.ts";
+import { ECHEC } from "./echec.ts"; // 22/12 (T-M) : même règle D-K qu'en réel
 import { hlSafeLeverage } from "./perpsHl.ts";
 // 13/12 v2 (go de Ramos 09:10) : sorties en % du collatéral (variantes ech1, tp30, tp22), variante « nuit », R à la sortie (rExit,
 // comme r_atteint du réel), part hors échantillon (plan.since), et CALAGE sur les trades réels (calage) avant de juger une variante.
@@ -26,6 +28,7 @@ export interface ReplayOpts {
   partialTp?: boolean;         // stop à l'entrée + frais à 1,5 R ; défaut true (comme cfg.partialTp)
   half?: boolean;              // moitié vendue à hr R si la stratégie est « half » ; défaut true (comme cfg.half)
   recul?: ReculParams;         // P7 ; coupé par défaut
+  echec?: boolean;             // 22/12 (T-M) : sortie « échec 3 » (D-K, echec.ts) ; défaut true, comme cfg.echec en réel
   btc1h?: Candle[];            // pour le « vent du marché » (windBlocks) ; absent = pas de filtre
   extra?: Extra;               // historique du funding (famille funding)
   maxLev?: number;             // levier maximum du marché (levier tiré du stop comme en réel) ; défaut REJEU.maxLev
@@ -135,6 +138,8 @@ export function replayPlan(plan: ReplayPlan, c: Candle[], o: ReplayOpts, v: Vari
     const entry = c[j]!.o;
     if (conf === 0) stop = side === "long" ? entry - dist0 : entry + dist0; // stop à la même distance que le signal, depuis le prix d'entrée
     if (side === "long" ? entry <= stop : entry >= stop) { i = j; continue; } // déjà au stop : pas d'entrée (elDist)
+    // 22/12 (T-M) : plancher E-L du réel (elDist, 16/12) : un long confirmé retombé sous minDistFrac × la distance du signal n'entre pas
+    if (useEl && side === "long" && conf > 0 && entry - stop < EL.minDistFrac * dist0 - 1e-12) { i = j; continue; }
     const risk = Math.abs(entry - stop);
     if (v.elMax != null && conf > 0 && side === "long" && useEl && risk > v.elMax * dist0 + 1e-12) { i = j; continue; } // 22/12 (S24) : comme elDist(…, maxMult)
     // 13/12 v2 : sorties en % du collatéral (levier tiré du stop, comme en réel) ; un mouvement de x % du collatéral = x ÷ levier du prix
@@ -144,6 +149,7 @@ export function replayPlan(plan: ReplayPlan, c: Candle[], o: ReplayOpts, v: Vari
     let target = "target" in sig && sig.target != null ? (sig.target as number) + (entry - sig.price) : undefined;
     let best = entry, peak = entry, mfe = 0, halfDone = false, partDone = false, half: { px: number; frac: number } | undefined;
     let runner = false, holdIdx = j, holdT = c[j]!.t, exit: number | null = null, reason = "", k = j;
+    let echecBest = -Infinity; const useEchec = o.echec !== false; // 22/12 (T-M) : meilleur R des ECHEC.bars bougies après celle de l'entrée
     const s = side === "long" ? 1 : -1;
     for (; k < c.length; k++) {
       const b = c[k]!;
@@ -186,6 +192,9 @@ export function replayPlan(plan: ReplayPlan, c: Candle[], o: ReplayOpts, v: Vari
         else if (r === "funding_temps" && s * (b.c - entry) > 0) { runner = true; holdIdx = k + 1; best = b.c; stop = runnerStop(side, stop, b.c, a, (P as FundingParams).stopAtr, entry); }
         else soft = r;
       }
+      if (useEchec && k > j && k <= j + ECHEC.bars) echecBest = Math.max(echecBest, s * (ext - entry) / risk);
+      // 22/12 (T-M) : D-K comme en réel (exitCheck ?? echec ?? recul) : jugée à la clôture de la 3e bougie après celle de l'entrée
+      if (!soft && useEchec && k === j + ECHEC.bars && echecBest < ECHEC.minR) soft = "echec";
       if (!soft && o.recul?.on && reculSignal(side, entry, risk, peak, b.c, o.recul)) soft = "recul";
       if (soft) { if (k + 1 < c.length) { exit = c[k + 1]!.o; reason = soft; k++; } break; }
     }
