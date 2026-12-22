@@ -123,3 +123,47 @@ test("garde D-K : un trade déjà compté le reste même s'il sort de la fenêtr
   assert.equal(g2.n, 20); assert.equal(g2.retirer, true);
   assert.equal(gardeEchec(g2, first, T0, T0 + 3).n, 20); // jamais comptés deux fois
 });
+
+// 22/12 (S22, technicien) : le rejeu rétroactif (exit_retro) jugeait un trade dès sa fermeture. La base (sans la règle) était alors
+// coupée à « maintenant » et notée au dernier prix : pour un trade coupé par D-K, le gain manqué plus tard n'était jamais vu, et le
+// garde-fou des 20 trades restait aveugle au défaut qu'il doit détecter. Un trade n'est plus rejoué avant la fin de son horizon.
+import { retroMature, retroPurge, EXIT_LAB, type RetroState } from "../supabase/functions/pulse/engine/exitlab.ts";
+
+test("S22 : rejoué trop tôt, la base est coupée et l'écart D-K disparaît ; à maturité, il apparaît", () => {
+  const rule = RULES.find((r) => r.id === "echec3")!;
+  const t = { side: "long" as const, entry: 1.0, risk: 0.02, kind: "perps" as const, trailAtr: 3 };
+  const pre = Array.from({ length: 20 }, (_, i): Candle => ({ t: E + (i - 20) * H, o: 1, h: 1.01, l: 0.99, c: 1 }));
+  const flat = [k(0, 1.002, 0.998, 1.0), k(1, 1.004, 0.999, 1.002), k(2, 1.005, 0.999, 1.003), k(3, 1.005, 0.999, 1.004)];
+  const up = Array.from({ length: 20 }, (_, i): Candle => { const c0 = 1.004 + 0.003 * i; return { t: E + (4 + i) * H, o: c0, h: c0 + 0.003, l: c0 - 0.001, c: c0 + 0.003 }; });
+  const all = [...pre, ...flat, ...up];
+  const gap = (c: Candle[]) => replay(c, t as never, rule, 168, 20) - replay(c, t as never, null, 168, 20);
+  assert.ok(Math.abs(gap(all.slice(0, 26))) < 0.3, "rejoué 2 bougies après la sortie D-K : écart ≈ 0");
+  assert.ok(gap(all) < -2, "toutes les bougies : la base gagne +3 R de plus que D-K");
+});
+
+test("S22 : retroMature — rejoué seulement après maxBars + 2 bougies (1h : ~7 j, 15m : ~4 j)", () => {
+  const o = Date.UTC(2026, 11, 21, 8);
+  assert.equal(retroMature({ ouvert: o, iv: "15m" }, o + 86_400_000), false);
+  assert.equal(retroMature({ ouvert: o, iv: "15m" }, o + (EXIT_LAB.maxBars["15m"]! + 2) * 900_000), true);
+  assert.equal(retroMature({ ouvert: o, iv: "1h" }, o + 4 * 86_400_000), false);
+  assert.equal(retroMature({ ouvert: o }, o + (EXIT_LAB.maxBars["1h"]! + 2) * H), true); // sans iv = 1h, comme runExitRetro
+  assert.equal(retroMature({ ouvert: null }, o), true); // sans date : traité tout de suite (écarté comme avant)
+});
+
+test("S22 : retroPurge — lignes et écartés d'un trade pas encore mûr retirés, rejoués plus tard ; les autres gardés", () => {
+  const st: RetroState = { v: 1, rows: [{ id: "1", iv: "1h", family: "funding", side: "long", base: 0.1, r: { echec3: 0 } }, { id: "2", iv: "15m", family: "volume", side: "short", base: 1, r: { echec3: 0.5 } }], skip: ["3", "4"] };
+  const gone = retroPurge(st, new Set(["2", "4", "9"]));
+  assert.deepEqual(gone.sort(), ["2", "4"]);
+  assert.deepEqual(st.rows.map((r) => r.id), ["1"]);
+  assert.deepEqual(st.skip, ["3"]);
+});
+
+test("S22 : garde D-K — un trade compté sur un rejeu trop tôt est retiré du compte, puis recompté une fois mûr", () => {
+  const rows = Array.from({ length: 20 }, (_, i) => row(i, T0 + 1000 * (i + 1), 0, -0.1));
+  const g = gardeEchec(null, rows, T0, T0 + 1);
+  assert.equal(g.n, 20);
+  const g2 = gardeEchec(g, [], T0, T0 + 2, ["0", "1", "2"]);
+  assert.equal(g2.n, 17); assert.equal(g2.ids["0"], undefined);
+  const g3 = gardeEchec(g2, [row(0, T0 + 1000, 1, -0.5)], T0, T0 + 3);
+  assert.equal(g3.n, 18); assert.equal(g3.ids["0"], -1.5); // nouvel écart, celui du rejeu complet
+});

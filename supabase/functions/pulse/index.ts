@@ -35,7 +35,7 @@ import { fundBasket, planFundingFetch, emptyAdvance, FUNDREL, type FundBasketPoi
 import { fundingHistory } from "./engine/funding.ts";
 import { backtestGrid, gridStale, type GridParams } from "./engine/grid.ts";
 import { gridLiveView, gridPlanOf, type GridPlanIn } from "./engine/grilleReel.ts";
-import { addToLab, labBias, labView, loadLab, loadRetro, manualView, retroRecord, retroRow, retroTodo, retroView, watchLog, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState, type ManualTrade } from "./engine/exitlab.ts";
+import { addToLab, labBias, labView, loadLab, loadRetro, manualView, retroMature, retroPurge, retroRecord, retroRow, retroTodo, retroView, watchLog, RULES as EXIT_RULES, EXIT_LAB, type ExitTrade, type LabState, type ManualTrade } from "./engine/exitlab.ts";
 import { settingChanges, type BotSettings } from "./engine/settingslog.ts";
 import { NEWS, newsBlock, newsText, nextEvents, parseCalendar, type EcoEvent } from "./engine/calendar.ts";
 import { researchFee, summarizeTca, type TcaFill, type TcaSummary } from "./engine/tca.ts";
@@ -1871,14 +1871,14 @@ async function runExitLab(): Promise<string> {
 
 /** 21/12 (D-K, garde-fou du directeur) : écarts appariés echec3 − base des trades ouverts après l'allumage (hors essai), app_kv
  *  « echec_garde ». Dès 20 trades, somme négative → `echec` coupé dans la config perps (une fois) et alerte. Rien si la règle est coupée. */
-async function gardeD_K(rows: { id: string; base: number; r: Record<string, number> }[], all: { id: number | string; source?: string | null; detail?: { sorties?: SortieRec } | null }[], now: number) {
+async function gardeD_K(rows: { id: string; base: number; r: Record<string, number> }[], all: { id: number | string; source?: string | null; detail?: { sorties?: SortieRec } | null }[], now: number, drop: string[] = []) {
   const bots = await readBots(), cfg = loadPerpsConfig(bots.perps.config);
   const { data } = await db.from("app_kv").select("value").eq("key", "echec_garde").limit(1);
   const prev = (data?.[0] as { value?: Partial<GardeEchec> } | undefined)?.value ?? null;
   if (!cfg.echec && !prev?.retireLe) return { etat: "règle coupée", ...(prev ? { n: prev.n, ecart: prev.ecart } : {}) };
   const by = new Map(all.map((t) => [String(t.id), t]));
   const gr = rows.flatMap((x) => { const t = by.get(x.id); const ouvert = Number(t?.detail?.sorties?.ouvert); return t && Number.isFinite(x.r.echec3) ? [{ id: x.id, ouvert, source: t.source, base: x.base, echec3: x.r.echec3 }] : []; });
-  const g = gardeEchec(prev, gr, Number(prev?.depuis) > 0 ? Number(prev!.depuis) : now, now);
+  const g = gardeEchec(prev, gr, Number(prev?.depuis) > 0 ? Number(prev!.depuis) : now, now, drop); // 22/12 (S22)
   const { retirer, ...keep } = g;
   await db.from("app_kv").upsert({ key: "echec_garde", value: keep, updated_at: new Date(now).toISOString() }, { onConflict: "key" });
   if (retirer && cfg.echec) {
@@ -1898,7 +1898,11 @@ async function runExitRetro(): Promise<string> {
     .gt("created_at", new Date(now - 30 * 86_400_000).toISOString()).order("created_at", { ascending: false }).limit(400);
   if (error) throw new Error(error.message);
   const all = ((data ?? []) as { id: number | string; symbol?: string | null; asset?: string | null; source?: string | null; detail?: { sorties?: SortieRec } | null }[]).filter((t) => t.detail?.sorties?.entree);
-  const todo = retroTodo(all, seen, now);
+  // 22/12 (S22) : trades pas encore mûrs (horizon du rejeu non écoulé) jamais rejoués ; ceux rejoués trop tôt sont retirés et rejoués plus tard
+  const immature = new Set(all.filter((t) => !retroMature(t.detail!.sorties!, now)).map((t) => String(t.id)));
+  const purged = retroPurge(st, immature);
+  for (const id of purged) seen.delete(id);
+  const todo = retroTodo(all.filter((t) => !immature.has(String(t.id))), seen, now);
   // 10/12 (T2 « alléger ») : E1 retiré, BTC n'est plus lu ici
   let added = 0;
   for (const t of todo) {
@@ -1919,7 +1923,7 @@ async function runExitRetro(): Promise<string> {
     if (row) added++;
   }
   const at = new Date(now).toISOString();
-  const garde = await gardeD_K(st.rows, all, now).catch((e) => ({ erreur: String((e as Error).message ?? e).slice(0, 120) })); // 21/12 (D-K) : garde-fou des 20 trades
+  const garde = await gardeD_K(st.rows, all, now, purged).catch((e) => ({ erreur: String((e as Error).message ?? e).slice(0, 120) })); // 21/12 (D-K) : garde-fou des 20 trades
   const value = { ...loadRetro({ ...st, at }), vue: retroView(st.rows), total: all.length, garde_echec: garde };
   await db.from("app_kv").upsert({ key: "exit_retro", value, updated_at: at }, { onConflict: "key" });
   return `${added} trade(s) rejoué(s), ${value.rows.length}/${all.length}`;

@@ -58,8 +58,9 @@ export const echecApplies = (source: string | null | undefined): boolean => !/^e
 export const GARDE_ECHEC = { minTrades: 20, keep: 400 } as const;
 export interface GardeEchec { depuis: number; ids: Record<string, number>; n: number; ecart: number; retireLe?: string }
 export interface GardeRow { id: string; ouvert: number; source?: string | null; base: number; echec3: number }
-export function gardeEchec(prev: Partial<GardeEchec> | null | undefined, rows: GardeRow[], depuis: number, now: number): GardeEchec & { retirer: boolean } {
+export function gardeEchec(prev: Partial<GardeEchec> | null | undefined, rows: GardeRow[], depuis: number, now: number, drop: Iterable<string> = []): GardeEchec & { retirer: boolean } {
   const ids: Record<string, number> = { ...(prev?.ids && typeof prev.ids === "object" ? prev.ids : {}) };
+  for (const id of drop) delete ids[id]; // 22/12 (S22) : écart tiré d'un rejeu trop tôt (base coupée) → retiré, recompté une fois le trade mûr
   for (const r of rows) {
     if (r.id in ids || !(r.ouvert >= depuis) || !echecApplies(r.source) || !Number.isFinite(r.base) || !Number.isFinite(r.echec3)) continue;
     ids[r.id] = Math.round((r.echec3 - r.base) * 1000) / 1000;
