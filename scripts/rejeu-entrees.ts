@@ -83,7 +83,7 @@ async function main() {
   const plans = arg("--plans") ? plansFrom(JSON.parse(readFileSync(arg("--plans")!, "utf8"))) : plansFrom(DEFAULT_PLANS);
   const end = Math.floor(Date.now() / 900_000) * 900_000, from = end - days * 86_400_000;
   const btc1h = await candlesOf("BTC", "1h", days * 24 + REJEU.window + 10, end).catch(() => []);
-  const all: ReplayTrade[] = [], notes: string[] = [];
+  const all: ReplayTrade[] = [], notes: string[] = [], replayed: ReplayPlan[] = [];
   const reels = arg("--reels") ? reelsFrom(JSON.parse(readFileSync(arg("--reels")!, "utf8"))) : null;
   const runs = reels && !variants.some((v) => v.id === "base") ? [variantOf("base")!, ...variants] : variants; // le calage se fait sur la base
   for (const plan of plans) {
@@ -96,6 +96,7 @@ async function main() {
     const extra = needsFunding(plan.family, plan.params) ? { funding: await fundingOf(plan.asset, c[0]!.t - 86_400_000, end) } : undefined;
     if (extra && !extra.funding.length) notes.push(`${plan.asset} : historique du funding indisponible, la famille funding n'y donnera aucun signal`);
     const maxLev = (await hlAsset(plan.asset).catch(() => null))?.maxLeverage ?? REJEU.maxLev;
+    replayed.push(plan); // 22/12 (S30) : seuls les plans réellement rejoués comptent pour le calage
     for (const v of runs) all.push(...replayPlan(plan, c, { feePct: fee, from: start, btc1h, extra, maxLev, ...(flag("--recul") ? { recul: { ...RECUL, on: true } } : {}) }, v));
   }
   console.log(`rejeu des entrées : ${plans.length} plan(s), ${days} j, frais ${(fee * 100).toFixed(3)} % par côté, variantes ${variants.map((v) => v.id).join(", ")}`);
@@ -122,10 +123,11 @@ async function main() {
     for (const s of summarizeReplay(dated.map((t) => ({ ...t, family: `${t.oos ? "après" : "avant"} ${t.family}` })))) console.log(`${s.family} | ${s.variant} | ${s.n} | ${s.pf ?? "∞"} | ${fmtR(s.avgR)} | ${fmtR(s.sumR)} | ${s.winRate}`);
   }
   if (reels) {
-    const k = calage(reels, all, { from: end - Number(arg("--calage-jours") ?? 30) * 86_400_000, to: end });
+    const k = calage(reels, all, { from: end - Number(arg("--calage-jours") ?? 30) * 86_400_000, to: end, plans: replayed });
     const withR = k.rows.filter((x) => x.rep && x.real.r != null).length;
     console.log(`--- calage sur les trades réels (base, R au prix de sortie, sans frais) ---`);
     console.log(`calage : ${k.n} trades réels, ${k.found} retrouvés (${k.n ? Math.round((k.found / k.n) * 100) : 0} %) à une bougie près ; ${k.doublons} doublon(s) du rejeu écarté(s)`);
+    console.log(`calage utile (22/12, S30) : ${k.foundPlan} retrouvés sur ${k.nPlan} trades réels dont le plan est rejoué (${k.nPlan ? Math.round((k.foundPlan / k.nPlan) * 100) : 0} %) ; ${k.n - k.nPlan} trade(s) de plans retirés ou changés`);
     console.log(`retrouvés : R réel ${fmtR(k.realFound)} | R rejeu ${fmtR(k.repFound)} | écart moyen ${withR ? fmtR((k.repFound - k.realFound) / withR) : "—"} R par trade`);
     console.log(`écart total rejeu − réel : ${fmtR(k.gap)} R = ${k.parts.map((p) => `${p.id} ${fmtR(p.r)} (${p.n})`).join(" | ")}`);
     console.log(`cause principale : ${k.cause.label} (${fmtR(k.cause.r)} R)`);

@@ -111,3 +111,27 @@ test("rejeu v2 : lecture des trades réels du diagnostic (heure ISO ou ms, march
   assert.deepEqual(r[0], { t: Date.UTC(2026, 11, 1, 10), asset: "ETH", family: "squeeze", side: "short", r: -1.02, entry: 3000, risk: 30, qui: "bot", reason: "stop_hl", iv: "1h" });
   assert.equal(r[1]!.family, "tendance"); assert.equal(r[1]!.r, null);
 });
+
+test("22/12 (S30) : calage — trades réels de plans retirés et trades du rejeu d'avant la validation, comptés à part", () => {
+  const reels: RealTrade[] = [
+    { t: T0 + 10 * H, asset: "A", family: "volume", side: "long", r: -1, qui: "bot", iv: "1h" }, // plan rejoué, retrouvé
+    { t: T0 + 30 * H, asset: "A", family: "volume", side: "short", r: 0.5, qui: "bot", iv: "1h" }, // plan rejoué, trade manqué
+    { t: T0 + 40 * H, asset: "B", family: "tendance", side: "long", r: -1, qui: "bot", iv: "1h" }, // plan retiré depuis
+    { t: T0 + 45 * H, asset: "A", family: "volume", side: "long", r: 2, qui: "bot", iv: "15m" }, // même marché, autre intervalle : retiré
+  ];
+  const reps = [
+    rep({ t: T0 + 10 * H, rExit: 1, oos: true }),
+    rep({ t: T0 + 12 * H, rExit: 3, oos: false }), // avant la validation du plan : le bot ne pouvait pas le prendre
+    rep({ t: T0 + 50 * H, rExit: 4, oos: true }), // pris par le rejeu seul, plan en place
+  ];
+  const k = calage(reels, reps, { plans: [{ asset: "A", family: "volume", interval: "1h" }] });
+  const part = (id: string) => k.parts.find((p) => p.id === id)!;
+  assert.equal(part("plan_retire").n, 2); assert.ok(Math.abs(part("plan_retire").r - -1) < 1e-9); // −(−1 + 2)
+  assert.equal(part("reels_absents").n, 1); assert.ok(Math.abs(part("reels_absents").r - -0.5) < 1e-9);
+  assert.equal(part("rejeu_avant").n, 1); assert.ok(Math.abs(part("rejeu_avant").r - 3) < 1e-9);
+  assert.equal(part("rejeu_seul").n, 1); assert.ok(Math.abs(part("rejeu_seul").r - 4) < 1e-9);
+  assert.equal(k.nPlan, 2); assert.equal(k.foundPlan, 1); // taux utile : 1 sur 2 (et non 1 sur 4)
+  assert.ok(Math.abs(k.parts.reduce((s, p) => s + p.r, 0) - k.gap) < 1e-9, "la somme des parts = l'écart total");
+  const k0 = calage(reels, reps); // sans liste de plans : comme avant (rien de retiré)
+  assert.equal(k0.parts.find((p) => p.id === "plan_retire")?.n ?? 0, 0); assert.equal(k0.nPlan, 4);
+});
