@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { netR, replayPlan, summarizeReplay, to4h, VARIANTS, type ReplayPlan, type Variant } from "../supabase/functions/pulse/engine/rejeu.ts";
-import { plansFrom } from "../scripts/rejeu-entrees.ts";
+import { plansFrom, reelsFrom } from "../scripts/rejeu-entrees.ts";
 import type { Candle, Signal } from "../supabase/functions/pulse/engine/strategy.ts";
 
 const H = 3_600_000, T0 = Date.UTC(2026, 0, 5);
@@ -67,4 +67,16 @@ test("rejeu : bougies 4 h complètes seulement, résumé par famille et plans du
   assert.ok(VARIANTS.some((v) => v.id === "base") && VARIANTS.some((v) => v.id === "confirm2") && VARIANTS.some((v) => v.id === "tendance4h"));
   const p = plansFrom([{ market: "hl:ETH", family: "funding", params: { level: 0.00004, stopAtr: 2, hold: 16 }, interval: "1h" }, { asset: "X", family: "grille", params: {} }]);
   assert.equal(p.length, 1); assert.equal(p[0]!.asset, "ETH");
+});
+
+test("22/12 (S29) : plans du chercheur nommés « Perps X · 15 min » → marché X (sinon bougies introuvables, plan jamais rejoué)", () => {
+  const params = { breakout: 48, trailAtr: 3, minTrend: 1.2 };
+  const p = plansFrom([
+    { market: "Perps ZEC · 15 min", family: "tendance", params, interval: "15m" },
+    { market: "Perps SOL · 15 min", family: "tendance", params, interval: null }, // intervalle absent : lu dans le nom
+    { market: "Perps kPEPE", family: "tendance", params, interval: "1h" },
+  ]);
+  assert.deepEqual(p.map((x) => [x.asset, x.interval]), [["ZEC", "15m"], ["SOL", "15m"], ["kPEPE", "1h"]]);
+  const r = reelsFrom([{ t: 1, market: "Perps NEAR · 15 min", side: "long", r: 1 }]);
+  assert.deepEqual(r.map((x) => [x.asset, x.iv]), [["NEAR", "15m"]]);
 });
