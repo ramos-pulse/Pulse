@@ -81,16 +81,23 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p in out
-          psql "$URL" -X -At -v ON_ERROR_STOP=1 -v plans="$PLANS" > in/db.json <<'SQL'
+          # 22/12 (chercheur léger, après la saturation de la nuit du 21 au 22/12) : chaque requête plafonnée (statement_timeout=120s,
+          # lock_timeout=10s) : un run lent échoue au lieu d'occuper la base. Export sans select * : colonnes utiles seulement, et les
+          # réglages déjà jugés en hash de 16 caractères (research gha + research_seen), plus jamais les clés en clair.
+          psql "$URL" -X -q -At -v ON_ERROR_STOP=1 -v plans="$PLANS" > in/db.json <<'SQL'
+          set statement_timeout = '120s'; set lock_timeout = '10s';
           with mk as (select m->>'candles' p from app_kv, jsonb_array_elements(value->'markets') m where key = 'hl_markets'),
                -- 20/12 (T-I) : + les lignes gha « funding relatif » en 1 h (C-H), pour ne jamais les rejuger et pour leur papier
-               r as (select * from research where kind = 'perps' and (interval = '15m' or (interval = '1h' and key like 'gha|%' and family = 'fundrel')) and product in (select p from mk))
+               r as not materialized (select id, key, product, family, params, score, verdict, test, created_at, validated_at, live from research
+                 where kind = 'perps' and (interval = '15m' or (interval = '1h' and key like 'gha|%' and family = 'fundrel')) and product in (select p from mk))
           select json_build_object(
             'markets', (select value->'markets' from app_kv where key = 'hl_markets'),
             'tca', (select value from app_kv where key = 'tca'),
             'stats', (select value from app_kv where key = 'research_stats'),
             'gha', (select value from app_kv where key = 'research_trials_gha'),
-            'seen', coalesce((select json_object_agg(product, ks) from (select product, json_agg(key) ks from r where key like 'gha|%' group by product) s), '{}'),
+            'seen', coalesce((select json_object_agg(product, hs) from (select product, json_agg(h) hs from (
+                select product, left(md5(key), 16) h from r where key like 'gha|%'
+                union select product, key_h from research_seen where product in (select p from mk)) z group by product) s), '{}'),
             'parents', coalesce((select json_object_agg(product, ps) from (select product, json_agg(json_build_object('family', family, 'params', params)) ps
                 from (select product, family, params, row_number() over (partition by product order by score desc) k from r where score > 0) z where k <= 6 group by product) s), '{}'),
             'reval', coalesce((select json_object_agg(product, xs) from (select product, json_agg(json_build_object('id', id, 'key', key, 'family', family, 'params', params, 'verdict', verdict,
@@ -130,7 +137,14 @@ jobs:
           set -euo pipefail
           psql "$URL" -X -v ON_ERROR_STOP=1 -v trials="$(cat out/trials.json)" -v tstats="$(cat out/tstats.json)" <<'SQL'
           \pset footer off
+          set statement_timeout = '120s'; set lock_timeout = '10s';
           begin;
+          -- 22/12 (chercheur léger) : chaque réglage jugé laisse son hash (jamais rejugé) ; research ne reçoit plus que les lignes
+          -- utiles (prometteuse, à surveiller, plans imposés) : avant, des milliers de lignes rejetées par heure, effacées 3 jours après
+          create temp table s (key_h text, product text);
+          \copy s from 'out/seen.csv' with (format csv)
+          insert into research_seen (key_h, product) select key_h, product from s on conflict do nothing;
+          delete from research_seen where at < now() - interval '30 days';
           create temp table j (doc jsonb);
           \copy j from 'out/rows.jsonl' with (format csv, quote e'\x01', delimiter e'\x02')
           insert into research (key, market, product, symbol, interval, kind, family, params, train, test, score, verdict, why, origin, rationale)

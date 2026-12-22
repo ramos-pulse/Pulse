@@ -14,10 +14,11 @@ import { emptyStats, marketKey, seeded, trialsFor, type Candidate, type Market, 
 import { HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
 import { researchFee } from "../supabase/functions/pulse/engine/tca.ts";
 import { PERPS_RULES, type Candle, type PerpsMarket } from "../supabase/functions/pulse/engine/strategy.ts";
+import { HashedSeen, ghaKeep, ghaSeenCsv } from "../supabase/functions/pulse/engine/seenHash.ts"; // 22/12 (chercheur léger)
 
 interface Db {
   markets: PerpsMarket[]; tca: { n: number; perSidePct: number } | null; stats: ResearchStats | null; gha: Record<string, number> | null;
-  seen: Record<string, string[]>; parents: Record<string, { family: string; params: unknown }[]>; forced: { id: number; product: string; family: string; params: unknown; created_at?: string }[];
+  seen: Record<string, string[]>; /* 22/12 (chercheur léger) : hash left(md5(key), 16) des réglages déjà jugés, par produit */ parents: Record<string, { family: string; params: unknown }[]>; forced: { id: number; product: string; family: string; params: unknown; created_at?: string }[];
   reval?: Record<string, GhaRevalRow[]>; // 20/12 (P-A étape 2) : lignes gha prometteuses ou « à surveiller », par produit
 }
 const [inDir, outDir] = process.argv.slice(2);
@@ -78,7 +79,8 @@ for (const coin of coins) {
 // sans secret, IP de GitHub), gardé en cache (FUNDING_DIR) : seule la fin manquante est relue. Seulement s'il reste un marché
 // où l'essai n'est pas encore fait, ou une ligne funding relatif à revalider.
 const is1h = (r: GhaRevalRow) => r.key.includes("|1h|");
-const fundTodo = ready.filter(({ m }) => !(db.seen[m.product] ?? []).includes(ghaKey(fundrelCandidate(market1h(m)))) || ghaDue((db.reval?.[m.product] ?? []).filter(is1h), Date.now()).length > 0);
+const seenOf = (product: string) => new HashedSeen(db.seen[product] ?? []); // 22/12 (chercheur léger)
+const fundTodo = ready.filter(({ m }) => !seenOf(m.product).has(ghaKey(fundrelCandidate(market1h(m)))) || ghaDue((db.reval?.[m.product] ?? []).filter(is1h), Date.now()).length > 0);
 const funding = new Map<string, FundPoint[]>();
 if (fundTodo.length && ready.length >= FUNDREL.minMarkets) {
   const dir = process.env.FUNDING_DIR ?? join(outDir, "funding");
@@ -110,7 +112,7 @@ for (const { m } of ready) {
   const own = funding.get(m.symbol) ?? [], others = [...funding].filter(([k]) => k !== m.symbol).map(([, v]) => v);
   const extra = { fundBasket: fundBasket(own, others, c1[0]!.t, c1[c1.length - 1]!.t + 3_600_000) };
   const pool = ready.filter((x) => x.m !== m).map((x) => wSeries(x.m.symbol, hourly.get(x.m.symbol)!));
-  const seen = new Set(db.seen[m.product] ?? []), k = marketKey(m1);
+  const seen = seenOf(m.product), k = marketKey(m1);
   const trialsBefore = trialsFor(stats, m1, 0, db.gha);
   let revalN = 0;
   for (const r of ghaDue((db.reval?.[m.product] ?? []).filter(is1h), Date.now())) { patches.push(revalidateGha(r, m1, c1, trialsBefore, Date.now(), history, extra, pool)); revalN++; }
@@ -122,7 +124,7 @@ for (const [i, { m, candles }] of ready.entries()) {
   const left = budget - (Date.now() - start);
   if (left <= 0) break;
   const until = Date.now() + left / (ready.length - i); // part égale du temps restant
-  const k = marketKey(m), seen = new Set(db.seen[m.product] ?? []);
+  const k = marketKey(m), seen = seenOf(m.product);
   const parents: Candidate[] = (db.parents[m.product] ?? []).map((p) => ({ market: m.name, product: m.product, symbol: m.symbol, kind: "perps", interval: "15m", family: p.family as never, params: p.params as never }));
   const forced = db.forced.filter((p) => p.product === m.product).map((p) => ({ c: { market: m.name, product: m.product, symbol: m.symbol, kind: "perps" as const, interval: "15m" as const, family: p.family as never, params: p.params as never }, rationale: `plan #${p.id} relu une fois sur l'historique long (C-G)`, ...(p.created_at ? { frozenAt: p.created_at } : {}) })); // papier à partir du gel
   const trialsBefore = trialsFor(stats, m, seen.size, db.gha);
@@ -135,8 +137,12 @@ for (const [i, { m, candles }] of ready.entries()) {
   rows.push(...out.rows); trials[k] = (trials[k] ?? 0) + out.tested; addHist(k, out.tHist);
   log(`${m.symbol} : ${out.tested} réglages jugés${forced.length ? `, dont ${forced.length} plan(s) imposé(s)` : ""}, ${revalN} ligne(s) revalidée(s)`);
 }
-writeFileSync(join(outDir, "rows.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""));
+// 22/12 (chercheur léger) : research ne reçoit plus les réglages tirés au hasard et rejetés (effacés 3 jours plus tard par Supabase) ;
+// chaque réglage jugé laisse seulement son hash dans research_seen (jamais rejugé, essais comptés comme avant).
+const kept = rows.filter(ghaKeep);
+writeFileSync(join(outDir, "rows.jsonl"), kept.map((r) => JSON.stringify(r)).join("\n") + (kept.length ? "\n" : ""));
+writeFileSync(join(outDir, "seen.csv"), ghaSeenCsv(rows));
 writeFileSync(join(outDir, "trials.json"), JSON.stringify(trials));
 writeFileSync(join(outDir, "tstats.json"), JSON.stringify(tstats));
 writeFileSync(join(outDir, "updates.jsonl"), patches.map((x) => JSON.stringify(x)).join("\n") + (patches.length ? "\n" : ""));
-log(`total : ${rows.length} lignes, ${patches.length} revalidée(s), ${Math.round((Date.now() - start) / 60_000)} min`);
+log(`total : ${rows.length} réglages jugés, ${kept.length} lignes écrites, ${patches.length} revalidée(s), ${Math.round((Date.now() - start) / 60_000)} min`);
