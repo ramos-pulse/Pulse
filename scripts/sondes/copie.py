@@ -104,4 +104,18 @@ if rows:
     st, old = bl("BTC", 1, 0, int(pd.Timestamp("2025-01-01", tz="UTC").timestamp() * 1000))
     st2, first = bl("BTC", 10000, 0, int(pd.Timestamp("2025-08-01", tz="UTC").timestamp() * 1000))
     print(f"   profondeur : avant 2025 {len(old)} ligne(s) ; avant le 01/08/2025 {len(first)} ligne(s)" + (f", la plus ancienne {str(pd.to_datetime(min(x['timestamp'] for x in first), unit='ms' if first[0]['timestamp'] > 1e11 else 's'))[:10]}" if first else ""))
+
+# 8. Carnet et funding prédit (direct) : forme et coût
+try:
+    b = post({"type": "l2Book", "coin": "BTC"}); lv = b.get("levels", [[], []])
+    print(f"8. l2Book BTC : niveaux {len(lv[0])}/{len(lv[1])} ; champs d'un niveau {sorted(lv[0][0].keys()) if lv[0] else []}")
+    pf = post({"type": "predictedFundings"})
+    ven = collections.Counter(v[0] for _, vs in pf for v in vs)
+    ex = next((vs for c, vs in pf if c == "BTC"), [])
+    print(f"   predictedFundings : {len(pf)} marchés ; plateformes {dict(ven)} ; BTC {ex}")
+    subprocess.run(["curl", "-sfL", "--retry", "4", "-m", "900", "-o", "/tmp/ob.parquet", D + f"orderbooks_perps/orderbooks_perps_{DAY}.parquet"])
+    if os.path.exists("/tmp/ob.parquet"):
+        sc = pq.read_schema("/tmp/ob.parquet"); print("   Reservoir orderbooks_perps colonnes :", sc.names[:12])
+    else: print("   orderbooks_perps : chemin à confirmer (fichier du jour introuvable)")
+except Exception as er: print("8. erreur", str(er)[:80])
 print("coût : appels", dict(NC))
