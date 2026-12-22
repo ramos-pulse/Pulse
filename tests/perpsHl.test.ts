@@ -1017,3 +1017,43 @@ test("ordres à nettoyer (20/12) : une entrée « faiseur » du bot restée sur 
   // position sans stop connu : ses stops sont gardés (peut-être sa seule protection), règle d'avant inchangée
   assert.deepEqual(strayOrders([od({ oid: 6, reduceOnly: true, isTrigger: true })], { ...ctx, unprotected: new Set(["ETH"]) }), []);
 });
+
+test("S26 (22/12) : alerte « +x R » — une seule notification par position, coupée par défaut, trace dans la fermeture", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
+  const { alerteROf, alerteRDue, alerteRText } = await import("../supabase/functions/pulse/engine/alerteR.ts");
+  assert.equal(alerteROf(undefined), null, "absente → coupée");
+  assert.equal(alerteROf(null), null);
+  assert.equal(alerteROf("1"), null, "texte refusé");
+  assert.equal(alerteROf(0.2), null, "sous 0,5 R → coupée");
+  assert.equal(alerteROf(9), null, "au-dessus de 5 R → coupée");
+  assert.equal(alerteROf(1), 1);
+  assert.equal(alerteRDue(1, undefined, 0.99), false);
+  assert.equal(alerteRDue(1, undefined, 1), true);
+  assert.equal(alerteRDue(1, 123, 3), false, "déjà alertée");
+  assert.equal(alerteRDue(null, undefined, 3), false, "coupée");
+  assert.doesNotMatch(alerteRText("SOL", "long", 1.27), /\$/, "ni montant ni taille");
+  assert.match(alerteRText("SOL", "long", 1.27), /\+1,2 R/);
+
+  reset(); hl.mids.SOL = lastSol();
+  const { b, s, alerts, trades } = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans: [PLAN], maxPositions: 3, alerteR: 1 });
+  assert.equal(await runHlTick(s as never), "open", String(b.last_message));
+  const mem = b.price_history as { positions: Record<string, { entry: number; initialRisk: number; alerteR?: number }> };
+  const p0 = mem.positions.SOL!;
+  hl.mids.SOL = p0.entry + 0.8 * p0.initialRisk;
+  await runHlTick(s as never);
+  assert.equal(alerts.length, 0, "+0,8 R : pas encore");
+  hl.mids.SOL = p0.entry + 1.2 * p0.initialRisk;
+  await runHlTick(s as never);
+  assert.equal(alerts.length, 1, alerts.join(" | "));
+  assert.match(alerts[0]!, /SOL \(long\) à \+1,\d R/);
+  await runHlTick(s as never);
+  assert.equal(alerts.length, 1, "pas de 2e alerte pour la même position");
+  assert.equal(hl.pos.SOL!.szi > 0, true, "aucun ordre : la position reste ouverte");
+  // fermeture (stop chez Hyperliquid) : l'heure de l'alerte est inscrite dans le trade
+  const o = hl.orders.pop()!;
+  hl.mids.SOL = o.trig; fill("SOL", false, o.sz, o.trig);
+  await runHlTick(s as never); await runHlTick(s as never);
+  const close = trades.find((x) => x.action === "close");
+  assert.ok(close, "fermeture enregistrée");
+  assert.equal(typeof (close!.detail as { alerte_r?: string }).alerte_r, "string", "trace de l'alerte dans le détail");
+});
