@@ -98,7 +98,7 @@ const AGENT_KEY = "0x" + "11".repeat(32), ACCOUNT = "0x" + "ab".repeat(20);
 const META = [{ name: "BTC", szDecimals: 5, maxLeverage: 40 }, { name: "ETH", szDecimals: 4, maxLeverage: 25 }, { name: "SOL", szDecimals: 2, maxLeverage: 20 }];
 interface FakePos { szi: number; entryPx: number; lev: number }
 const hl = {
-  cash: 50, mids: { BTC: 60000, ETH: 3000, SOL: 70 } as Record<string, number>, pos: {} as Record<string, FakePos>, orders: [] as { oid: number; coin: string; trig: number; isBuy: boolean; sz: number }[],
+  cash: 50, mids: { BTC: 60000, ETH: 3000, SOL: 70 } as Record<string, number>, pos: {} as Record<string, FakePos>, orders: [] as { oid: number; coin: string; trig: number; isBuy: boolean; sz: number; tp?: boolean; cloid?: string }[], // 23/12 (T-N) : tp = objectif faiseur (Alo) au repos
   fills: [] as { coin: string; px: string; sz: string; side: string; time: number; closedPnl: string; fee: string; oid: number; dir: string }[],
   ledger: [] as { time: number; delta: { type: string; usdc: string } }[], oid: 100, signers: new Set<string>(), solTrend: 0, dir: 1, rejectStops: false, down: false, rejectMarket: "" as string, calm: false, lostReply: "" as string, multiCoins: false, partial: {} as Record<string, number>, // 20/12 : part exécutée d'un ordre « réduire seulement » (carnet trop mince)
 };
@@ -148,8 +148,8 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
       case "candleSnapshot": return ok(body.req.coin === "SOL" || (hl.multiCoins && hl.mids[body.req.coin] != null) ? solCandles(body.req.startTime, body.req.endTime).map((c) => { const k = body.req.coin === "SOL" ? 1 : (hl.mids[body.req.coin]! / hl.mids.SOL!); return { t: c.t, o: String(c.o * k), h: String(c.h * k), l: String(c.l * k), c: String(c.c * k), v: String(c.v) }; }) : []);
       case "userFillsByTime": return ok(hl.fills.filter((f) => f.time >= body.startTime));
       case "userNonFundingLedgerUpdates": if ((hl as { ledgerDown?: boolean }).ledgerDown) return new Response("trop de requêtes", { status: 429 }); return ok(hl.ledger.filter((l) => l.time >= body.startTime));
-      case "orderStatus": { const st = hl.orders.some((o) => o.oid === body.oid) ? "open" : (hl as { statusOf?: Record<number, string> }).statusOf?.[body.oid]; return ok(st ? { status: "order", order: { status: st } } : { status: "unknownOid" }); } // 16/12
-      case "frontendOpenOrders": if ((hl as { ordersDown?: boolean }).ordersDown) return new Response("trop de requêtes", { status: 429 }); return ok(hl.orders.map((o) => ({ coin: o.coin, oid: o.oid, isTrigger: true, triggerPx: String(o.trig), reduceOnly: true, side: o.isBuy ? "B" : "A", sz: String(o.sz), orderType: "Stop Market" })));
+      case "orderStatus": { const od = hl.orders.find((o) => o.oid === body.oid || (o.cloid != null && o.cloid === body.oid)); const st = od ? "open" : (hl as { statusOf?: Record<number, string> }).statusOf?.[body.oid]; return ok(st ? { status: "order", order: { status: st, ...(od ? { order: { oid: od.oid, origSz: String(od.sz), sz: String(od.sz), limitPx: String(od.trig) } } : {}) } } : { status: "unknownOid" }); } // 16/12 ; 23/12 : relu aussi par cloid
+      case "frontendOpenOrders": if ((hl as { ordersDown?: boolean }).ordersDown) return new Response("trop de requêtes", { status: 429 }); return ok(hl.orders.map((o) => ({ coin: o.coin, oid: o.oid, isTrigger: !o.tp, triggerPx: String(o.trig), reduceOnly: true, side: o.isBuy ? "B" : "A", sz: String(o.sz), orderType: o.tp ? "Limit" : "Stop Market", ...(o.cloid ? { cloid: o.cloid } : {}) })));
     }
     throw new Error(`info inconnue ${body.type}`);
   }
@@ -157,6 +157,7 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
   hl.signers.add(recoverAddress(l1Digest(body.action, body.nonce, true), body.signature));
   const a = body.action;
   if (a.type === "updateLeverage") { ((hl as unknown as { lev: Record<string, number> }).lev ??= {})[META[a.asset]!.name] = a.leverage; return ok({ status: "ok", response: { type: "default" } }); }
+  if (a.type === "cancel" && a.cancels.some((c: { o: number }) => (hl as { cancelFail?: number }).cancelFail === c.o)) { delete (hl as { cancelFail?: number }).cancelFail; return ok({ status: "ok", response: { type: "cancel", data: { statuses: [{ error: "Internal error" }] } } }); } // 23/12 (T-N) : annulation ratée une fois
   if (a.type === "cancel") { for (const c of a.cancels) hl.orders = hl.orders.filter((o) => o.oid !== c.o); return ok({ status: "ok", response: { type: "cancel", data: { statuses: ["success"] } } }); }
   if (a.type === "order") {
     const o = a.orders[0], coin = META[o.a]!.name, sz = Number(o.s);
@@ -165,6 +166,12 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (hl.rejectMarket === coin) return ok({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Insufficient margin to place order" }] } } }); // 6/12 : ordre refusé
     const px = hl.mids[coin]!;
     if (o.r && (!hl.pos[coin] || Math.sign(hl.pos[coin]!.szi) === (o.b ? 1 : -1))) return ok({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Reduce only order would increase position." }] } } }); // 20/12 : comme Hyperliquid
+    if (o.r && o.t.limit?.tif === "Alo") { // 23/12 (T-N) : objectif faiseur au repos (prix pas encore atteint), cloid noté ; coupure possible après la pose
+      if (o.b ? Number(o.p) >= px : Number(o.p) <= px) return ok({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Post only order would have immediately matched" }] } } });
+      const oid = ++hl.oid; hl.orders.push({ oid, coin, trig: Number(o.p), isBuy: o.b, sz, tp: true, cloid: o.c });
+      if (hl.lostReply === "tp:" + coin) { hl.lostReply = ""; return new Response("coupure", { status: 503 }); }
+      return ok({ status: "ok", response: { type: "order", data: { statuses: [{ resting: { oid } }] } } });
+    }
     if (hl.lostReply === "!" + coin && !o.r && o.t.limit?.tif === "Ioc") { hl.lostReply = ""; return new Response("coupure", { status: 503 }); } // 11/12 (T-B) : rien d'exécuté, réponse perdue
     if (o.b ? Number(o.p) < px : Number(o.p) > px) return ok({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Order could not immediately match" }] } } });
     const fsz = o.r && hl.partial[coin] ? Math.floor(sz * hl.partial[coin]! * 100) / 100 : sz; // 20/12 : IOC exécuté en partie, le reste annulé
@@ -1016,4 +1023,88 @@ test("ordres à nettoyer (20/12) : une entrée « faiseur » du bot restée sur 
   assert.deepEqual(out, [1, 6, 7]);
   // position sans stop connu : ses stops sont gardés (peut-être sa seule protection), règle d'avant inchangée
   assert.deepEqual(strayOrders([od({ oid: 6, reduceOnly: true, isTrigger: true })], { ...ctx, unprotected: new Set(["ETH"]) }), []);
+});
+
+// 23/12 (T-N, séance ponctuelle) : SORTIE FIXE d'une position du bot 2 et injection de pannes sur le circuit d'ordres. Rien de
+// ceci ne s'active en réel sans source active (liste vide par défaut). Montants inventés.
+function fixeStore(t: Parameters<typeof openSol>[0], extra: Record<string, unknown> = {}, cfg: Record<string, unknown> = {}) {
+  try { t.mock.timers.enable({ apis: ["Date"], now: MERCREDI }); } catch { /* déjà activé */ }
+  reset(); hl.mids.SOL = 71;
+  process.env.HL_ACCOUNT_ADDRESS = ACCOUNT; process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
+  setPerpsMarkets([{ asset: "BTC", candles: "hl:BTC" }, { asset: "ETH", candles: "hl:ETH" }, { asset: "SOL", candles: "hl:SOL" }]);
+  hl.pos.SOL = { szi: 1, entryPx: 70, lev: 5 };
+  hl.orders.push({ oid: 7, coin: "SOL", trig: 66, isBuy: false, sz: 1 });
+  const st = store({ autopilot: true, plans: [], ...cfg });
+  st.b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now(), positions: { SOL: { key: "SOL", symbol: "SOL", side: "long", entry: 70, stop: 66, best: 70, initialRisk: 4, openedAt: Date.now() - 3_600_000,
+    coinSize: 1, stopOid: 7, stopPx: 66, posInterval: "1h", exitMode: "fixe", target: 78, maxBars: 3, sourceId: "dp", source: "source dp · Perps SOL", ...extra } } };
+  st.b.position_asset = "SOL"; st.b.position_side = "long";
+  return st;
+}
+type FixeMem = { positions: Record<string, { stop?: number; tpOid?: number }> };
+const tps = () => hl.orders.filter((o) => o.tp);
+
+test("T-N sortie fixe : objectif posé en faiseur reduce-only, stop jamais suivi, fermeture à l'objectif sans ordre orphelin", async (t) => {
+  const { s, b, trades } = fixeStore(t);
+  assert.equal(await runHlTick(s as never), "hold", String(b.last_message));
+  assert.equal(tps().length, 1, "objectif posé chez Hyperliquid");
+  assert.deepEqual([tps()[0]!.trig, tps()[0]!.isBuy, tps()[0]!.sz], [78, false, 1]);
+  assert.ok(/^0x[0-9a-f]{32}$/.test(tps()[0]!.cloid ?? ""), "objectif avec cloid");
+  assert.equal((b.price_history as FixeMem).positions.SOL!.stop, 66, "pas de stop suiveur en sortie fixe");
+  hl.mids.SOL = 78.5;
+  assert.equal(await runHlTick(s as never), "close", String(b.last_message));
+  assert.equal(hl.pos.SOL, undefined, "position fermée");
+  assert.equal(hl.orders.length, 0, "ni stop ni objectif restés");
+  assert.equal(trades.find((x) => x.action === "close")!.reason, "objectif");
+});
+
+test("T-N pannes : annulation de l'objectif ratée avant la fermeture → retentée après (pas d'objectif orphelin)", async (t) => {
+  const { s, b } = fixeStore(t);
+  await runHlTick(s as never);
+  const tp = tps()[0]!; (hl as { cancelFail?: number }).cancelFail = tp.oid;
+  hl.mids.SOL = 78.5;
+  assert.equal(await runHlTick(s as never), "close", String(b.last_message));
+  assert.equal(hl.orders.length, 0, "objectif annulé après la fermeture");
+});
+
+test("T-N pannes : réponse perdue à la pose de l'objectif → relu par son cloid, un seul objectif", async (t) => {
+  const { s, b } = fixeStore(t);
+  hl.lostReply = "tp:SOL";
+  await runHlTick(s as never);
+  assert.equal(tps().length, 1, "un seul objectif");
+  assert.equal((b.price_history as FixeMem).positions.SOL!.tpOid, tps()[0]!.oid, "oid retrouvé par le cloid");
+  await runHlTick(s as never);
+  assert.equal(tps().length, 1, "pas de 2e objectif au passage suivant");
+});
+
+test("T-N pannes : stop refusé sur une position fixe → position suivie, aucune fermeture, nouvel essai", async (t) => {
+  const { s, b, trades } = fixeStore(t, { stopOid: undefined, stopPx: undefined });
+  hl.orders = []; hl.rejectStops = true;
+  assert.equal(await runHlTick(s as never), "hold", String(b.last_message));
+  assert.match(String(b.last_message), /non posé/);
+  assert.ok(hl.pos.SOL, "position gardée");
+  assert.ok(!trades.some((x) => x.action === "close"));
+});
+
+test("T-N sortie fixe : barrière de temps (3 bougies) → fermée, libellé « temps_fixe »", async (t) => {
+  const { s, b, trades } = fixeStore(t, { openedAt: MERCREDI - 3 * 3_600_000 });
+  assert.equal(await runHlTick(s as never), "close", String(b.last_message));
+  assert.equal(trades.find((x) => x.action === "close")!.reason, "temps_fixe");
+  assert.equal(hl.orders.length, 0);
+});
+
+test("T-N papier : sans réglage `sources` rien ne change ; source dp en papier → aucun ordre réel", async (t) => {
+  try { t.mock.timers.enable({ apis: ["Date"], now: MERCREDI }); } catch { /* déjà activé */ }
+  process.env.HL_ACCOUNT_ADDRESS = ACCOUNT; process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
+  setPerpsMarkets([{ asset: "BTC", candles: "hl:BTC" }, { asset: "ETH", candles: "hl:ETH" }, { asset: "SOL", candles: "hl:SOL" }]);
+  const VOL = { asset: "SOL", family: "volume", params: { volMult: 3, body: 1, trailAtr: 2.5 }, interval: "1h", source: "chercheur #3 · Perps SOL", score: 1, confidence: "nouvelle" };
+  for (const sources of [undefined, [{ id: "dp", etat: "papier" }]]) {
+    reset(); hl.mids.SOL = lastSol();
+    const { s, b } = store({ autopilot: true, plans: [VOL], ...(sources ? { sources } : {}) });
+    b.status = "paused"; b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now() };
+    await runHlTick(s as never);
+    assert.equal(hl.orders.length + Object.keys(hl.pos).length, 0, "aucun ordre réel");
+    const sp = (b.price_history as { srcPaper?: { seen: Record<string, number> } }).srcPaper;
+    if (!sources) assert.equal(sp, undefined, "réglage absent : pas de circuit papier");
+    else assert.ok(sp && Object.keys(sp.seen).length === 1, "source dp lue sur la bougie close");
+  }
 });

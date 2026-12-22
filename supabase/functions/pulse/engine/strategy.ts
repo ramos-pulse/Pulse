@@ -566,6 +566,7 @@ export interface Pending { kind: "buy" | "sell" | "partial" | "open" | "close"; 
 export interface Position {
   key: string; symbol: string; side: Side;
   entry?: number; stop?: number; best?: number; initialRisk?: number; stopCandle?: number; openedAt?: number; quoteErr?: string;
+  exitMode?: "fixe"; maxBars?: number; sourceId?: string; // 23/12 (T-N) : sortie fixe (stop, objectif faiseur, barrière de temps), source du signal
   echec?: "garder" | "sortir"; // 21/12 (D-K) : décision unique de la sortie « échec 3 » (echec.ts)
   strategy?: SpotStrategy | SetupFamily | "nouveau"; posParams?: Params | RsiParams | SetupParams; posInterval?: Interval; source?: string;
   target?: number;           // objectif de prix (familles « à objectif » : ORB, VWAP, funding)
@@ -658,6 +659,7 @@ export interface Memory {
   venue?: "jupiter" | "hyperliquid"; // plateforme du bot perps lors du dernier tick (changement = compteurs remis à zéro)
   fresh?: Record<string, string>; // agent nouveaux tokens : tokens déjà achetés (mint → jour), jamais rachetés       // dernier envoi privé (Jito) non exécuté : voie normale pendant 15 min
   errStreak?: number;        // erreurs consécutives (chien de garde)
+  srcPaper?: import("./sourcesPapier.ts").SrcPaper; // 23/12 (T-N) : circuit papier des sources (positions, SPRT par source)
   paperSignals?: { t: number; candle: number; asset: string; family: string; side: Side; price: number; stop: number; source: string }[]; // 10/12 (C2) : signaux perps notés sur papier
   elPending?: Record<string, import("./entreeLong.ts").ElPending>; // 10/12 (P1, E-L) : longs en attente de confirmation
   redLineAdj?: number; // 13/12 : dépôts − retraits depuis l'installation de la ligne rouge (décalent son seuil)

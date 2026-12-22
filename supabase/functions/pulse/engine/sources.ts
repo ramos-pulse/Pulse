@@ -17,6 +17,13 @@ export interface SourceSignal {
   event?: string;   // clé de l'événement (même pic vu par deux sources = un seul pari)
 }
 
+/** 23/12 (T-N, séance ponctuelle) : une source ne fait que lire des bougies (et ses données) et rendre un signal, ou rien. */
+export interface SourceCandle { t: number; o: number; h: number; l: number; c: number; v?: number }
+export interface Source {
+  id: string; // présent dans SOURCES.priority
+  signal(asset: string, candles: readonly SourceCandle[], data?: unknown): SourceSignal | null;
+}
+
 export const SOURCES = {
   // ordre fixé d'avance : en cas de même événement, la première source de la liste gagne. Ajouter une source = un essai compté.
   priority: ["cj", "dp", "ch"] as readonly string[],
@@ -95,5 +102,30 @@ export function fixedExit(p: { side: Side; stop: number; target: number | null; 
   if (long ? price <= p.stop : price >= p.stop) return "stop_loss";
   if (p.target != null && (long ? price >= p.target : price <= p.target)) return "objectif";
   if (finite(p.openedAt) && maxBars >= 1 && ivMs > 0 && now - p.openedAt >= maxBars * ivMs) return "temps";
+  return null;
+}
+
+/** 23/12 (T-N) : clé d'une position « fixe » (sortie fixe). Champs ajoutés à la position du bot 2. */
+export interface FixedFields { exitMode?: "fixe"; target?: number; maxBars?: number; sourceId?: string }
+
+/** 23/12 (T-N) : résultat net en R d'une sortie, frais aller et retour comptés `feeMult` fois (×2 = règle de la porte). */
+export function fixedR(side: Side, entry: number, stop: number, exit: number, feePct: number, feeMult = 2): number | null {
+  const risk = side === "long" ? entry - stop : stop - entry;
+  if (!(risk > 0) || ![entry, exit, feePct].every(finite)) return null;
+  const gross = side === "long" ? exit - entry : entry - exit;
+  return (gross - feeMult * 2 * feePct * entry) / risk;
+}
+
+/** 23/12 (T-N) : sortie fixe d'une position de papier sur les bougies closes depuis son ouverture (stop d'abord si une bougie
+ *  touche les deux : hypothèse prudente). Rend le prix et la raison, ou null si rien n'est encore touché. */
+export function fixedExitOnCandles(p: { side: Side; stop: number; target: number; openedAt: number; maxBars: number }, candles: readonly SourceCandle[], ivMs: number): { px: number; why: "stop_loss" | "objectif" | "temps"; t: number } | null {
+  const long = p.side === "long";
+  const after = candles.filter((k) => k.t >= p.openedAt);
+  for (let i = 0; i < after.length; i++) {
+    const k = after[i]!;
+    if (long ? k.l <= p.stop : k.h >= p.stop) return { px: p.stop, why: "stop_loss", t: k.t };
+    if (long ? k.h >= p.target : k.l <= p.target) return { px: p.target, why: "objectif", t: k.t };
+    if (i + 1 >= p.maxBars) return { px: k.c, why: "temps", t: k.t + ivMs };
+  }
   return null;
 }

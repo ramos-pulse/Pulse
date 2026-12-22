@@ -1,3 +1,4 @@
+import { SOURCES } from "./sources.ts"; // 23/12 (T-N)
 // SÉLECTION SANS HASARD (13/12, go de Ramos 13:20) — logique pure, testable.
 //
 // Constat (directeur, RECH 4) : 20 plans en réel annonçaient un PF de test médian de 3,9 ; en réel, PF ~0,1 à 0,3.
@@ -269,4 +270,42 @@ export function witnessOf(trades: readonly WTrade[], pool: readonly WSeries[], f
     if (p.ecart < o.minEdgePct) return { ok: false, why: `témoin non battu (${k === "weekend" ? "week-end" : k} : écart ${p.ecart} %/trade < ${o.minEdgePct})`, ...base };
   }
   return { ok: true, why: `témoin battu (écart ${parts.tout.ecart} %/trade sur ${parts.tout.n} trades, ${o.draws} tirages)`, ...base };
+}
+
+// 23/12 (T-N, séance ponctuelle, technicien, proposition) : SOURCES ACTIVES du bot 2, chacune avec son état et son compteur SPRT.
+// Liste VIDE par défaut : sans réglage, rien ne change. Une source n'avance d'état (papier → taille minimale → taille normale)
+// que par le réglage (décision de Ramos / vote) ; le code ne la promeut jamais seul, il peut seulement l'arrêter (SPRT).
+export type SourceEtat = "papier" | "mini" | "normal";
+export interface SourceActive { id: string; etat: SourceEtat }
+export const SOURCES_ACTIVES: readonly SourceActive[] = [];
+/** Réglage `sources` du bot 2 lu prudemment : [{ id, etat }] ; id inconnu, doublon ou état illisible → ignoré. */
+export function sourcesActives(raw: unknown): SourceActive[] {
+  if (!Array.isArray(raw)) return [...SOURCES_ACTIVES];
+  const out: SourceActive[] = [];
+  for (const x of raw) {
+    const id = (x as { id?: unknown })?.id, etat = (x as { etat?: unknown })?.etat;
+    if (typeof id !== "string" || !SOURCES.priority.includes(id) || out.some((o) => o.id === id)) continue;
+    if (etat !== "papier" && etat !== "mini" && etat !== "normal") continue;
+    out.push({ id, etat });
+  }
+  return out;
+}
+/**
+ * SPRT par source (paramètres du directeur) : H0 = 0 R contre H1 = +0,4 R par trade, σ = 1,37 R. Compteur Σ(R − 0,2) :
+ * arrêt si ≤ −7,3 R (α = 5 %, β = 20 %) ; « accepter » si ≥ +13,0 R (même α, β), ce qui autorise seulement à DEMANDER le passage
+ * à l'état suivant. R = résultat net, frais comptés ×2.
+ */
+export const SPRT = { h0: 0, h1: 0.4, sigma: 1.37, k: 0.2, stopAt: -7.3, acceptAt: 13 } as const;
+export interface SprtState { n: number; sumR: number; s: number; verdict: "continuer" | "arreter" | "accepter"; at?: number }
+export function sprtNew(): SprtState { return { n: 0, sumR: 0, s: 0, verdict: "continuer" }; }
+export function sprtStep(st: SprtState | undefined, r: number, now = Date.now()): SprtState {
+  const cur = st ?? sprtNew();
+  if (cur.verdict === "arreter" || !Number.isFinite(r)) return cur; // arrêtée : figée (seul un nouveau réglage, compté comme un essai, la relance)
+  const n = cur.n + 1, sumR = Math.round((cur.sumR + r) * 1e6) / 1e6, s = Math.round((cur.s + r - SPRT.k) * 1e6) / 1e6;
+  const verdict = s <= SPRT.stopAt ? "arreter" : s >= SPRT.acceptAt || cur.verdict === "accepter" ? "accepter" : "continuer";
+  return { n, sumR, s, verdict, ...(verdict !== "continuer" ? { at: cur.at ?? now } : {}) };
+}
+/** Une source peut-elle passer un ordre RÉEL ? Jamais en papier, jamais après un arrêt SPRT. */
+export function sourceLive(a: SourceActive, st: SprtState | undefined): boolean {
+  return a.etat !== "papier" && st?.verdict !== "arreter";
 }

@@ -20,7 +20,11 @@ import {
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, EDGE_FAMILIES, FAMILY_NAMES, expectedMove, needsFunding, needsOi, needsFundBasket, runnerStop, keepStop, RUNNER, type FundingParams } from "./setups.ts";
-import { planTag } from "./selection.ts";
+import { planTag, sourcesActives } from "./selection.ts";
+import { fixedExit } from "./sources.ts"; // 23/12 (T-N)
+import { INTERVAL_MS } from "./strategy.ts";
+import { dpSource } from "./sourceDp.ts";
+import { paperStep, type Feed } from "./sourcesPapier.ts";
 import { ESSAI, essaiActive, essaiRecord, essaiSizing, essaiSync, isEssai } from "./essai.ts";
 import { multiBlocked, multiMark } from "./multimarche.ts";
 import { ECHEC, echecApplies, echecDue, echecLate, echecSignal } from "./echec.ts"; // 21/12 (D-K)
@@ -381,6 +385,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       const closed = lastClosedCandle(now, iv);
       const fam = p.strategy && isSetup(p.strategy) ? p.strategy : null;
       const isRangePos = !!fam && !TRAILING.includes(fam);
+      const fixe = p.exitMode === "fixe" && p.target != null; // 23/12 (T-N) : sortie fixe, ni stop suiveur, ni moitié, ni recul
       const params = fam ? trailParams(p.posParams as SetupParams) : (p.posParams as Params | undefined) ?? cfg.trend ?? PRESETS[brain.preset[p.key] ?? "standard"] ?? DEFAULT_PARAMS;
       const candles = M?.candles ?? `hl:${p.key}`;
       let rangeOut: string | null = null;
@@ -418,7 +423,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
             }
           }
         }
-      } else if (!isRangePos && p.stopCandle !== closed) {
+      } else if (!isRangePos && !fixe && p.stopCandle !== closed) {
         const c = await getCandles(candles, iv, 40, now).catch(() => []);
         if (c.length > 20) {
           const last = c.at(-1)!.c;
@@ -428,14 +433,14 @@ export async function runHlTick(admin: Admin): Promise<string> {
         }
       }
       const r = p.initialRisk ? (p.side === "long" ? price - entry : entry - price) / p.initialRisk : 0;
-      if (cfg.partialTp && !isRangePos && !p.partialDone && r >= PARTIAL.atR) {
+      if (cfg.partialTp && !isRangePos && !fixe && !p.partialDone && r >= PARTIAL.atR) {
         p.stop = beStop(p.side, p.stop ?? entry, entry, marketOf(p.key)?.feePct ?? HL_RESEARCH_FEE); // 29/11 : entrée + frais
         p.partialDone = true;
         message = `${p.key} : gain de +${String(PARTIAL.atR).replace(".", ",")} fois le risque atteint, stop remonté au prix d'entrée.`;
       }
       // 29/11 : stratégie réglée « half » (validée par le chercheur) : la moitié vendue à 2 R, le reste continue avec le stop suiveur
       const hp = (p.posParams ?? {}) as { half?: number; hr?: number; hf?: number }, hAt = hp.hr ?? HALF.atR, hFrac = hp.hf ?? HALF.fraction; // 29/11 : niveau et part appris
-      if (cfg.partialTp && cfg.half && !isRangePos && !p.halfDone && hp.half && r >= hAt) {
+      if (cfg.partialTp && cfg.half && !isRangePos && !fixe && !p.halfDone && hp.half && r >= hAt) {
         const halfSz = o.size * hFrac;
         if (halfSz * price < HL_RULES.minNotionalUsd) { // 1/12 : moitié trop petite pour Hyperliquid (< 10 $) : on ne vend rien, mais le stop monte quand même à l'entrée
           p.halfDone = true;
@@ -471,7 +476,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       // le stop chez Hyperliquid suit le stop calculé ici (posé s'il manque, déplacé s'il a bougé)
       const stopNote = await syncStop(creds.key, asset, p, o).catch((e) => `${p.key} : stop Hyperliquid non posé (${(e as Error).message.slice(0, 80)}), je réessaie`);
       if (stopNote && !message) message = stopNote;
-      if (isRangePos) { const tpNote = await syncTarget(creds.key, asset, p, o, now).catch(() => null); if (tpNote && !message) message = tpNote; }
+      if (isRangePos || fixe) { const tpNote = await syncTarget(creds.key, asset, p, o, now).catch(() => null); if (tpNote && !message) message = tpNote; }
       p.live = { price, pnlPct: perpsChange(p.side, entry, price) * 100, at: now };
       p.peak = trackPeak(p.side, p.peak, entry, price); // 29/11 : gain maximal atteint (apprentissage des sorties)
       p.trough = trackTrough(p.side, p.trough, entry, price); // 29/11 : pire prix atteint (le creux)
@@ -486,11 +491,11 @@ export async function runHlTick(admin: Admin): Promise<string> {
         const d = echecSignal(p.side, entry, p.initialRisk, ce, p.openedAt, iv);
         if (d != null) p.echec = d ? "sortir" : "garder"; // null (donnée manquante) : rejugé au passage suivant, jamais de fermeture sur un trou
       }
-      const exit = manual ?? (isRangePos
+      const exit = manual ?? (fixe ? fixedExitOf(p, price, now, iv) : isRangePos
         ? ((p.side === "long" ? price <= (p.stop ?? 0) : price >= (p.stop ?? Infinity)) ? (p.runner ? "trailing_stop" : "stop_loss") : hitTarget ? "objectif" : rangeOut)
         : exitCheck({ side: p.side, entry, price, stop: p.stop ?? entry, initialRisk: p.initialRisk ?? entry * 0.03, openedAt: p.openedAt ?? now, interval: iv }, now))
         ?? (dk && p.echec === "sortir" ? "echec" : null) // 21/12 (D-K) : retentée tant que la fermeture échoue
-        ?? (reculSignal(p.side, entry, p.initialRisk, p.peak, price, cfg.recul) ? "recul" : null); // 8/12 (P7) : en dernier, après les autres sorties
+        ?? (!fixe && reculSignal(p.side, entry, p.initialRisk, p.peak, price, cfg.recul) ? "recul" : null); // 8/12 (P7) : en dernier, après les autres sorties
       if (exit) {
         const tpGone = p.tpOid ? await hlCancel(creds.key, asset, p.tpOid).then(() => true, () => false) : false; // 29/11 : l'objectif faiseur d'abord (sinon il resterait seul)
         try {
@@ -508,6 +513,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
         }
         if (exit === "recul") { const x = reculR(p.side, entry, p.initialRisk, p.peak, price); if (x) p.recul = { pic_R: Math.round(x.pic_R * 1000) / 1000, r_sortie: Math.round(x.r * 1000) / 1000 }; } // 8/12 (P7) : trace
         if (p.stopOid) await hlCancel(creds.key, asset, p.stopOid).catch(() => null);
+        if (fixe && p.tpOid && !tpGone) await hlCancel(creds.key, asset, p.tpOid).catch(() => null); // 23/12 (T-N) : jamais d'objectif orphelin (annulation ratée avant la fermeture → retentée après)
         const rc = await realizedClose(creds.account, p.key, p.openedAt ?? now - 86_400_000);
         message = recordClose(admin, mem, cfg, p.key, value, rc?.pnl ?? null, exit, exitPxAfterHalf(rc?.exitPx, rc?.closedSz, p.halfPx, p.halfSz));
         if (manual) admin.closeDone?.(p.key);
@@ -586,6 +592,23 @@ export async function runHlTick(admin: Admin): Promise<string> {
       await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value, last_message: (message || (held.length ? `${msg} · ${posText}` : msg)) + essNote });
       return "hold";
     };
+    // 23/12 (T-N) : circuit PAPIER des sources actives (réglage `sources`, vide par défaut → rien, aucune requête). Jamais d'ordre réel.
+    const srcAct = sourcesActives((bot.config as { sources?: unknown } | null)?.sources);
+    if (srcAct.length) {
+      try {
+        const feeds: Feed[] = [];
+        for (const f of sourceFeedsOf(srcAct, cfg.plans)) {
+          const M = marketOf(f.asset); if (!M) continue;
+          const closedT = lastClosedCandle(now, f.iv);
+          const fresh = mem.srcPaper?.seen[`${f.source.id}|${f.asset}|${INTERVAL_MS[f.iv]}`] !== closedT, open = mem.srcPaper?.open.some((q) => q.asset === f.asset) ?? false;
+          if (!fresh && !open) continue; // poids Hyperliquid : bougies relues seulement à une nouvelle bougie close ou pour juger un papier ouvert
+          const c = (await getCandles(M.candles, f.iv, 120, now).catch(() => [])).filter((k) => k.t <= closedT);
+          if (c.length) feeds.push({ source: f.source, asset: f.asset, ivMs: INTERVAL_MS[f.iv], candles: c });
+        }
+        const r = paperStep(mem.srcPaper, srcAct, feeds, held.map((p) => ({ asset: p.key, side: p.side })), now, (a) => marketOf(a)?.feePct ?? HL_RESEARCH_FEE);
+        mem.srcPaper = r.st;
+      } catch { /* une panne du papier ne bloque jamais le bot 2 : état inchangé, repris au passage suivant */ }
+    }
     if (paused) return await hold("En pause : aucune nouvelle entrée.");
 
     // 6. Entrées : une par marché, sur les stratégies validées par le chercheur.
@@ -763,6 +786,20 @@ export async function runHlTick(admin: Admin): Promise<string> {
 }
 
 /** Fermeture : résultat réel (gains réalisés − frais) ; sinon dernière valeur connue. Une part du gain va au coffre. */
+/** 23/12 (T-N) : sortie fixe d'une position du bot 2 (stop, objectif, barrière de temps « temps_fixe »). */
+function fixedExitOf(p: Position, price: number, now: number, iv: Interval): string | null {
+  const x = fixedExit({ side: p.side, stop: p.stop ?? p.entry ?? 0, target: p.target ?? null, openedAt: p.openedAt ?? NaN }, price, now, p.maxBars ?? 0, INTERVAL_MS[iv]);
+  return x === "temps" ? "temps_fixe" : x;
+}
+/** 23/12 (T-N) : quelles sources lisent quels marchés. « dp » = D-P sur les plans « volume » du bot (mêmes pics que le moteur). */
+export function sourceFeedsOf(actives: readonly { id: string }[], plans: readonly PerpsPlan[]): { source: ReturnType<typeof dpSource>; asset: string; iv: Interval }[] {
+  const out: { source: ReturnType<typeof dpSource>; asset: string; iv: Interval }[] = [];
+  for (const a of actives) {
+    if (a.id === "dp") for (const p of plans) if (p.family === "volume") out.push({ source: dpSource(p.params as SetupParams), asset: p.asset, iv: p.interval ?? "1h" });
+  }
+  return out;
+}
+
 function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, value: number, pnlUsd: number | null, reason: string, exitPx?: number | null) {
   const p = mem.positions?.[coin];
   const px = exitPx ?? p?.live?.price; // 6/12 (accord n° 2) : prix réel d'exécution ; à défaut, dernier prix vu par le bot
@@ -837,7 +874,7 @@ function label(reason?: string) {
   return reason === "stop_hl" ? "stop posé chez Hyperliquid" : reason === "fermee_ailleurs" ? "fermée hors du bot (ou liquidée)" : reason === "objectif" ? "objectif atteint"
     : reason === "trailing_stop" ? "stop suiveur, gain protégé" : reason === "stop_loss" ? "stop loss" : reason === "time_stop" ? "position sans élan"
     : reason === "orb_temps" ? "ORB : objectif non atteint à temps" : reason === "vwap_atteint" ? "retour au prix moyen du jour (VWAP) atteint" : reason === "vwap_temps" ? "VWAP : fin de journée sans retour"
-    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "objectif_faiseur" ? "objectif atteint (ordre faiseur chez Hyperliquid)" : reason === "rebond_temps" ? "rebond : délai écoulé" : reason === "retournement_temps" ? "retournement en V : délai écoulé" : reason === "arrondi_temps" ? "fond arrondi : délai écoulé" : reason === "tasse_temps" ? "tasse avec anse : délai écoulé" : reason === "bump_temps" ? "bump-and-run : délai écoulé" : reason === "desendettement_temps" ? "désendettement : délai écoulé (12 h)" : reason === "fundrel_temps" ? "funding relatif : délai écoulé (24 h)" : reason === "funding_suiveur_temps" ? "funding laissé courir : durée maximale" : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason === "recul" ? "recul depuis le meilleur gain (règle P7)" : reason === "echec" ? "pas de +0,3 R en 3 bougies : sortie « échec 3 » (règle D-K)" : reason === "stop_refuse" ? "stop refusé par Hyperliquid à l'entrée : position refermée aussitôt" : reason ?? "sortie";
+    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "objectif_faiseur" ? "objectif atteint (ordre faiseur chez Hyperliquid)" : reason === "rebond_temps" ? "rebond : délai écoulé" : reason === "retournement_temps" ? "retournement en V : délai écoulé" : reason === "arrondi_temps" ? "fond arrondi : délai écoulé" : reason === "tasse_temps" ? "tasse avec anse : délai écoulé" : reason === "bump_temps" ? "bump-and-run : délai écoulé" : reason === "desendettement_temps" ? "désendettement : délai écoulé (12 h)" : reason === "fundrel_temps" ? "funding relatif : délai écoulé (24 h)" : reason === "funding_suiveur_temps" ? "funding laissé courir : durée maximale" : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason === "recul" ? "recul depuis le meilleur gain (règle P7)" : reason === "echec" ? "pas de +0,3 R en 3 bougies : sortie « échec 3 » (règle D-K)" : reason === "stop_refuse" ? "stop refusé par Hyperliquid à l'entrée : position refermée aussitôt" : reason === "temps_fixe" ? "sortie fixe : barrière de temps atteinte (T-N)" : reason ?? "sortie";
 }
 function errStreak(admin: Admin, mem: Memory, who: string, msg: string) {
   mem.errStreak = (mem.errStreak ?? 0) + 1;
