@@ -35,7 +35,9 @@ export interface Ctx { win: Candle[]; side: Side; sig: Signal; plan: ReplayPlan;
 export interface ExitRule { tpCol?: number; lockAtCol?: number; lockCol?: number }
 /** Variante d'entrée : `signal` remplace le signal du moteur (nouveau signal à tester, même fenêtre de bougies closes) ;
  *  `accept` filtre un signal ; `confirm` = bougies closes de plus dans le sens du signal avant d'entrer. */
-export interface Variant { id: string; label: string; signal?: (win: Candle[], plan: ReplayPlan, allowShort: boolean, extra?: Extra) => SetupSignal | Signal; accept?: (x: Ctx) => boolean; confirm?: number; exit?: ExitRule }
+export interface Variant { id: string; label: string; signal?: (win: Candle[], plan: ReplayPlan, allowShort: boolean, extra?: Extra) => SetupSignal | Signal; accept?: (x: Ctx) => boolean; confirm?: number; exit?: ExitRule;
+  maxStopAtr?: number;              // 22/12 (S31, V3) : pas d'entrée si la distance entrée → stop dépasse maxStopAtr × l'ATR 14 de la dernière bougie close
+  elOff?: readonly string[] }       // 22/12 (S31, V2) : familles sans E-L (entrée à l'ouverture suivante, comme les shorts)
 export interface ReplayTrade { t: number; asset: string; family: string; side: Side; r: number; rExit: number; mfeR: number; reason: string; variant: string; entry: number; exit: number; oos?: boolean }
 
 /** Levier tiré du stop, comme hlSizing en réel, et part du collatéral que vaut 1 R (levier × distance du stop). */
@@ -76,6 +78,9 @@ export const VARIANTS: Variant[] = [
   { id: "ech1", label: "objectif +30 % du collatéral, stop remonté à +3 % dès +10 %", exit: { tpCol: 0.3, lockAtCol: 0.1, lockCol: 0.03 } },
   { id: "tp30", label: "objectif +30 % du collatéral", exit: { tpCol: 0.3 } },
   { id: "tp22", label: "objectif +22 % du collatéral", exit: { tpCol: 0.22 } },
+  // 22/12 (S31, demande du directeur, seuils FIXÉS AVANT tout run : un essai chacun) : V3 et V2
+  { id: "stop3atr", label: "V3 : pas d'entrée si le stop est à plus de 3 ATR du prix d'entrée", maxStopAtr: 3 },
+  { id: "volsansel", label: "V2 : pas d'E-L pour la famille volume (entrée à l'ouverture suivante)", elOff: ["volume"] },
 ];
 export const variantOf = (id: string) => VARIANTS.find((v) => v.id === id);
 
@@ -111,7 +116,7 @@ export function replayPlan(plan: ReplayPlan, c: Candle[], o: ReplayOpts, v: Vari
     const side = sig.side, dist0 = Math.abs(sig.price - sig.stop);
     if (!(dist0 > 0)) { i++; continue; }
     // entrée : ouverture de la bougie suivante, ou après les bougies de confirmation (E-L pour les longs, `confirm` de la variante)
-    const px = c[i + 1]!.o, conf = (useEl && side === "long" ? 1 : 0) + (v.confirm ?? 0);
+    const px = c[i + 1]!.o, conf = (useEl && side === "long" && !v.elOff?.includes(plan.family) ? 1 : 0) + (v.confirm ?? 0);
     let j = i + 1, ok = true, stop = side === "long" ? px - dist0 : px + dist0;
     for (let k = 0; k < conf; k++) {
       const cc = c[i + 1 + k]; if (!cc || i + 2 + k >= c.length) { ok = false; break; }
@@ -125,6 +130,7 @@ export function replayPlan(plan: ReplayPlan, c: Candle[], o: ReplayOpts, v: Vari
     if (conf === 0) stop = side === "long" ? entry - dist0 : entry + dist0; // stop à la même distance que le signal, depuis le prix d'entrée
     if (side === "long" ? entry <= stop : entry >= stop) { i = j; continue; } // déjà au stop : pas d'entrée (elDist)
     const risk = Math.abs(entry - stop);
+    if (v.maxStopAtr != null) { const a = atr(winAt(j - 1), 14).at(-1)!; if (!(a > 0) || risk > v.maxStopAtr * a + 1e-12) { i = j; continue; } } // 22/12 (S31, V3)
     // 13/12 v2 : sorties en % du collatéral (levier tiré du stop, comme en réel) ; un mouvement de x % du collatéral = x ÷ levier du prix
     const X = v.exit, { lev } = colLev(entry, risk, o.maxLev ?? REJEU.maxLev);
     const tpPx = X?.tpCol != null ? entry * (1 + (side === "long" ? 1 : -1) * X.tpCol / lev) : undefined;
