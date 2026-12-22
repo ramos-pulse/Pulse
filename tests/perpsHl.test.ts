@@ -256,6 +256,35 @@ test("short sur marché baissier : vente à découvert, stop AU-DESSUS du prix",
   assert.equal(hl.orders[0]!.isBuy, true, "le stop d'un short rachète");
 });
 
+test("S27 (22/12) : glissement en R, à l'entrée et à la sortie (observation seulement)", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
+  const { glisseR, glisseEntree } = await import("../supabase/functions/pulse/engine/glissement.ts");
+  assert.equal(glisseR(true, 1.0, 1.01, 0.05), 0.2, "achat 0,01 au-dessus, risque 0,05 → 0,2 R payé");
+  assert.equal(glisseR(false, 1.0, 0.99, 0.05), 0.2, "vente 0,01 au-dessous → 0,2 R payé");
+  assert.equal(glisseR(false, 1.0, 1.01, 0.05), -0.2, "vente au-dessus → gagné");
+  assert.equal(glisseR(true, 1.0, 1.0, 0.05), 0);
+  assert.equal(glisseR(true, 1.0, 1.01, 0), null, "risque nul → rien");
+  assert.equal(glisseR(true, null, 1.01, 0.05), null, "référence absente → rien");
+  assert.deepEqual(glisseEntree("short", 1.02, 1.0, 0.99, 1.04), { entree_R: 0.6, signal_R: 0.2 });
+
+  reset(); hl.mids.SOL = lastSol();
+  const { b, s, trades } = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans: [PLAN], maxPositions: 3 });
+  assert.equal(await runHlTick(s as never), "open", String(b.last_message));
+  const g = (trades.find((x) => x.action === "open")!.detail as { glissement?: { entree_R: number; signal_R: number } }).glissement;
+  assert.ok(g, "glissement d'entrée inscrit");
+  assert.equal(g!.entree_R, 0, "exécuté au prix vu à la décision (faux Hyperliquid)");
+  // stop déclenché chez Hyperliquid 1 % plus bas que son prix (trou) : coût positif inscrit à la fermeture
+  const mem = b.price_history as { positions: Record<string, { stop: number; initialRisk: number }> };
+  const p0 = mem.positions.SOL!, o = hl.orders.pop()!, px = o.trig * 0.99;
+  hl.mids.SOL = px; fill("SOL", false, o.sz, px);
+  await runHlTick(s as never); await runHlTick(s as never);
+  const close = trades.find((x) => x.action === "close")!;
+  assert.equal(close.reason, "stop_hl");
+  const gs = (close.detail as { glissement_sortie_R?: number }).glissement_sortie_R;
+  assert.ok(gs != null && Math.abs(gs - (p0.stop - px) / p0.initialRisk) < 0.002, `glissement de sortie ${gs}`);
+  assert.ok(gs! > 0, "vente sous le stop = coût");
+});
+
 test("stop refusé par Hyperliquid : la position est refermée aussitôt et une alerte part", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: MERCREDI }); // 6/12 : heure figée un mercredi, sinon la règle « pas de tendance le week-end » bloque l'entrée le samedi et le dimanche
 
@@ -1016,33 +1045,4 @@ test("ordres à nettoyer (20/12) : une entrée « faiseur » du bot restée sur 
   assert.deepEqual(out, [1, 6, 7]);
   // position sans stop connu : ses stops sont gardés (peut-être sa seule protection), règle d'avant inchangée
   assert.deepEqual(strayOrders([od({ oid: 6, reduceOnly: true, isTrigger: true })], { ...ctx, unprotected: new Set(["ETH"]) }), []);
-});
-
-test("S27 (22/12) : glissement en R, à l'entrée et à la sortie (observation seulement)", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: MERCREDI });
-  const { glisseR, glisseEntree } = await import("../supabase/functions/pulse/engine/glissement.ts");
-  assert.equal(glisseR(true, 1.0, 1.01, 0.05), 0.2, "achat 0,01 au-dessus, risque 0,05 → 0,2 R payé");
-  assert.equal(glisseR(false, 1.0, 0.99, 0.05), 0.2, "vente 0,01 au-dessous → 0,2 R payé");
-  assert.equal(glisseR(false, 1.0, 1.01, 0.05), -0.2, "vente au-dessus → gagné");
-  assert.equal(glisseR(true, 1.0, 1.0, 0.05), 0);
-  assert.equal(glisseR(true, 1.0, 1.01, 0), null, "risque nul → rien");
-  assert.equal(glisseR(true, null, 1.01, 0.05), null, "référence absente → rien");
-  assert.deepEqual(glisseEntree("short", 1.02, 1.0, 0.99, 1.04), { entree_R: 0.6, signal_R: 0.2 });
-
-  reset(); hl.mids.SOL = lastSol();
-  const { b, s, trades } = store({ aggr: 3, maxLev: 5, autopilot: true, pilotAggressive: true, plans: [PLAN], maxPositions: 3 });
-  assert.equal(await runHlTick(s as never), "open", String(b.last_message));
-  const g = (trades.find((x) => x.action === "open")!.detail as { glissement?: { entree_R: number; signal_R: number } }).glissement;
-  assert.ok(g, "glissement d'entrée inscrit");
-  assert.equal(g!.entree_R, 0, "exécuté au prix vu à la décision (faux Hyperliquid)");
-  // stop déclenché chez Hyperliquid 1 % plus bas que son prix (trou) : coût positif inscrit à la fermeture
-  const mem = b.price_history as { positions: Record<string, { stop: number; initialRisk: number }> };
-  const p0 = mem.positions.SOL!, o = hl.orders.pop()!, px = o.trig * 0.99;
-  hl.mids.SOL = px; fill("SOL", false, o.sz, px);
-  await runHlTick(s as never); await runHlTick(s as never);
-  const close = trades.find((x) => x.action === "close")!;
-  assert.equal(close.reason, "stop_hl");
-  const gs = (close.detail as { glissement_sortie_R?: number }).glissement_sortie_R;
-  assert.ok(gs != null && Math.abs(gs - (p0.stop - px) / p0.initialRisk) < 0.002, `glissement de sortie ${gs}`);
-  assert.ok(gs! > 0, "vente sous le stop = coût");
 });
