@@ -1017,3 +1017,33 @@ test("ordres à nettoyer (20/12) : une entrée « faiseur » du bot restée sur 
   // position sans stop connu : ses stops sont gardés (peut-être sa seule protection), règle d'avant inchangée
   assert.deepEqual(strayOrders([od({ oid: 6, reduceOnly: true, isTrigger: true })], { ...ctx, unprotected: new Set(["ETH"]) }), []);
 });
+
+// 23/12 (technicien, S33) : liquidateHl (ligne rouge, plancher, fin de mission) inscrivait la fermeture d'une position SUIVIE à la
+// main : sans plan_id (le déclassement −5 R ne voyait pas la perte), sans entrée ni stop, hors coffre, et hors somme de l'essai
+// (l'arrêt à −3 $ ne comptait pas cette perte). Maintenant elle passe par recordClose, comme toute autre fermeture. Montants inventés.
+test("ligne rouge (S33) : fermeture d'une position suivie inscrite avec plan_id, entrée, stop et somme de l'essai", async () => {
+  for (const [src, tag] of [["chercheur #42 · Perps SOL", { plan_id: 42 }], ["essai #7 · Perps SOL", {}]] as const) {
+    reset(); hl.mids.SOL = 68;
+    process.env.HL_ACCOUNT_ADDRESS = ACCOUNT; process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
+    hl.pos.SOL = { szi: 1, entryPx: 70, lev: 5 }; hl.cash = 11; // capital sous le seuil par défaut
+    hl.orders.push({ oid: 7, coin: "SOL", trig: 66, isBuy: false, sz: 1 });
+    const { s, b, trades } = store({ autopilot: true, plans: [] });
+    Object.assign(s, { essai: { cfg: essaiOf({ on: true, plans: [7], plafondUsd: 3, debut: ESSAI_DEBUT }), plans: [] } });
+    b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now(), essai: { debut: ESSAI_DEBUT, pnlUsd: 0, trades: 0 },
+      positions: { SOL: { key: "SOL", symbol: "SOL", side: "long", entry: 70, stop: 66, best: 70, initialRisk: 4, openedAt: Date.now() - 3_600_000, coinSize: 1, stopOid: 7, source: src } } };
+    b.position_asset = "SOL"; b.position_side = "long";
+    assert.equal(await runHlTick(s as never), "red_line", String(b.last_message));
+    assert.equal(Object.keys(hl.pos).length, 0, "position fermée chez Hyperliquid");
+    const c = trades.find((x) => x.action === "close" && x.asset === "SOL")!;
+    assert.ok(c, "fermeture inscrite");
+    assert.equal(c.reason, "stopped");
+    const d = c.detail as Record<string, unknown>;
+    assert.equal(d.plan_id, (tag as { plan_id?: number }).plan_id, `plan_id pour ${src}`);
+    assert.equal(d.entree, 70, "prix d'entrée inscrit");
+    assert.equal(d.stop, 66, "stop inscrit");
+    assert.ok(Number(c.pnl_usd) < 0, "perte réelle");
+    const e = (b.price_history as { essai: { trades: number; pnlUsd: number } }).essai;
+    if (src.startsWith("essai")) { assert.equal(e.trades, 1, "comptée dans l'essai"); assert.ok(Math.abs(e.pnlUsd - Number(c.pnl_usd)) < 1e-9, "somme de l'essai = perte"); }
+    else assert.equal(e.trades, 0, "un plan du chercheur ne compte pas dans l'essai");
+  }
+});
