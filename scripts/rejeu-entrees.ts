@@ -20,7 +20,7 @@ import { fundingHistory } from "../supabase/functions/pulse/engine/funding.ts";
 import { HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
 import { isSetup, needsFunding, sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
 import { INTERVAL_MS, RECUL, type Candle, type Interval } from "../supabase/functions/pulse/engine/strategy.ts";
-import { calage, dpReport, parTranche, REJEU, replayPlan, summarizeReplay, variantOf, VARIANTS, type RealTrade, type ReplayPlan, type ReplayTrade } from "../supabase/functions/pulse/engine/rejeu.ts";
+import { calage, dpReport, pairedVerdict, parTranche, REJEU, replayPlan, summarizeReplay, variantOf, VARIANTS, type RealTrade, type ReplayPlan, type ReplayTrade } from "../supabase/functions/pulse/engine/rejeu.ts";
 
 const arg = (k: string) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
 const flag = (k: string) => process.argv.includes(k);
@@ -91,7 +91,7 @@ async function main() {
   const plans = arg("--plans") ? plansFrom(JSON.parse(readFileSync(arg("--plans")!, "utf8"))) : plansFrom(DEFAULT_PLANS);
   const end = Math.floor(Date.now() / 900_000) * 900_000, from = end - days * 86_400_000;
   const btc1h = await candlesOf("BTC", "1h", days * 24 + REJEU.window + 10, end).catch(() => []);
-  const all: ReplayTrade[] = [], notes: string[] = [], replayed: ReplayPlan[] = [];
+  const all: ReplayTrade[] = [], notes: string[] = [], replayed: ReplayPlan[] = [], dqDone = new Set<string>();
   const reels = arg("--reels") ? reelsFrom(JSON.parse(readFileSync(arg("--reels")!, "utf8"))) : null;
   const runs = reels && !variants.some((v) => v.id === "base") ? [variantOf("base")!, ...variants] : variants; // le calage se fait sur la base
   for (const plan of plans) {
@@ -105,7 +105,8 @@ async function main() {
     if (extra && !extra.funding.length) notes.push(`${plan.asset} : historique du funding indisponible, la famille funding n'y donnera aucun signal`);
     const maxLev = (await hlAsset(plan.asset).catch(() => null))?.maxLeverage ?? REJEU.maxLev;
     replayed.push(plan); // 22/12 (S30) : seuls les plans réellement rejoués comptent pour le calage
-    for (const v of runs) all.push(...replayPlan(plan, c, { feePct: fee, from: start, btc1h, extra, maxLev, ...(flag("--recul") ? { recul: { ...RECUL, on: true } } : {}), ...(flag("--sans-echec") ? { echec: false } : {}) }, v)); // 22/12 (T-M) : D-K comme en réel, --sans-echec pour l'ancien rejeu
+    for (const v of runs) if (!(v.breakout && dqDone.has(`${plan.asset}|${plan.interval}`))) all.push(...replayPlan(plan, c, { feePct: fee, from: start, btc1h, extra, maxLev, ...(flag("--recul") ? { recul: { ...RECUL, on: true } } : {}), ...(flag("--sans-echec") ? { echec: false } : {}) }, v)); // 22/12 (T-M) : D-K comme en réel, --sans-echec pour l'ancien rejeu
+    dqDone.add(`${plan.asset}|${plan.interval}`); // 23/12 (D-Q) : ne dépend pas de la famille du plan → rejouée une seule fois par marché et intervalle
   }
   console.log(`rejeu des entrées : ${plans.length} plan(s), ${days} j, frais ${(fee * 100).toFixed(3)} % par côté, variantes ${variants.map((v) => v.id).join(", ")}`);
   for (const n of notes) console.log(`note : ${n}`);
@@ -129,6 +130,12 @@ async function main() {
   if (dated.length) {
     console.log("--- avant / après la validation du plan (après = hors échantillon) ---\nfamille | variante | n | PF | R moyen | somme R | % gagnants");
     for (const s of summarizeReplay(dated.map((t) => ({ ...t, family: `${t.oos ? "après" : "avant"} ${t.family}` })))) console.log(`${s.family} | ${s.variant} | ${s.n} | ${s.pf ?? "∞"} | ${fmtR(s.avgR)} | ${fmtR(s.sumR)} | ${s.winRate}`);
+  }
+  // 23/12 : critère de rejet COMMUN (gain apparié hors échantillon < +0,1 R par trade, au moins 50 trades ; frais ×2 = --frais2)
+  console.log(`--- critère commun (frais ${flag("--frais2") ? "×2" : "×1, À RELANCER AVEC --frais2"}) ---\nvariante | verdict | n hors éch. | gain apparié R | raison`);
+  for (const v of variants.filter((x) => x.id !== "base")) {
+    const pv = pairedVerdict(all, v.id);
+    console.log(`${v.id} | ${pv.verdict} | ${pv.n} | ${pv.gain == null ? "—" : fmtR(pv.gain)} | ${pv.why}`);
   }
   if (variants.some((v) => v.id === "dp")) { // 22/12 (test D-P) : famille volume seulement, mêmes bougies pour toutes les variantes
     const rep = dpReport(all.filter((t) => t.family === "volume"));

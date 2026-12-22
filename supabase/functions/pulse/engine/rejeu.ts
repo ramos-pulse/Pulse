@@ -9,8 +9,8 @@
 // Fonctions pures (aucun réseau) : le script scripts/rejeu-entrees.ts télécharge les bougies et appelle replayPlan.
 // Une VARIANTE de signal s'ajoute dans VARIANTS (un filtre et/ou des bougies de confirmation) et se compare à la base
 // sur exactement les mêmes bougies.
-import { atr, beStop, btcWind, ema, exitCheck, HALF, INTERVAL_MS, PARTIAL, reculSignal, trailStop, trendSignal, DEFAULT_PARAMS, type Candle, type Interval, type Params, type ReculParams, type Side, type Signal, windBlocks } from "./strategy.ts";
-import { extendOnTime, isSetup, keepStop, runnerStop, RUNNER, setupExit, setupSignal, trailParams, TRAILING, type Extra, type FundingParams, type SetupFamily, type SetupParams, type SetupSignal } from "./setups.ts";
+import { atr, beStop, btcWind, ema, exitCheck, HALF, INTERVAL_MS, PARTIAL, reculSignal, smaSeries, trailStop, trendSignal, DEFAULT_PARAMS, type Candle, type Interval, type Params, type ReculParams, type Side, type Signal, windBlocks } from "./strategy.ts";
+import { extendOnTime, isSetup, keepStop, MAKER_TP, objectiveFill, runnerStop, RUNNER, setupExit, setupSignal, trailParams, TRAILING, type Extra, type FundingParams, type SetupFamily, type SetupParams, type SetupSignal } from "./setups.ts";
 import { EL } from "./entreeLong.ts";
 import { ECHEC } from "./echec.ts"; // 22/12 (T-M) : même règle D-K qu'en réel
 import { hlSafeLeverage } from "./perpsHl.ts";
@@ -40,7 +40,8 @@ export interface ExitRule { tpCol?: number; lockAtCol?: number; lockCol?: number
  *  `accept` filtre un signal ; `confirm` = bougies closes de plus dans le sens du signal avant d'entrer. */
 export interface Variant { id: string; label: string; signal?: (win: Candle[], plan: ReplayPlan, allowShort: boolean, extra?: Extra) => SetupSignal | Signal; accept?: (x: Ctx) => boolean; confirm?: number; exit?: ExitRule;
   maxStopAtr?: number;              // 22/12 (S31, V3) : pas d'entrée si la distance entrée → stop dépasse maxStopAtr × l'ATR 14 de la dernière bougie close
-  elOff?: readonly string[] }       // 22/12 (S31, V2) : familles sans E-L (entrée à l'ouverture suivante, comme les shorts)
+  elOff?: readonly string[];        // 22/12 (S31, V2) : familles sans E-L (entrée à l'ouverture suivante, comme les shorts)
+  breakout?: true }                 // 23/12 (D-Q) : entrée à la cassure de la base, sortie fixe (replayDq)
 export interface ReplayTrade { t: number; asset: string; family: string; side: Side; r: number; rExit: number; mfeR: number; reason: string; variant: string; entry: number; exit: number; oos?: boolean;
   regime?: "haussier" | "baissier" } // 22/12 (D-P) : sens du marché sur les 7 jours avant l'entrée (bougies closes)
 
@@ -90,6 +91,8 @@ export const VARIANTS: Variant[] = [
   // 22/12 (S31, demande du directeur, seuils FIXÉS AVANT tout run : un essai chacun) : V3 et V2
   { id: "stop3atr", label: "V3 : pas d'entrée si le stop est à plus de 3 ATR du prix d'entrée", maxStopAtr: 3 },
   { id: "volsansel", label: "V2 : pas d'E-L pour la famille volume (entrée à l'ouverture suivante)", elOff: ["volume"] },
+  // 23/12 (séance ponctuelle, D-Q voulu par Ramos) : réglages DQ FIXÉS AVANT tout run (un seul essai) ; replayDq ci-dessous
+  { id: "dq", label: "D-Q : ordre à la cassure d'une base (≥ 6 bougies dans 1,5 ATR), dans le sens de la moyenne 50 en 4 h, stop de l'autre côté, objectif 2 R en faiseur, echec3", breakout: true },
 ];
 export const variantOf = (id: string) => VARIANTS.find((v) => v.id === id);
 
@@ -163,6 +166,7 @@ export function netR(side: Side, entry: number, risk: number, exit: number, feeP
 
 /** Rejoue un plan (un marché, une famille, ses réglages) sur des bougies closes. Une position à la fois, comme en réel. */
 export function replayPlan(plan: ReplayPlan, c: Candle[], o: ReplayOpts, v: Variant = VARIANTS[0]!): ReplayTrade[] {
+  if (v.breakout) return replayDq(plan, c, o, v); // 23/12 (D-Q) : entrée et sorties à part, les autres variantes sont inchangées
   const out: ReplayTrade[] = [], W = REJEU.window, bar = INTERVAL_MS[plan.interval];
   const allowShort = o.allowShort !== false, useEl = o.el ?? EL.on, fam = plan.family !== "tendance" && isSetup(plan.family) ? plan.family : null;
   const trailing = !fam || TRAILING.includes(fam), P = plan.params as SetupParams;
@@ -347,4 +351,91 @@ export function calage(reels: RealTrade[], reps: ReplayTrade[], opts: { from?: n
   const list = Object.values(parts), cause = list.reduce((a, b) => (Math.abs(b.r) > Math.abs(a.r) ? b : a));
   const withPlan = rows.filter((x) => x.rep || hasPlan(x.real));
   return { n: real.length, found: rows.filter((x) => x.rep).length, nPlan: withPlan.length, foundPlan: withPlan.filter((x) => x.rep).length, doublons, rows, realFound, repFound, gap, parts: list, cause };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// 23/12 (séance ponctuelle, D-Q voulu par Ramos) : ENTRÉE À LA CASSURE DE LA BASE (capture SOL 1h du 22/12 : entrer quand la base
+// casse, pas après l'explosion). Tous les réglages sont fixés ici AVANT le moindre run : un seul essai, aucune optimisation.
+// ---------------------------------------------------------------------------------------------------
+export const DQ = { minBars: 6, maxBars: 48, rangeAtr: 1.5, atrN: 14, validBars: 6, ma4h: 50, targetR: 2 } as const;
+
+/** Base qui se termine sur la dernière bougie close : la plus longue suite (≥ DQ.minBars, ≤ DQ.maxBars) dont la fourchette
+ *  haut-bas totale reste ≤ DQ.rangeAtr × ATR(14) de la dernière bougie. Bougies closes seulement. */
+export function dqBase(win: Candle[]): { hi: number; lo: number; len: number } | null {
+  const n = win.length - 1;
+  if (n < DQ.atrN + DQ.minBars) return null;
+  const lim = DQ.rangeAtr * atr(win, DQ.atrN).at(-1)!;
+  if (!(lim > 0)) return null;
+  let hi = -Infinity, lo = Infinity, len = 0;
+  for (let k = n; k >= 0 && len < DQ.maxBars; k--) {
+    const h = Math.max(hi, win[k]!.h), l = Math.min(lo, win[k]!.l);
+    if (h - l > lim + 1e-12) break;
+    hi = h; lo = l; len++;
+  }
+  return len >= DQ.minBars ? { hi, lo, len } : null;
+}
+
+/** Rejoue D-Q : à la clôture d'une bougie (décision), s'il y a une base et que la clôture est du même côté que la moyenne 50 des
+ *  bougies 4 h COMPLÈTES, ordre d'achat au-dessus du haut (vente sous le bas pour un short), valable DQ.validBars bougies, annulé
+ *  si l'autre côté de la base casse avant. Exécution au niveau, ou à l'ouverture si elle saute le niveau (preneur). Stop de l'autre
+ *  côté de la base (touché dès la bougie d'entrée : prudent). Objectif DQ.targetR × risque en faiseur s'il est traversé (sinon
+ *  contact = sortie à l'ouverture suivante, preneur), barrière echec3 (D-K) comme en réel. Pas de stop suiveur, pas de moitié. */
+export function replayDq(plan: ReplayPlan, c: Candle[], o: ReplayOpts, v: Variant): ReplayTrade[] {
+  const out: ReplayTrade[] = [], W = REJEU.window, bar = INTERVAL_MS[plan.interval], H4 = 4 * 3_600_000;
+  const allowShort = o.allowShort !== false, useEchec = o.echec !== false;
+  const k4 = to4h(c), ma = smaSeries(k4.map((x) => x.c), DQ.ma4h);
+  const maAt = (t: number): number | null => { // dernière bougie 4 h terminée au plus tard à t
+    let lo = 0, hi = k4.length - 1, idx = -1;
+    while (lo <= hi) { const m = (lo + hi) >> 1; if (k4[m]!.t + H4 <= t) { idx = m; lo = m + 1; } else hi = m - 1; }
+    return idx >= 0 && Number.isFinite(ma[idx]!) ? ma[idx]! : null;
+  };
+  const windAt = (t: number) => { if (!o.btc1h) return null; const k = o.btc1h.filter((x) => x.t + 3_600_000 <= t); return btcWind(k.slice(-10)); };
+  let i = W - 1;
+  while (i < c.length - 2) {
+    const decT = c[i]!.t + bar;
+    if (o.from != null && decT < o.from) { i++; continue; }
+    const base = dqBase(c.slice(Math.max(0, i - W + 1), i + 1)), m4 = maAt(decT), close = c[i]!.c;
+    const side: Side | null = !base || m4 == null ? null : close > m4 ? "long" : close < m4 && allowShort ? "short" : null;
+    if (!side || windBlocks(plan.asset, side, plan.family, windAt(decT))) { i++; continue; }
+    const long = side === "long", s = long ? 1 : -1, trig = long ? base!.hi : base!.lo, stop = long ? base!.lo : base!.hi;
+    let j = -1, entry = 0, m = i + 1;
+    for (; m <= i + DQ.validBars && m < c.length; m++) {
+      const b = c[m]!;
+      if (long ? b.h > trig : b.l < trig) { j = m; entry = long ? Math.max(b.o, trig) : Math.min(b.o, trig); break; }
+      if (long ? b.l < stop : b.h > stop) break; // l'autre côté casse d'abord : ordre annulé
+    }
+    if (j < 0) { i = Math.max(i + 1, Math.min(m, i + DQ.validBars)); continue; }
+    const risk = Math.abs(entry - stop), target = entry + s * DQ.targetR * risk;
+    let exit: number | null = null, reason = "", mfe = 0, best = -Infinity, exitFee = o.feePct, k = j;
+    for (; k < c.length; k++) {
+      const b = c[k]!, ext = long ? b.h : b.l;
+      if (long ? b.l <= stop : b.h >= stop) { exit = k === j ? stop : long ? Math.min(b.o, stop) : Math.max(b.o, stop); reason = "stop_loss"; mfe = Math.max(mfe, s * (ext - entry) / risk); break; }
+      const f = objectiveFill(side, b, target, true);
+      if (f?.maker) { exit = f.exit; reason = "objectif"; exitFee = o.feePct * MAKER_TP.share; mfe = Math.max(mfe, s * (exit - entry) / risk); break; }
+      mfe = Math.max(mfe, s * (ext - entry) / risk);
+      let soft: string | null = f ? "objectif_touche" : null; // touché sans être traversé : sortie à l'ouverture suivante, preneur
+      if (useEchec && k > j && k <= j + ECHEC.bars) best = Math.max(best, s * (ext - entry) / risk);
+      if (!soft && useEchec && k === j + ECHEC.bars && best < ECHEC.minR) soft = "echec";
+      if (soft) { if (k + 1 < c.length) { exit = c[k + 1]!.o; reason = soft; k++; } break; }
+    }
+    if (exit == null) break; // encore ouverte à la fin des bougies : non comptée
+    out.push({ t: c[j]!.t, asset: plan.asset, family: plan.family, side, r: (s * (exit - entry) - o.feePct * entry - exitFee * exit) / risk, rExit: s * (exit - entry) / risk,
+      mfeR: Math.round(mfe * 1000) / 1000, reason, variant: v.id, entry, exit, ...(plan.since != null ? { oos: c[j]!.t >= plan.since } : {}),
+      regime: c[j - 1]!.c >= c[Math.max(0, j - 1 - Math.round(7 * 86_400_000 / bar))]!.c ? "haussier" : "baissier" });
+    i = Math.max(k, i + 1);
+  }
+  return out;
+}
+
+/** 23/12 : critère de rejet COMMUN à toutes les variantes (règle de Ramos) : rejet si moins de `minN` trades hors échantillon,
+ *  ou si le gain apparié hors échantillon (R moyen de la variante − R moyen de la base, mêmes bougies) est sous +`minGain` R par
+ *  trade. Les frais ×2 se règlent au lancement (--frais2). Sans date de validation, tout est compté hors échantillon. */
+export function pairedVerdict(trades: readonly ReplayTrade[], id: string, minGain = 0.1, minN = 50): { verdict: "passe" | "rejetée" | "pas de trade"; why: string; n: number; gain: number | null } {
+  const dated = trades.some((t) => t.oos != null), oos = (v: string) => trades.filter((t) => t.variant === v && (!dated || t.oos === true));
+  const xs = oos(id), b = oos("base"), avg = (a: readonly ReplayTrade[]) => a.reduce((s, x) => s + x.r, 0) / a.length;
+  if (!xs.length) return { verdict: "pas de trade", why: `aucun trade ${id} hors échantillon`, n: 0, gain: null };
+  const gain = Math.round((avg(xs) - (b.length ? avg(b) : 0)) * 1000) / 1000, g = `${gain >= 0 ? "+" : ""}${gain.toFixed(3).replace(".", ",")}`;
+  if (xs.length < minN) return { verdict: "rejetée", why: `${xs.length} trades hors échantillon, moins de ${minN}`, n: xs.length, gain };
+  if (gain < minGain - 1e-12) return { verdict: "rejetée", why: `gain apparié hors échantillon ${g} R par trade, sous +${String(minGain).replace(".", ",")} R`, n: xs.length, gain };
+  return { verdict: "passe", why: `gain apparié hors échantillon ${g} R par trade sur ${xs.length} trades`, n: xs.length, gain };
 }
