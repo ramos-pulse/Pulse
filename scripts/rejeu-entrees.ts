@@ -3,7 +3,7 @@
 //
 // Usage :
 //   node --experimental-strip-types --no-warnings scripts/rejeu-entrees.ts [--plans plans.json] [--days 60]
-//        [--variants base,confirm2,tendance4h] [--fee 0.0007] [--recul] [--no-lignes | --toutes-lignes] [--bougies dossier]
+//        [--variants base,confirm2,tendance4h] [--fee 0.0007] [--frais2] [--recul] [--sans-echec] [--no-lignes | --toutes-lignes] [--bougies dossier]
 // Lignes : celles de la 1re variante seulement (la base), sauf --toutes-lignes.
 // --plans  : tableau JSON de plans { asset|market, family, params, interval } (ex. config->'plans' du bot 2,
 //            ou lignes de research). Sans fichier : plans par défaut (BTC, ETH, SOL × tendance, volume, squeeze, funding).
@@ -20,11 +20,11 @@ import { fundingHistory } from "../supabase/functions/pulse/engine/funding.ts";
 import { HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
 import { isSetup, needsFunding, sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
 import { INTERVAL_MS, RECUL, type Candle, type Interval } from "../supabase/functions/pulse/engine/strategy.ts";
-import { calage, parTranche, REJEU, replayPlan, summarizeReplay, variantOf, VARIANTS, type RealTrade, type ReplayPlan, type ReplayTrade } from "../supabase/functions/pulse/engine/rejeu.ts";
+import { calage, dpReport, parTranche, REJEU, replayPlan, summarizeReplay, variantOf, VARIANTS, type RealTrade, type ReplayPlan, type ReplayTrade } from "../supabase/functions/pulse/engine/rejeu.ts";
 
 const arg = (k: string) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
 const flag = (k: string) => process.argv.includes(k);
-const days = Number(arg("--days") ?? REJEU.days), fee = Number(arg("--fee") ?? HL_RESEARCH_FEE), dir = arg("--bougies");
+const days = Number(arg("--days") ?? REJEU.days), fee = Number(arg("--fee") ?? HL_RESEARCH_FEE) * (flag("--frais2") ? 2 : 1), dir = arg("--bougies"); // 22/12 (D-P) : --frais2 = frais ×2
 const variants = (arg("--variants") ?? VARIANTS.map((v) => v.id).join(",")).split(",").map((id) => { const v = variantOf(id.trim()); if (!v) throw new Error(`variante inconnue : ${id}`); return v; });
 
 export const DEFAULT_PLANS: ReplayPlan[] = ["BTC", "ETH", "SOL"].flatMap((asset) => [
@@ -120,6 +120,14 @@ async function main() {
   if (dated.length) {
     console.log("--- avant / après la validation du plan (après = hors échantillon) ---\nfamille | variante | n | PF | R moyen | somme R | % gagnants");
     for (const s of summarizeReplay(dated.map((t) => ({ ...t, family: `${t.oos ? "après" : "avant"} ${t.family}` })))) console.log(`${s.family} | ${s.variant} | ${s.n} | ${s.pf ?? "∞"} | ${fmtR(s.avgR)} | ${fmtR(s.sumR)} | ${s.winRate}`);
+  }
+  if (variants.some((v) => v.id === "dp")) { // 22/12 (test D-P) : famille volume seulement, mêmes bougies pour toutes les variantes
+    const rep = dpReport(all.filter((t) => t.family === "volume"));
+    console.log(`--- test D-P (famille volume ; hors échantillon : ${rep.oosDate ? "trades après la validation du plan" : "AUCUNE date de validation, tout est compté"}) ---`);
+    console.log("variante | n | PF | R moyen | somme R | pire baisse R | n hors éch. | R moyen hors éch. | haussier | baissier");
+    const f = (x: number | null) => (x == null ? "—" : fmtR(x));
+    for (const r of rep.rows) console.log(`${r.variant} | ${r.n} | ${r.pf ?? "∞"} | ${fmtR(r.avgR)} | ${fmtR(r.sumR)} | ${r.maxDdR.toFixed(2)} | ${r.oosN} | ${f(r.oosAvgR)} | ${f(r.haussier)} | ${f(r.baissier)}`);
+    console.log(`verdict D-P : ${rep.verdict} (${rep.why})`);
   }
   if (reels) {
     const k = calage(reels, all, { from: end - Number(arg("--calage-jours") ?? 30) * 86_400_000, to: end });

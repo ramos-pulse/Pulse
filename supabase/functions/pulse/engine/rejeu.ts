@@ -39,7 +39,8 @@ export interface ExitRule { tpCol?: number; lockAtCol?: number; lockCol?: number
 /** Variante d'entrée : `signal` remplace le signal du moteur (nouveau signal à tester, même fenêtre de bougies closes) ;
  *  `accept` filtre un signal ; `confirm` = bougies closes de plus dans le sens du signal avant d'entrer. */
 export interface Variant { id: string; label: string; signal?: (win: Candle[], plan: ReplayPlan, allowShort: boolean, extra?: Extra) => SetupSignal | Signal; accept?: (x: Ctx) => boolean; confirm?: number; exit?: ExitRule }
-export interface ReplayTrade { t: number; asset: string; family: string; side: Side; r: number; rExit: number; mfeR: number; reason: string; variant: string; entry: number; exit: number; oos?: boolean }
+export interface ReplayTrade { t: number; asset: string; family: string; side: Side; r: number; rExit: number; mfeR: number; reason: string; variant: string; entry: number; exit: number; oos?: boolean;
+  regime?: "haussier" | "baissier" } // 22/12 (D-P) : sens du marché sur les 7 jours avant l'entrée (bougies closes)
 
 /** Levier tiré du stop, comme hlSizing en réel, et part du collatéral que vaut 1 R (levier × distance du stop). */
 export function colLev(entry: number, risk: number, maxLev: number): { lev: number; colPerR: number } {
@@ -79,8 +80,67 @@ export const VARIANTS: Variant[] = [
   { id: "ech1", label: "objectif +30 % du collatéral, stop remonté à +3 % dès +10 %", exit: { tpCol: 0.3, lockAtCol: 0.1, lockCol: 0.03 } },
   { id: "tp30", label: "objectif +30 % du collatéral", exit: { tpCol: 0.3 } },
   { id: "tp22", label: "objectif +22 % du collatéral", exit: { tpCol: 0.22 } },
+  // 22/12 (séance ponctuelle, test D-P voulu par Ramos) : k = 2 ATR et 3 bougies FIXÉS AVANT tout run (un seul essai, pas d'optimisation)
+  { id: "poursuite2", label: "pas de poursuite : pas d'entrée si le prix a fait plus de 2 ATR dans le sens du trade sur les 3 dernières bougies",
+    accept: (x) => { const n = x.win.length - 1; if (n < 3) return true; const a = atr(x.win, 14).at(-1)!; return !((x.side === "long" ? 1 : -1) * (x.win[n]!.c - x.win[n - 3]!.c) > 2 * a); } },
+  // 22/12 : D-P du directeur, contre-pied de la bougie d'épuisement (famille volume seulement) ; dpSignal ci-dessous
+  { id: "dp", label: "D-P : contre-pied d'une bougie d'épuisement (volume ≥ ×4), bougie opposée qui clôture au-delà de son milieu, stop au-delà du pic", signal: (w, p, a, e) => dpSignal(w, p, a, e) },
 ];
 export const variantOf = (id: string) => VARIANTS.find((v) => v.id === id);
+
+/**
+ * 22/12 (D-P, séance ponctuelle) : CONTRE-PIED DE LA BOUGIE D'ÉPUISEMENT, sur les MÊMES pics que la famille volume du moteur.
+ * Pic = bougie s (1 à DP.within bougies avant la dernière close) où signalOf donne un signal volume ET volume ≥ DP.volMult × la
+ * moyenne des 20 précédentes. Entrée en sens inverse à la clôture de la dernière bougie n si elle est de sens opposé au pic et
+ * clôture au-delà du milieu du pic, et si aucune bougie entre s et n ne l'a déjà fait (un contre-pied par pic). Stop au-delà de
+ * l'extrême du pic (plus haut, ou plus bas, de s à n). Bougies closes seulement : aucune donnée future. Mesure seulement.
+ */
+export const DP = { volMult: 4, within: 3, minGain: 0.1 } as const;
+export function dpSignal(win: Candle[], plan: ReplayPlan, allowShort: boolean, extra?: Extra): Signal {
+  const n = win.length - 1, last = win[n]!, none: Signal = { side: null, reason: "D-P : pas de bougie d'épuisement", price: last.c, atr: 0, stop: 0, candleTime: last.t, score: 0 };
+  if (plan.family !== "volume" || n < 25) return none;
+  for (let back = 1; back <= DP.within; back++) {
+    const s = n - back, k = win[s]!, prev = win.slice(s - 20, s).map((x) => x.v ?? 0);
+    if (prev.length < 20 || prev.some((v) => !(v > 0))) continue;
+    if (!((k.v ?? 0) >= DP.volMult * (prev.reduce((a, v) => a + v, 0) / 20))) continue;
+    const spike = signalOf(win.slice(0, s + 1), plan, true, extra);
+    if (!spike.side) continue;
+    const up = spike.side === "long", mid = (k.h + k.l) / 2;
+    const beyond = (b: Candle) => (up ? b.c < b.o && b.c < mid : b.c > b.o && b.c > mid);
+    if (!beyond(last) || win.slice(s + 1, n).some(beyond)) return none; // le pic le plus récent décide ; un seul contre-pied par pic
+    if (up && !allowShort) return none;
+    const seg = win.slice(s, n + 1), stop = up ? Math.max(...seg.map((b) => b.h)) : Math.min(...seg.map((b) => b.l));
+    if (up ? !(stop > last.c) : !(stop < last.c)) return none;
+    return { side: up ? "short" : "long", reason: `D-P : contre-pied du pic de volume de ${new Date(k.t).toISOString().slice(0, 16)}`, price: last.c, atr: atr(win, 14).at(-1)!, stop, candleTime: last.t, score: 1 };
+  }
+  return none;
+}
+
+/** 22/12 (D-P) : pire baisse en R (somme cumulée des trades dans l'ordre des dates, du sommet au creux, départ à 0). */
+export function maxDrawdownR(trades: readonly { t: number; r: number }[]): number {
+  let cum = 0, peak = 0, dd = 0;
+  for (const x of [...trades].sort((a, b) => a.t - b.t)) { cum += x.r; peak = Math.max(peak, cum); dd = Math.max(dd, peak - cum); }
+  return Math.round(dd * 1000) / 1000;
+}
+
+export interface DpRow { variant: string; n: number; pf: number | null; avgR: number; sumR: number; maxDdR: number; oosN: number; oosAvgR: number | null; haussier: number | null; baissier: number | null }
+/** 22/12 (D-P) : bilan par variante + verdict de D-P selon la règle de Ramos : rejet si le gain apparié hors échantillon (R moyen dp −
+ *  R moyen base, mêmes bougies) est sous +DP.minGain R par trade, ou si dp ne gagne pas en marché haussier (« ne tient qu'en baissier »). */
+export function dpReport(trades: ReplayTrade[]): { rows: DpRow[]; verdict: "passe" | "rejetée" | "pas de trade"; why: string; oosDate: boolean } {
+  const avg = (xs: ReplayTrade[]) => (xs.length ? Math.round((xs.reduce((a, x) => a + x.r, 0) / xs.length) * 1000) / 1000 : null);
+  const oosDate = trades.some((t) => t.oos != null), oosOf = (xs: ReplayTrade[]) => (oosDate ? xs.filter((x) => x.oos === true) : xs);
+  const rows: DpRow[] = [...new Set(trades.map((t) => t.variant))].map((variant) => {
+    const xs = trades.filter((t) => t.variant === variant), S = summarizeReplay(xs.map((x) => ({ ...x, family: "x" })))[0]!, o = oosOf(xs);
+    return { variant, n: S.n, pf: S.pf, avgR: S.avgR, sumR: S.sumR, maxDdR: maxDrawdownR(xs), oosN: o.length, oosAvgR: avg(o),
+      haussier: avg(o.filter((x) => x.regime === "haussier")), baissier: avg(o.filter((x) => x.regime === "baissier")) };
+  });
+  const dp = rows.find((r) => r.variant === "dp"), base = rows.find((r) => r.variant === "base");
+  if (!dp || !dp.oosN) return { rows, verdict: "pas de trade", why: "aucun trade D-P hors échantillon", oosDate };
+  const gain = Math.round(((dp.oosAvgR ?? 0) - (base?.oosAvgR ?? 0)) * 1000) / 1000, g = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(3).replace(".", ",")}`;
+  if (gain < DP.minGain) return { rows, verdict: "rejetée", why: `gain apparié hors échantillon ${g(gain)} R par trade, sous +0,1 R`, oosDate };
+  if (dp.haussier == null || dp.haussier <= 0) return { rows, verdict: "rejetée", why: `ne tient qu'en marché baissier (haussier : ${dp.haussier == null ? "aucun trade" : g(dp.haussier) + " R"})`, oosDate };
+  return { rows, verdict: "passe", why: `gain apparié hors échantillon ${g(gain)} R par trade, positif dans les deux régimes`, oosDate };
+}
 
 export function signalOf(win: Candle[], plan: ReplayPlan, allowShort: boolean, extra?: Extra): SetupSignal | Signal {
   return plan.family !== "tendance" && isSetup(plan.family)
@@ -188,7 +248,7 @@ export function replayPlan(plan: ReplayPlan, c: Candle[], o: ReplayOpts, v: Vari
     }
     if (exit == null) break; // position encore ouverte à la fin des bougies : non comptée
     out.push({ t: c[j]!.t, asset: plan.asset, family: plan.family, side, r: netR(side, entry, risk, exit, o.feePct, half), rExit: s * (exit - entry) / risk, mfeR: Math.round(mfe * 1000) / 1000, reason, variant: v.id, entry, exit,
-      ...(plan.since != null ? { oos: c[j]!.t >= plan.since } : {}) });
+      ...(plan.since != null ? { oos: c[j]!.t >= plan.since } : {}), regime: c[j - 1]!.c >= c[Math.max(0, j - 1 - Math.round(7 * 86_400_000 / bar))]!.c ? "haussier" : "baissier" });
     i = Math.max(k, i + 1); // une position à la fois : prochaine décision après la sortie
   }
   return out;
