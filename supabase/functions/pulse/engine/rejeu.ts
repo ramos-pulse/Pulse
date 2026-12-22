@@ -66,6 +66,13 @@ export function trend4h(c: Candle[]): -1 | 0 | 1 {
   return last > e0 && e0 > e3 ? 1 : last < e0 && e0 < e3 ? -1 : 0;
 }
 
+/** 22/12 (S25) : écart de la dernière clôture à l'EMA 20, en ATR 14, compté dans le sens du trade (positif = déjà parti). 0 si illisible. */
+export function tension(win: Candle[], side: Side): number {
+  if (win.length < 21) return 0;
+  const e = ema(closesOf(win), 20).at(-1)!, a = atr(win, 14).at(-1)!, last = win.at(-1)!.c;
+  return a > 0 && Number.isFinite(e) ? ((last - e) / a) * (side === "long" ? 1 : -1) : 0;
+}
+
 export const VARIANTS: Variant[] = [
   { id: "base", label: "signaux actuels du moteur" },
   { id: "confirm2", label: "une bougie close de confirmation en plus (shorts : 1 ; longs : 2 avec E-L)", confirm: 1 },
@@ -78,6 +85,8 @@ export const VARIANTS: Variant[] = [
   { id: "tp22", label: "objectif +22 % du collatéral", exit: { tpCol: 0.22 } },
   // 22/12 (S24, technicien) : « pas de poursuite » (Ramos : long NEAR « rentré beaucoup trop haut ») ; même règle que la config perps elMax
   { id: "elmax2", label: "E-L : pas d'entrée si la confirmation a emmené le prix à plus d'une distance de stop du signal (risque > 2 ×)", elMax: 2 },
+  // 22/12 (S25, technicien) : idée 9 de la liste de Ramos (« pas de poursuite » au signal) ; mesure seulement, rien en réel
+  { id: "tendu3", label: "signal ignoré si la clôture est à plus de 3 ATR de l'EMA 20 dans le sens du trade", accept: (x) => tension(x.win, x.side) <= 3 },
 ];
 export const variantOf = (id: string) => VARIANTS.find((v) => v.id === id);
 

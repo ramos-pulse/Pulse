@@ -83,3 +83,18 @@ test("rejeu : variante elmax2 — long E-L refusé si la confirmation a emmené 
   const d = flat(560); d[421] = { ...d[421]!, h: 101.6, c: 101.5 }; d[422] = { ...d[422]!, o: 101.5 }; for (let k = 423; k < 560; k++) d[k] = { ...d[k]!, o: 101.5, h: 101.7, l: 101.3, c: 101.5 };
   assert.equal(replayPlan(FUND, d, { feePct: 0.0007, el: true }, { ...v!, signal: sig }).length, 1);
 });
+
+// 22/12 (S25, technicien) : variante « tendu3 » du rejeu (idée 9 de la liste de Ramos, pas de poursuite au signal) : signal ignoré
+// si la clôture est à plus de 3 ATR de l'EMA 20 dans le sens du trade (long au sommet d'une bougie verticale). Mesure seulement.
+test("rejeu : variante tendu3 — long décidé à plus de 3 ATR au-dessus de l'EMA 20 ignoré, long près de l'EMA gardé", () => {
+  const v = VARIANTS.find((x) => x.id === "tendu3");
+  assert.ok(v, "variante tendu3 présente");
+  const c = flat(560); c[420] = { ...c[420]!, o: 100, h: 104.2, l: 99.9, c: 104 }; // bougie verticale : ~5 ATR au-dessus de l'EMA
+  const sig = longAt(420).signal!;
+  assert.equal(replayPlan(FUND, c, { feePct: 0.0007, el: false }, longAt(420)).length, 1, "base : entrée");
+  assert.equal(replayPlan(FUND, c, { feePct: 0.0007, el: false }, { ...v!, signal: sig }).length, 0, "tendu3 : ignoré");
+  assert.equal(replayPlan(FUND, flat(560), { feePct: 0.0007, el: false }, { ...v!, signal: sig }).length, 1, "près de l'EMA : gardé");
+  // short au fond d'une chute verticale : même règle, en miroir
+  const d = flat(560); d[420] = { ...d[420]!, o: 100, h: 100.1, l: 95.8, c: 96 };
+  assert.equal(replayPlan(FUND, d, { feePct: 0.0007, el: false }, { ...v!, signal: longAt(420, "short").signal! }).length, 0);
+});
