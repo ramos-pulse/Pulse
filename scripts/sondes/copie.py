@@ -5,7 +5,7 @@
 4. ce que recentTrades garde (nombre, durée couverte, recouvrement entre deux appels) ;
 5. clearinghouseState, portfolio (profondeur), leaderboard (accès depuis GitHub).
 Aucune adresse affichée (masquées et jamais imprimées)."""
-import json, os, sys, time, subprocess, collections, urllib.request
+import json, os, sys, time, subprocess, collections, urllib.request, urllib.error
 import pandas as pd, pyarrow.parquet as pq
 API = "https://api.hyperliquid.xyz/info"
 D = "https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir/resolve/main/"
@@ -79,4 +79,29 @@ for u in ("https://stats-data.hyperliquid.xyz/Mainnet/leaderboard",):
         print(f"6. leaderboard : HTTP {x.status}, {len(rows)} lignes ; champs {sorted(rows[0].keys()) if rows else []}")
     except Exception as e:
         print("6. leaderboard : refusé ->", str(e)[:80])
+
+# 7. BlockLiquidity (data.blockliquidity.xyz) : liquidations sans clé ? Un appel, aucun contournement si refus.
+BL = "https://data.blockliquidity.xyz/v1/liquidation/token/{}/event?limit={}&start_timestamp={}&end_timestamp={}"
+def bl(c, lim, s, e):
+    try:
+        x = urllib.request.urlopen(urllib.request.Request(BL.format(c, lim, s, e), headers={"User-Agent": "pulse-sonde"}), timeout=60)
+        return x.status, json.load(x).get("data", [])
+    except urllib.error.HTTPError as er: return er.code, []
+    except Exception as er: return str(er)[:60], []
+d0 = int(pd.Timestamp(DAY, tz="UTC").timestamp() * 1000); d1 = d0 + 86_400_000
+st, rows = bl("BTC", 5, 0, int(time.time() * 1000))
+print(f"7. BlockLiquidity sans clé : statut {st} ; lignes {len(rows)} ; champs {sorted(rows[0].keys()) if rows else []}")
+if rows:
+    print("   dernières (UTC) :", [str(pd.to_datetime(r["timestamp"], unit="ms" if r["timestamp"] > 1e11 else "s"))[:19] for r in rows][:5], "méthodes", [r.get("method") for r in rows])
+    subprocess.run(["curl", "-sfL", "--retry", "4", "-m", "600", "-o", "/tmp/lq.parquet", D + "liquidations/liquidations_" + DAY[:7] + ".parquet"], check=True)
+    q = pd.read_parquet("/tmp/lq.parquet", columns=["coin", "timestamp", "trade_id", "liquidation_method", "price", "size"])
+    q["ms"] = pd.to_datetime(q.timestamp, utc=True).astype("int64") // 10**6
+    for c in ("BTC", "ETH", "HYPE", "AAVE"):
+        r = q[(q.coin == c) & (q.ms >= d0) & (q.ms < d1)]
+        st, b = bl(c, 10000, d0, d1 - 1); time.sleep(1)
+        T = {int(x["tid"]) for x in b}; R = set(r.trade_id.astype("int64"))
+        print(f"   {c} le {DAY} : Reservoir {len(R)} lignes ; BlockLiquidity {len(T)} (statut {st}) ; communes {len(R & T)} ; seulement BL {len(T - R)}")
+    st, old = bl("BTC", 1, 0, int(pd.Timestamp("2025-01-01", tz="UTC").timestamp() * 1000))
+    st2, first = bl("BTC", 10000, 0, int(pd.Timestamp("2025-08-01", tz="UTC").timestamp() * 1000))
+    print(f"   profondeur : avant 2025 {len(old)} ligne(s) ; avant le 01/08/2025 {len(first)} ligne(s)" + (f", la plus ancienne {str(pd.to_datetime(min(x['timestamp'] for x in first), unit='ms'))[:10]}" if first else ""))
 print("coût : appels", dict(NC))
