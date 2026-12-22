@@ -15,3 +15,10 @@ test("bot 2 : l'app n'affiche plus « je réduis mon risque » après des pertes
   assert.ok(!/mindset\(brain,/.test(s));
   assert.match(s, /mindset\(\{ \.\.\.brain, riskMult: 1, streak: Math\.max\(brain\.streak, -2\) \}/);
 });
+
+test("base : index de research par date et par marché (22/12, appli inaccessible)", () => {
+  const m = readFileSync("supabase/migrations/20261222030000_research_index.sql", "utf8").replace(/--.*$/gm, "");
+  assert.match(m, /create index if not exists research_created_at on public\.research \(created_at desc\)/);
+  assert.match(m, /create index if not exists research_market on public\.research \(product, kind, interval\)/);
+  assert.ok(!/\b(drop|delete|update|truncate|alter)\b/i.test(m));
+});
