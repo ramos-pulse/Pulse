@@ -113,3 +113,23 @@ test("rejeu T-M : E-L refuse une entrée retombée sous la moitié de la distanc
   assert.equal(replayPlan(FUND, c.map((k, i) => (i === 422 ? ok : k)), { feePct: 0, el: true, echec: false }, longAt(420)).length, 1);
   assert.equal(replayPlan(FUND, c, { feePct: 0, el: true, echec: false }, longAt(420)).length, 0);
 });
+
+test("22/12 (S31) : variante stop3atr (V3 du directeur) — pas d'entrée si le stop est à plus de 3 ATR du prix d'entrée", () => {
+  const v3 = VARIANTS.find((v) => v.id === "stop3atr");
+  assert.ok(v3 && v3.maxStopAtr === 3);
+  const narrow = flat(460); narrow[425] = { ...narrow[425]!, o: 101, h: 105, l: 100.9, c: 104.8 }; // ATR 0,4 : stop à 2 = 5 ATR
+  const wide = flat(460).map((k) => ({ ...k, h: k.c + 1, l: k.c - 1 })); wide[425] = { ...wide[425]!, o: 101, h: 105, l: 100.9, c: 104.8 }; // ATR 2 : 1 ATR
+  const sig = { ...longAt(420), maxStopAtr: 3 };
+  assert.equal(replayPlan(FUND, narrow, { feePct: 0, el: false }, longAt(420)).length, 1); // témoin sans le filtre
+  assert.equal(replayPlan(FUND, narrow, { feePct: 0, el: false }, sig).length, 0);
+  assert.equal(replayPlan(FUND, wide, { feePct: 0, el: false }, sig).length, 1);
+});
+
+test("22/12 (S31) : variante volsansel (V2 du directeur) — pas d'E-L pour la famille volume", () => {
+  const v2 = VARIANTS.find((v) => v.id === "volsansel");
+  assert.ok(v2 && v2.elOff?.includes("volume") && !v2.elOff.includes("squeeze"));
+  const c = flat(460); c[421] = { ...c[421]!, o: 100.5, h: 100.6, l: 100.4, c: 100.4 }; // 421 ne clôture pas plus haut : E-L refuse
+  c[425] = { ...c[425]!, o: 101, h: 105, l: 100.9, c: 104.8 };
+  assert.equal(replayPlan(FUND, c, { feePct: 0, el: true }, longAt(420)).length, 0);
+  assert.equal(replayPlan(FUND, c, { feePct: 0, el: true }, { ...longAt(420), elOff: ["funding"] }).length, 1);
+});
