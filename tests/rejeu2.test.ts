@@ -38,7 +38,7 @@ test("rejeu v2 : levier tiré du stop comme en réel, % du collatéral pour 1 R"
 
 test("rejeu v2 : tp22 — objectif à +22 % du collatéral touché pendant la bougie", () => {
   const c = flat(460); c[425] = { ...c[425]!, h: 104 };
-  const [t] = replayPlan(FUND, c, { feePct: 0, el: false, maxLev: 20 }, withSig("tp22", 420));
+  const [t] = replayPlan(FUND, c, { feePct: 0, el: false, maxLev: 20, echec: false }, withSig("tp22", 420));
   const { lev } = colLev(100, 2, 20), tp = 100 * (1 + 0.22 / lev);
   assert.equal(t!.reason, "tp_col"); assert.ok(Math.abs(t!.exit - tp) < 1e-9); assert.ok(Math.abs(t!.r - (tp - 100) / 2) < 1e-9);
   assert.equal(t!.variant, "tp22");
@@ -46,7 +46,7 @@ test("rejeu v2 : tp22 — objectif à +22 % du collatéral touché pendant la bo
 
 test("rejeu v2 : stop et objectif dans la même bougie → le stop passe en premier", () => {
   const c = flat(460); c[425] = { ...c[425]!, h: 104, l: 97.5 };
-  const [t] = replayPlan(FUND, c, { feePct: 0, el: false, maxLev: 20 }, withSig("tp22", 420));
+  const [t] = replayPlan(FUND, c, { feePct: 0, el: false, maxLev: 20, echec: false }, withSig("tp22", 420));
   assert.equal(t!.reason, "stop_loss"); assert.equal(t!.exit, 98);
 });
 

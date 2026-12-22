@@ -24,7 +24,7 @@ test("rejeu : frais appliqués (aller et retour, en R)", () => {
 test("rejeu : cas connu — long sans E-L, entrée à l'ouverture suivante, objectif touché", () => {
   const c = flat(460); c[421] = { ...c[421]!, o: 100.5, h: 100.6, l: 100.4, c: 100.5 };
   c[425] = { ...c[425]!, o: 101, h: 105, l: 100.9, c: 104.8 };
-  const [t, ...rest] = replayPlan(FUND, c, { feePct: 0.0007, el: false }, longAt(420));
+  const [t, ...rest] = replayPlan(FUND, c, { feePct: 0.0007, el: false, echec: false }, longAt(420)); // 22/12 (T-M) : sans D-K (testée à part)
   assert.equal(rest.length, 0);
   assert.equal(t!.t, c[421]!.t); // décision sur la bougie 420 close, entrée à l'ouverture de 421
   assert.equal(t!.entry, 100.5); assert.equal(t!.reason, "objectif"); assert.equal(t!.exit, 104.5); // stop et objectif décalés du prix d'entrée
@@ -79,4 +79,37 @@ test("22/12 (S29) : plans du chercheur nommés « Perps X · 15 min » → march
   assert.deepEqual(p.map((x) => [x.asset, x.interval]), [["ZEC", "15m"], ["SOL", "15m"], ["kPEPE", "1h"]]);
   const r = reelsFrom([{ t: 1, market: "Perps NEAR · 15 min", side: "long", r: 1 }]);
   assert.deepEqual(r.map((x) => [x.asset, x.iv]), [["NEAR", "15m"]]);
+});
+
+// 22/12 (T-M, technicien) : le rejeu applique les règles réelles D-K (« échec 3 ») et le plancher de distance E-L.
+test("rejeu T-M : sortie « échec 3 » comme en réel (D-K), coupable par echec: false", () => {
+  // long sans E-L, entrée à l'ouverture de 421 (100), stop 98 (risque 2) ; bougies 422 à 424 : plus haut 100,4 = +0,2 R < 0,3 R
+  const c = flat(460);
+  for (let k = 421; k <= 470 && k < 460; k++) c[k] = { ...c[k]!, o: 100, h: 100.4, l: 99.8, c: 100 };
+  const [t] = replayPlan(FUND, c, { feePct: 0, el: false }, longAt(420));
+  assert.equal(t!.reason, "echec"); assert.equal(t!.exit, c[425]!.o); // décidé à la clôture de 424, sorti à l'ouverture de 425
+  const [u] = replayPlan(FUND, c, { feePct: 0, el: false, echec: false }, longAt(420));
+  assert.notEqual(u?.reason, "echec");
+  // +0,3 R atteint dans les 3 bougies (plus haut 100,7 = +0,35 R) : pas de sortie « échec »
+  const d = flat(460);
+  for (let k = 421; k < 460; k++) d[k] = { ...d[k]!, o: 100, h: 100.4, l: 99.8, c: 100 };
+  d[423] = { ...d[423]!, h: 100.7 };
+  const [w] = replayPlan(FUND, d, { feePct: 0, el: false }, longAt(420));
+  assert.notEqual(w?.reason, "echec");
+  // la bougie d'entrée ne compte pas (comme echecSignal en réel) : un plus haut de +1 R sur 421 seul ne sauve pas le trade
+  const e = flat(460);
+  for (let k = 421; k < 460; k++) e[k] = { ...e[k]!, o: 100, h: 100.4, l: 99.8, c: 100 };
+  e[421] = { ...e[421]!, h: 102 };
+  const [x] = replayPlan(FUND, e, { feePct: 0, el: false }, longAt(420));
+  assert.equal(x!.reason, "echec");
+});
+
+test("rejeu T-M : E-L refuse une entrée retombée sous la moitié de la distance du signal (elDist, comme en réel)", () => {
+  // signal long à 100 (stop 98, distance 2) ; confirmation : 421 clôture à 100,3 ; mais 422 ouvre en baisse à 98,8 (distance 0,8 < 1)
+  const c = flat(460);
+  c[421] = { ...c[421]!, h: 100.4, c: 100.3 }; c[422] = { ...c[422]!, o: 98.8, h: 99, l: 98.7, c: 98.9 };
+  c[426] = { ...c[426]!, l: 97 }; // stop touché ensuite : sans le plancher, le trade serait compté
+  const ok = { ...c[422]!, o: 99.5, h: 99.6, l: 99.4, c: 99.5 }; // témoin : distance 1,5 ≥ 1 → entrée comptée
+  assert.equal(replayPlan(FUND, c.map((k, i) => (i === 422 ? ok : k)), { feePct: 0, el: true, echec: false }, longAt(420)).length, 1);
+  assert.equal(replayPlan(FUND, c, { feePct: 0, el: true, echec: false }, longAt(420)).length, 0);
 });
