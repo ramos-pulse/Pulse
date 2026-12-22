@@ -103,5 +103,5 @@ if rows:
         print(f"   {c} le {DAY} : Reservoir {len(R)} lignes ; BlockLiquidity {len(T)} (statut {st}) ; communes {len(R & T)} ; seulement BL {len(T - R)}")
     st, old = bl("BTC", 1, 0, int(pd.Timestamp("2025-01-01", tz="UTC").timestamp() * 1000))
     st2, first = bl("BTC", 10000, 0, int(pd.Timestamp("2025-08-01", tz="UTC").timestamp() * 1000))
-    print(f"   profondeur : avant 2025 {len(old)} ligne(s) ; avant le 01/08/2025 {len(first)} ligne(s)" + (f", la plus ancienne {str(pd.to_datetime(min(x['timestamp'] for x in first), unit='ms'))[:10]}" if first else ""))
+    print(f"   profondeur : avant 2025 {len(old)} ligne(s) ; avant le 01/08/2025 {len(first)} ligne(s)" + (f", la plus ancienne {str(pd.to_datetime(min(x['timestamp'] for x in first), unit='ms' if first[0]['timestamp'] > 1e11 else 's'))[:10]}" if first else ""))
 print("coût : appels", dict(NC))
