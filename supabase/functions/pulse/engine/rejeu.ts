@@ -35,7 +35,7 @@ export interface Ctx { win: Candle[]; side: Side; sig: Signal; plan: ReplayPlan;
 export interface ExitRule { tpCol?: number; lockAtCol?: number; lockCol?: number }
 /** Variante d'entrée : `signal` remplace le signal du moteur (nouveau signal à tester, même fenêtre de bougies closes) ;
  *  `accept` filtre un signal ; `confirm` = bougies closes de plus dans le sens du signal avant d'entrer. */
-export interface Variant { id: string; label: string; signal?: (win: Candle[], plan: ReplayPlan, allowShort: boolean, extra?: Extra) => SetupSignal | Signal; accept?: (x: Ctx) => boolean; confirm?: number; exit?: ExitRule }
+export interface Variant { id: string; label: string; signal?: (win: Candle[], plan: ReplayPlan, allowShort: boolean, extra?: Extra) => SetupSignal | Signal; accept?: (x: Ctx) => boolean; confirm?: number; exit?: ExitRule; elMax?: number /* 22/12 (S24) : long E-L refusé si risque > elMax × distance du signal */ }
 export interface ReplayTrade { t: number; asset: string; family: string; side: Side; r: number; rExit: number; mfeR: number; reason: string; variant: string; entry: number; exit: number; oos?: boolean }
 
 /** Levier tiré du stop, comme hlSizing en réel, et part du collatéral que vaut 1 R (levier × distance du stop). */
@@ -76,6 +76,8 @@ export const VARIANTS: Variant[] = [
   { id: "ech1", label: "objectif +30 % du collatéral, stop remonté à +3 % dès +10 %", exit: { tpCol: 0.3, lockAtCol: 0.1, lockCol: 0.03 } },
   { id: "tp30", label: "objectif +30 % du collatéral", exit: { tpCol: 0.3 } },
   { id: "tp22", label: "objectif +22 % du collatéral", exit: { tpCol: 0.22 } },
+  // 22/12 (S24, technicien) : « pas de poursuite » (Ramos : long NEAR « rentré beaucoup trop haut ») ; même règle que la config perps elMax
+  { id: "elmax2", label: "E-L : pas d'entrée si la confirmation a emmené le prix à plus d'une distance de stop du signal (risque > 2 ×)", elMax: 2 },
 ];
 export const variantOf = (id: string) => VARIANTS.find((v) => v.id === id);
 
@@ -125,6 +127,7 @@ export function replayPlan(plan: ReplayPlan, c: Candle[], o: ReplayOpts, v: Vari
     if (conf === 0) stop = side === "long" ? entry - dist0 : entry + dist0; // stop à la même distance que le signal, depuis le prix d'entrée
     if (side === "long" ? entry <= stop : entry >= stop) { i = j; continue; } // déjà au stop : pas d'entrée (elDist)
     const risk = Math.abs(entry - stop);
+    if (v.elMax != null && conf > 0 && side === "long" && useEl && risk > v.elMax * dist0 + 1e-12) { i = j; continue; } // 22/12 (S24) : comme elDist(…, maxMult)
     // 13/12 v2 : sorties en % du collatéral (levier tiré du stop, comme en réel) ; un mouvement de x % du collatéral = x ÷ levier du prix
     const X = v.exit, { lev } = colLev(entry, risk, o.maxLev ?? REJEU.maxLev);
     const tpPx = X?.tpCol != null ? entry * (1 + (side === "long" ? 1 : -1) * X.tpCol / lev) : undefined;
