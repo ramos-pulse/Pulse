@@ -34,13 +34,21 @@ export const DEFAULT_PLANS: ReplayPlan[] = ["BTC", "ETH", "SOL"].flatMap((asset)
   { asset, family: "funding", params: { level: 0.00004, stopAtr: 2, hold: 16, run: 1 }, interval: "1h" },
 ] as ReplayPlan[]);
 
+/** 22/12 (S29) : nom de marché → actif Hyperliquid. « hl:X » (moteur) et « Perps X · 15 min » / « Perps X » (research.market du
+ *  chercheur) donnent X ; « · 15 min » donne l'intervalle quand la ligne n'en a pas. Avant : « Perps ZEC · 15 min » était demandé tel
+ *  quel à Hyperliquid (500), et les 40 plans du chercheur de MESURES 8 n'étaient jamais rejoués. */
+export function marketOf(raw: unknown): { asset: string; iv: Interval | null } {
+  const s = String(raw ?? "").trim(), fifteen = /\s*·\s*15\s*min$/i.test(s);
+  return { asset: s.replace(/^hl:/, "").replace(/^Perps\s+/i, "").replace(/\s*·\s*15\s*min$/i, "").trim(), iv: fifteen ? "15m" : null };
+}
+
 /** Plans lus dans un JSON : PerpsPlan du moteur ou lignes de research (market, family, params, interval). Réglages passés au même filtre qu'en réel. */
 export function plansFrom(raw: unknown): ReplayPlan[] {
   const rows = Array.isArray(raw) ? raw : [];
   const out: ReplayPlan[] = [];
   for (const r of rows as Record<string, unknown>[]) {
-    const asset = String(r.asset ?? r.market ?? "").replace(/^hl:/, ""), family = String(r.family ?? "tendance");
-    const interval: Interval = r.interval === "15m" ? "15m" : "1h";
+    const { asset, iv } = marketOf(r.asset ?? r.market), family = String(r.family ?? "tendance");
+    const interval: Interval = r.interval === "15m" || (r.interval == null && iv === "15m") ? "15m" : "1h";
     if (!asset || family === "grille") continue;
     const params = family === "tendance" ? (r.params as ReplayPlan["params"]) : isSetup(family) ? sanitizeSetup(family, r.params) : null;
     if (!params) continue;
@@ -57,11 +65,11 @@ export function reelsFrom(raw: unknown): RealTrade[] {
   const num = (x: unknown) => (x == null || x === "" ? null : Number.isFinite(Number(x)) ? Number(x) : null);
   for (const r of (Array.isArray(raw) ? raw : []) as Record<string, unknown>[]) {
     const t = typeof r.t === "number" ? r.t : Date.parse(String(r.t)), side = r.side === "long" || r.side === "short" ? r.side : null;
-    const asset = String(r.asset ?? r.market ?? "").replace(/^hl:/, "");
+    const { asset, iv } = marketOf(r.asset ?? r.market);
     if (!Number.isFinite(t) || !side || !asset) continue;
     const entry = num(r.entree ?? r.entry), risk = num(r.risque ?? r.risk);
     out.push({ t, asset, family: r.family ? String(r.family) : "tendance", side, r: num(r.r), ...(entry != null ? { entry } : {}), ...(risk != null ? { risk } : {}),
-      qui: r.qui === "main" ? "main" : "bot", ...(r.reason != null ? { reason: String(r.reason) } : {}), iv: r.iv === "15m" ? "15m" : "1h" });
+      qui: r.qui === "main" ? "main" : "bot", ...(r.reason != null ? { reason: String(r.reason) } : {}), iv: r.iv === "15m" || (r.iv == null && iv === "15m") ? "15m" : "1h" });
   }
   return out;
 }
