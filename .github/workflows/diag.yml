@@ -34,6 +34,10 @@ jobs:
           [ -z "$URL" ] && URL="postgresql://postgres.$PROJECT_REF@aws-0-eu-central-1.pooler.supabase.com:5432/postgres"
           URL=$(echo "$URL" | sed 's/:\[YOUR-PASSWORD\]//')
           q() { psql "$URL" -X -A -F ' | ' -c "$1" 2>&1 | cut -c1-4000; echo; }
+          echo "=== TAILLES ET VERROUS 22/12 (lecture seule) ==="
+          psql "$URL" -X -A -F ' | ' -c "set statement_timeout='60s'" -c "select kind, pg_column_size(price_history) octets_memoire, pg_column_size(config) octets_config from public.bot_state" 2>&1 | cut -c1-300
+          psql "$URL" -X -A -F ' | ' -c "set statement_timeout='60s'" -c "select l.mode, l.granted, a.pid, a.state, now()-a.xact_start tx, left(regexp_replace(a.query,'\s+',' ','g'),120) q from pg_locks l join pg_stat_activity a using (pid) where l.relation = 'public.bot_state'::regclass" 2>&1 | cut -c1-300
+          psql "$URL" -X -A -F ' | ' -c "select count(*), state, usename, left(application_name,30) from pg_stat_activity group by 2,3,4 order by 1 desc" 2>&1 | cut -c1-200
           echo "=== CONTROLE DEPLOY ==="
           q "select status_code, coalesce(timed_out,false) as to, count(*) as n, max(created) as dernier from net._http_response where created > now() - interval '24 hours' group by 1,2 order by 3 desc"
           q "select left(coalesce(error_msg,''),120) as err, count(*) from net._http_response where created > now() - interval '24 hours' and (status_code is null or status_code >= 300) group by 1 order by 2 desc limit 5"
