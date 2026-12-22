@@ -24,6 +24,7 @@ import { planTag } from "./selection.ts";
 import { ESSAI, essaiActive, essaiRecord, essaiSizing, essaiSync, isEssai } from "./essai.ts";
 import { multiBlocked, multiMark } from "./multimarche.ts";
 import { ECHEC, echecApplies, echecDue, echecLate, echecSignal } from "./echec.ts"; // 21/12 (D-K)
+import { glisseEntree, glisseR } from "./glissement.ts"; // 22/12 (S27)
 import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, snapPush, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, reculR, reculSignal, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
 
 type Admin = Store;
@@ -509,7 +510,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
         if (exit === "recul") { const x = reculR(p.side, entry, p.initialRisk, p.peak, price); if (x) p.recul = { pic_R: Math.round(x.pic_R * 1000) / 1000, r_sortie: Math.round(x.r * 1000) / 1000 }; } // 8/12 (P7) : trace
         if (p.stopOid) await hlCancel(creds.key, asset, p.stopOid).catch(() => null);
         const rc = await realizedClose(creds.account, p.key, p.openedAt ?? now - 86_400_000);
-        message = recordClose(admin, mem, cfg, p.key, value, rc?.pnl ?? null, exit, exitPxAfterHalf(rc?.exitPx, rc?.closedSz, p.halfPx, p.halfSz));
+        message = recordClose(admin, mem, cfg, p.key, value, rc?.pnl ?? null, exit, exitPxAfterHalf(rc?.exitPx, rc?.closedSz, p.halfPx, p.halfSz), price); // 22/12 (S27) : prix vu à la décision = référence du glissement de sortie
         if (manual) admin.closeDone?.(p.key);
         await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value, last_message: message });
         return "close";
@@ -746,7 +747,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
       mine[plan.asset] = pos;
       admin.addTrade("perps", { action: "open", asset: plan.asset, side: sig.side, collateral_usd: pos.collateralUsd, price: fill.avgPx, reason: sig.reason, source,
         detail: { pourquoi: pos.why, stop: fillStop, ...planTag(source) /* 21/12 : plan_id (porte v2) ou v1_id (porte v1) */ /* 13/12 : id du plan du chercheur */, ...((): { stop_atr?: number } => { const k = stopAtr(fill.avgPx, fillStop, sig.atr); return k != null ? { stop_atr: k } : {}; })() /* 6/12 (accord n° 5) */, strategie: source, levier: lev, plateforme: "Hyperliquid", entree_faiseur_pct: Math.round((fill.makerSize / fill.size) * 100),
-          arrivee: price, signal_px: sig.price, ...(el ? { el: { px_signal: el.px, stop_signal: el.stop, attente_min: Math.round((now - el.t) / 60_000) } } : {}) /* 10/12 (P1) : garde-fou E-L */, /* 30/11 analyste des coûts : prix du marché à la décision, et clôture de la bougie du signal */ } });
+          arrivee: price, signal_px: sig.price, ...((g) => (g ? { glissement: g } : {}))(glisseEntree(sig.side, price, sig.price, fill.avgPx, fillStop)) /* 22/12 (S27) : coût de l'entrée en R */, ...(el ? { el: { px_signal: el.px, stop_signal: el.stop, attente_min: Math.round((now - el.t) / 60_000) } } : {}) /* 10/12 (P1) : garde-fou E-L */, /* 30/11 analyste des coûts : prix du marché à la décision, et clôture de la bougie du signal */ } });
       mem.signal = `${plan.asset} : ${sig.reason}`;
       await save(admin, mem, { ...patch, ...mirror(mine), last_value_usd: value,
         last_message: `${sig.side === "long" ? "Long" : "Short"} ${plan.asset} ouvert à ${fmt(fill.avgPx)} $ (${L.name.toLowerCase()}) : ${pos.sizeUsd!.toFixed(2)} $ x${lev}, risque ${(size.risk * 100).toFixed(1)} %, stop ${fmt(fillStop)} $ posé chez Hyperliquid.` });
@@ -763,7 +764,11 @@ export async function runHlTick(admin: Admin): Promise<string> {
 }
 
 /** Fermeture : résultat réel (gains réalisés − frais) ; sinon dernière valeur connue. Une part du gain va au coffre. */
-function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, value: number, pnlUsd: number | null, reason: string, exitPx?: number | null) {
+function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, value: number, pnlUsd: number | null, reason: string, exitPx?: number | null, refPx?: number | null) {
+  // 22/12 (S27) : glissement de sortie en R, seulement sur un prix réellement exécuté. Référence : le stop pour un stop déclenché
+  // chez Hyperliquid, sinon le prix vu par le bot au moment de fermer.
+  const pRef = mem.positions?.[coin], gRef = reason === "stop_hl" ? pRef?.stop : refPx;
+  const gSortie = exitPx != null && pRef?.side ? glisseR(pRef.side === "short", gRef, exitPx, pRef.initialRisk) : null;
   const p = mem.positions?.[coin];
   const px = exitPx ?? p?.live?.price; // 6/12 (accord n° 2) : prix réel d'exécution ; à défaut, dernier prix vu par le bot
   // 29/11 : le résultat Hyperliquid compte TOUTES les exécutions depuis l'ouverture, vente de la moitié comprise : on la retire
@@ -779,7 +784,7 @@ function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, 
     detail: { pourquoi: label(reason), entree: p?.entry, stop: p?.stop, strategie: p?.source, ...planTag(p?.source) /* 13/12 */, duree_h: p?.openedAt ? Math.round((Date.now() - p.openedAt) / 360_000) / 10 : null, entree_pourquoi: p?.why, coffre: mem.vault, plateforme: "Hyperliquid", note: "résultat hors financement horaire (funding), qui s'ajoute ou se retire du compte à part",
       ...(pnlUsd == null ? { estimation: "résultat estimé (exécutions Hyperliquid illisibles)" } : {}),
       ...(isEssai(p?.source) && mem.essai ? { essai: { somme_usd: mem.essai.pnlUsd, trades: mem.essai.trades, plafond_usd: admin.essai?.cfg?.plafondUsd ?? ESSAI.plafondUsd, ...(mem.essai.stoppedAt ? { arret: mem.essai.stoppedAt } : {}) } } : {}),
-      ...(p?.regimeFit ? { regime: p.regime, regime_accord: p.regimeFit } : {}), ...exitRecord(p, px), ...(p?.iaP != null ? { ia_p: p.iaP } : {}) } });
+      ...(p?.regimeFit ? { regime: p.regime, regime_accord: p.regimeFit } : {}), ...(gSortie != null ? { glissement_sortie_R: gSortie } : {}) /* 22/12 (S27) */, ...exitRecord(p, px), ...(p?.iaP != null ? { ia_p: p.iaP } : {}) } });
   learn(mem.brain ?? newBrain(value), coin, value > 0 ? (whole / value) * 100 : pnlPct, value, Date.now(), stopProtects(p) && /stop/.test(String(reason ?? "")));
   if (lossPause(whole, stopProtects(p) && /stop/.test(String(reason ?? "")))) mem.cooldownUntil = Date.now() + cooldownMs(p?.posInterval); // sortie à l'équilibre par le stop : pas de pause
   if (mem.positions) delete mem.positions[coin];
