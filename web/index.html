@@ -1262,6 +1262,7 @@ function quickSheet() {
       <div class="row2">${qsSeg("qaggr", lv.length || 5, ai, `Agressivité : ${lv[ai]?.name || ""}`, 3, true)}</div>
       ${row("Vente partielle", "vend une part (moitié ou tiers) au niveau appris par le chercheur (1,5 à 3 R), sur les stratégies réglées avec", tg(pc.half !== false, "qhalf"))}
       ${row("Extra souple", "plus de trades, mise divisée par 2", tg(!!pc.extraSoft, "qsoft", "perps"))}
+      ${row("Alerte +1 R", "une notification quand une position atteint +1 R ; tu décides de fermer ou non (aucun ordre automatique)", tg(pc.alerteR != null, "qalerte"))}
       ${S.perpsVenue === "hyperliquid" ? row("Levier", "automatique, choisi selon la distance du stop", `<button class="tg on" data-tip="${esc(HL_LEV_TXT)}">Auto</button>`)
         : row("Levier max", "", `<div class="lev">${(S.rules.leverages || [3, 5, 10, 100, 250]).map(l => `<button class="${pc.maxLev === l ? "on" : ""} ${l >= 100 ? "hot" : ""}" data-qlev="${l}">x${l}</button>`).join("")}</div>`)}</div>
     <div class="lbl">${BOT1_ON ? "BOT 1 · SPOT" : "AGENTS · RÉGLAGES COMMUNS"}</div><div class="grp">
@@ -1802,6 +1803,7 @@ async function quickApply(what, v) {
     if (what === "nerve") { await api("/api/research/settings", {method: "POST", body: JSON.stringify({nerve: v, aggressive: !!sc.researchAggressive})}); toast(`Nervosité : ${["Calme", "Normal", "Nerveux", "Très nerveux"][v]}`); }
     if (what === "agag") { await api("/api/research/settings", {method: "POST", body: JSON.stringify({aggressive: v, nerve: sc.nerve ?? 1})}); toast(v ? "Agents en mode agressif" : "Agents en mode normal"); }
     if (what.startsWith("soft-")) { const kind = what.slice(5), r = await api("/api/extra-soft", {method: "POST", body: JSON.stringify({on: v, kind})}); toast(`${kind === "spot" ? "Bot spot" : "Bot perps"} : extra souple ${v ? "activé" : "coupé"} · ${r.pilot}`); }
+    if (what === "alerte") { await api("/api/perps/config", {method: "POST", body: JSON.stringify({alerteR: v ? 1 : null})}); toast(v ? "Bot 2 : alerte à +1 R allumée" : "Bot 2 : alerte à +1 R coupée"); } // 23/12 (décision A de Ramos) : S26
     if (what === "half") { await api("/api/perps/half", {method: "POST", body: JSON.stringify({on: v})}); toast(v ? "Bot 2 : vente partielle activée" : "Bot 2 : vente partielle coupée"); }
     if (what === "car") { await api("/api/carousel", {method: "POST", body: JSON.stringify({on: v})}); if (AGS?.carousel) AGS.carousel.on = v; toast(v ? "Carrousel du funding allumé" : "Carrousel du funding coupé"); }
     if (what === "pause") { await api("/api/loss-pause", {method: "POST", body: JSON.stringify({on: v})}); toast(v ? "Pause après une perte activée" : "Pause après une perte coupée : les bots peuvent reprendre aussitôt"); }
@@ -1853,6 +1855,7 @@ document.addEventListener("click", async e => {
   if (t.dataset.qsoft) { const k = t.dataset.qsoft === "perps" ? "perps" : "spot", on = !S.bots[k].config?.extraSoft;
     return on ? quickConfirm("soft-" + k, 1, `Mode EXTRA SOUPLE pour le ${k === "spot" ? "bot spot" : "bot perps"} : le chercheur accepte presque toutes les stratégies positives (≥ 3 trades, PF ≥ 1), et si rien ne passe le pilote prend quand même la meilleure. Chaque trade prend la moitié du risque normal. ${k === "spot" ? "L'agent nouveaux tokens devient moins exigeant (les contrôles anti-arnaque restent). " : ""}Plus de trades, mais moins prouvés : attends-toi à des pertes.`) : quickApply("soft-" + k, false); }
   if (t.dataset.qsheet) { QS_OPEN = true; return sheet(quickSheet()); }
+  if (t.dataset.qalerte) { const on = S.bots.perps.config?.alerteR == null; return quickApply("alerte", on); }
   if (t.dataset.qhalf) { const on = S.bots.perps.config?.half === false; return quickApply("half", on); }
   if (t.dataset.qcar) { const on = !AGS?.carousel?.on; return quickApply("car", on); }
   if (t.dataset.qpause) { const on = S.bots.perps.config?.lossPause === false; return quickApply("pause", on); }
