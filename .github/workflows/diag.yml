@@ -34,11 +34,6 @@ jobs:
           [ -z "$URL" ] && URL="postgresql://postgres.$PROJECT_REF@aws-0-eu-central-1.pooler.supabase.com:5432/postgres"
           URL=$(echo "$URL" | sed 's/:\[YOUR-PASSWORD\]//')
           q() { psql "$URL" -X -A -F ' | ' -c "$1" 2>&1 | cut -c1-4000; echo; }
-          echo "=== C-J run unique ==="
-          git clone -q --depth 1 --branch proposition/2026-12-23-cj https://github.com/ramos-pulse/Pulse.git /tmp/cj
-          PGTZ=UTC psql "$URL" -X -q -c "\\copy (select coin, t, long_usd, short_usd from hl_liq order by coin, t) to '/tmp/liq.csv' csv header"
-          PGTZ=UTC psql "$URL" -X -q -c "\\copy (select coin, t, o, h, l, c from hl_candles_1h order by coin, t) to '/tmp/c1h.csv' csv header"
-          ( cd /tmp/cj && npm install --no-save --no-package-lock @solana/kit@^2.1.0 >/dev/null 2>&1; timeout 900 node --experimental-strip-types --no-warnings scripts/rejeu-cj.ts --liq /tmp/liq.csv --bougies /tmp/c1h.csv --jusqua 2026-12-21 ) 2>&1 | cut -c1-300
           echo "=== CONTROLE DEPLOY ==="
           q "select status_code, coalesce(timed_out,false) as to, count(*) as n, max(created) as dernier from net._http_response where created > now() - interval '24 hours' group by 1,2 order by 3 desc"
           q "select left(coalesce(error_msg,''),120) as err, count(*) from net._http_response where created > now() - interval '24 hours' and (status_code is null or status_code >= 300) group by 1 order by 2 desc limit 5"
