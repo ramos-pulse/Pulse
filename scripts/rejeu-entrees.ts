@@ -20,11 +20,14 @@ import { fundingHistory } from "../supabase/functions/pulse/engine/funding.ts";
 import { HL_RESEARCH_FEE } from "../supabase/functions/pulse/engine/perpsHl.ts";
 import { isSetup, needsFunding, sanitizeSetup } from "../supabase/functions/pulse/engine/setups.ts";
 import { INTERVAL_MS, RECUL, type Candle, type Interval } from "../supabase/functions/pulse/engine/strategy.ts";
-import { calage, parTranche, REJEU, replayPlan, summarizeReplay, variantOf, VARIANTS, type RealTrade, type ReplayPlan, type ReplayTrade } from "../supabase/functions/pulse/engine/rejeu.ts";
+import { calage, parTranche, poursuiteVerdict, REJEU, replayPlan, summarizeReplay, variantOf, VARIANTS, type RealTrade, type ReplayPlan, type ReplayTrade } from "../supabase/functions/pulse/engine/rejeu.ts";
 
 const arg = (k: string) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
 const flag = (k: string) => process.argv.includes(k);
-const days = Number(arg("--days") ?? REJEU.days), fee = Number(arg("--fee") ?? HL_RESEARCH_FEE), dir = arg("--bougies");
+// 23/12 (« pas de poursuite » sur Reservoir) : --fin AAAA-MM-JJ = fin exclusive du rejeu (défaut : maintenant), --frais2 = frais ×2,
+// --hors-ligne = aucun appel à Hyperliquid (bougies et funding lus seulement dans --bougies, levier max par défaut du rejeu).
+const fin = arg("--fin"), offline = flag("--hors-ligne");
+const days = Number(arg("--days") ?? REJEU.days), fee = Number(arg("--fee") ?? HL_RESEARCH_FEE) * (flag("--frais2") ? 2 : 1), dir = arg("--bougies");
 const variants = (arg("--variants") ?? VARIANTS.map((v) => v.id).join(",")).split(",").map((id) => { const v = variantOf(id.trim()); if (!v) throw new Error(`variante inconnue : ${id}`); return v; });
 
 export const DEFAULT_PLANS: ReplayPlan[] = ["BTC", "ETH", "SOL"].flatMap((asset) => [
@@ -74,22 +77,25 @@ export function reelsFrom(raw: unknown): RealTrade[] {
   return out;
 }
 
+const end = fin ? Math.floor(Date.parse(fin) / 900_000) * 900_000 : Math.floor(Date.now() / 900_000) * 900_000;
+if (!Number.isFinite(end)) throw new Error(`--fin illisible : ${fin}`);
 const cache = new Map<string, Promise<Candle[]>>();
 function candlesOf(coin: string, iv: Interval, count: number, end: number): Promise<Candle[]> {
   const key = `${coin}-${iv}`;
-  if (!cache.has(key)) cache.set(key, dir && existsSync(`${dir}/${key}.json`) ? Promise.resolve(JSON.parse(readFileSync(`${dir}/${key}.json`, "utf8"))) : hlCandles(coin, iv, Math.min(count, 5000), end));
+  if (!cache.has(key)) cache.set(key, dir && existsSync(`${dir}/${key}.json`) ? Promise.resolve((JSON.parse(readFileSync(`${dir}/${key}.json`, "utf8")) as Candle[]).filter((b) => b.t + INTERVAL_MS[iv] <= end))
+    : offline ? Promise.reject(new Error("absent du dossier --bougies (hors ligne)")) : hlCandles(coin, iv, Math.min(count, 5000), end));
   return cache.get(key)!;
 }
 const fundCache = new Map<string, Promise<{ t: number; r: number }[]>>();
 const fundingOf = (coin: string, from: number, end: number) => {
-  if (!fundCache.has(coin)) fundCache.set(coin, dir && existsSync(`${dir}/${coin}-funding.json`) ? Promise.resolve(JSON.parse(readFileSync(`${dir}/${coin}-funding.json`, "utf8"))) : fundingHistory(coin, from, end).catch(() => []));
+  if (!fundCache.has(coin)) fundCache.set(coin, dir && existsSync(`${dir}/${coin}-funding.json`) ? Promise.resolve(JSON.parse(readFileSync(`${dir}/${coin}-funding.json`, "utf8"))) : offline ? Promise.resolve([]) : fundingHistory(coin, from, end).catch(() => []));
   return fundCache.get(coin)!;
 };
 
 const fmtR = (x: number) => (x >= 0 ? "+" : "") + x.toFixed(2);
 async function main() {
   const plans = arg("--plans") ? plansFrom(JSON.parse(readFileSync(arg("--plans")!, "utf8"))) : plansFrom(DEFAULT_PLANS);
-  const end = Math.floor(Date.now() / 900_000) * 900_000, from = end - days * 86_400_000;
+  const from = end - days * 86_400_000;
   const btc1h = await candlesOf("BTC", "1h", days * 24 + REJEU.window + 10, end).catch(() => []);
   const all: ReplayTrade[] = [], notes: string[] = [], replayed: ReplayPlan[] = [];
   const reels = arg("--reels") ? reelsFrom(JSON.parse(readFileSync(arg("--reels")!, "utf8"))) : null;
@@ -103,7 +109,7 @@ async function main() {
     if (start > from + 86_400_000) notes.push(`${plan.asset} ${plan.interval} : rejeu sur ${((end - start) / 86_400_000).toFixed(0)} j (Hyperliquid garde 5 000 bougies)`);
     const extra = needsFunding(plan.family, plan.params) ? { funding: await fundingOf(plan.asset, c[0]!.t - 86_400_000, end) } : undefined;
     if (extra && !extra.funding.length) notes.push(`${plan.asset} : historique du funding indisponible, la famille funding n'y donnera aucun signal`);
-    const maxLev = (await hlAsset(plan.asset).catch(() => null))?.maxLeverage ?? REJEU.maxLev;
+    const maxLev = offline ? REJEU.maxLev : (await hlAsset(plan.asset).catch(() => null))?.maxLeverage ?? REJEU.maxLev;
     replayed.push(plan); // 22/12 (S30) : seuls les plans réellement rejoués comptent pour le calage
     for (const v of runs) all.push(...replayPlan(plan, c, { feePct: fee, from: start, btc1h, extra, maxLev, ...(flag("--recul") ? { recul: { ...RECUL, on: true } } : {}) }, v));
   }
@@ -129,6 +135,11 @@ async function main() {
   if (dated.length) {
     console.log("--- avant / après la validation du plan (après = hors échantillon) ---\nfamille | variante | n | PF | R moyen | somme R | % gagnants");
     for (const s of summarizeReplay(dated.map((t) => ({ ...t, family: `${t.oos ? "après" : "avant"} ${t.family}` })))) console.log(`${s.family} | ${s.variant} | ${s.n} | ${s.pf ?? "∞"} | ${fmtR(s.avgR)} | ${fmtR(s.sumR)} | ${s.winRate}`);
+  }
+  if (variants.some((v) => v.id === "base") && variants.some((v) => v.id === "poursuite2")) { // 23/12 : verdict figé (POURSUITE)
+    const P = poursuiteVerdict(all);
+    console.log(`--- verdict « pas de poursuite » (frais ${flag("--frais2") ? "×2" : "×1, À RELANCER AVEC --frais2"}${fin ? `, fin ${fin}` : ""}) ---`);
+    console.log(`VERDICT POURSUITE : ${P.verdict} — ${P.why}`);
   }
   if (reels) {
     const k = calage(reels, all, { from: end - Number(arg("--calage-jours") ?? 30) * 86_400_000, to: end, plans: replayed });

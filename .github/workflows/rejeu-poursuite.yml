@@ -1,0 +1,45 @@
+# 23/12 (séance ponctuelle, décision A de Ramos 10:46, technicien) : RUN UNIQUE « pas de poursuite » sur les bougies 15 min
+# Reservoir (Hydromancer, CC BY 4.0) d'AVANT le 31/10/2026, que le rejeu n'a jamais lues. SANS base, SANS secret, aucun appel à
+# Hyperliquid (--hors-ligne). Ne se lance que par un push sur rejeu/2026-12-23-poursuite (par Claude) : rien ne part depuis une
+# branche proposition/**. Protocole figé avant tout chiffre (engine/rejeu.ts, POURSUITE) : mêmes plans que le run des 52 jours,
+# base contre poursuite2 (k = 2 ATR sur 3 bougies), frais ×2, une seule lecture ; FAUX si le PF avec filtre ne dépasse pas celui
+# sans filtre de plus de +0,1. Ce run EST la lecture unique : ne pas le relancer ni changer de réglage après.
+name: Rejeu poursuite Reservoir
+on:
+  push:
+    branches: ['rejeu/2026-12-23-poursuite']
+permissions:
+  contents: read
+jobs:
+  rejeu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: Plans du run des 52 jours (fichier posé par Claude, sans montant ni adresse)
+        run: |
+          test -s donnees/poursuite/plans.json || { echo "donnees/poursuite/plans.json manquant, rien n'est lancé"; exit 1; }
+      - name: Bougies 15 min Reservoir avant le 31/10 (script du chasseur, donnees/2026-12-23-poursuite)
+        run: |
+          git fetch --depth 1 origin donnees/2026-12-23-poursuite
+          git show FETCH_HEAD:sonde/poursuite15m.py > /tmp/poursuite15m.py
+          pip install -q pandas==2.2.3 pyarrow==17.0.0
+          python -I -u /tmp/poursuite15m.py /tmp/res 2026-10-31 40 "AAVE,ZEC,HYPE,ENA,FARTCOIN,PUMP"
+      - name: Conversion (15 min complétées + 1 h)
+        run: node --experimental-strip-types --no-warnings scripts/bougies-reservoir.ts /tmp/res /tmp/bg
+      - name: Rejeu unique (base contre poursuite2, frais ×2, hors ligne)
+        run: |
+          npm install --no-save --no-package-lock @solana/kit@^2.1.0 >/dev/null 2>&1 || true
+          timeout 18000 node --experimental-strip-types --no-warnings scripts/rejeu-entrees.ts --plans donnees/poursuite/plans.json \
+            --bougies /tmp/bg --hors-ligne --fin 2026-10-31 --days 400 --frais2 --variants base,poursuite2 --no-lignes | tee /tmp/rejeu-poursuite.txt
+          grep -q "VERDICT POURSUITE" /tmp/rejeu-poursuite.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rejeu-poursuite-reservoir
+          path: /tmp/rejeu-poursuite.txt
+          retention-days: 30

@@ -78,11 +78,35 @@ export const VARIANTS: Variant[] = [
   { id: "ech1", label: "objectif +30 % du collatéral, stop remonté à +3 % dès +10 %", exit: { tpCol: 0.3, lockAtCol: 0.1, lockCol: 0.03 } },
   { id: "tp30", label: "objectif +30 % du collatéral", exit: { tpCol: 0.3 } },
   { id: "tp22", label: "objectif +22 % du collatéral", exit: { tpCol: 0.22 } },
+  // 22/12 (séance ponctuelle, test D-P voulu par Ramos) : k = 2 ATR et 3 bougies FIXÉS AVANT tout run (un seul essai, pas d'optimisation).
+  // 23/12 : reportée sur main à l'identique (proposition/2026-12-23-dp-dq), pour la relecture unique sur Reservoir (POURSUITE).
+  { id: "poursuite2", label: "pas de poursuite : pas d'entrée si le prix a fait plus de 2 ATR dans le sens du trade sur les 3 dernières bougies",
+    accept: (x) => { const n = x.win.length - 1; if (n < 3) return true; const a = atr(x.win, 14).at(-1)!; return !((x.side === "long" ? 1 : -1) * (x.win[n]!.c - x.win[n - 3]!.c) > 2 * a); } },
   // 22/12 (S31, demande du directeur, seuils FIXÉS AVANT tout run : un essai chacun) : V3 et V2
   { id: "stop3atr", label: "V3 : pas d'entrée si le stop est à plus de 3 ATR du prix d'entrée", maxStopAtr: 3 },
   { id: "volsansel", label: "V2 : pas d'E-L pour la famille volume (entrée à l'ouverture suivante)", elOff: ["volume"] },
 ];
 export const variantOf = (id: string) => VARIANTS.find((v) => v.id === id);
+
+/**
+ * 23/12 (décision A de Ramos 10:46, accord des quatre) : PROTOCOLE FIGÉ AVANT TOUT CHIFFRE pour « pas de poursuite » sur Reservoir.
+ * Mêmes plans, mêmes bougies, variantes base (sans filtre) et poursuite2 (avec), k = 2 ATR sur 3 bougies, frais ×2, une seule
+ * lecture. FAUX si le PF avec filtre ne dépasse pas celui sans filtre de plus de +0,1 (ou s'il n'y a aucun trade). Aucun réglage
+ * après le run : un second essai compterait comme un autre essai.
+ */
+export const POURSUITE = { k: 2, bougies: 3, ecartPF: 0.1 } as const;
+type Bilan = { n: number; pf: number | null };
+export function poursuiteVerdict(trades: ReplayTrade[]): { verdict: "VRAI" | "FAUX"; why: string; base: Bilan; filtre: Bilan } {
+  const bil = (id: string): Bilan => { const xs = trades.filter((t) => t.variant === id); if (!xs.length) return { n: 0, pf: 0 };
+    const w = xs.filter((x) => x.r > 0).reduce((a, x) => a + x.r, 0), l = -xs.filter((x) => x.r < 0).reduce((a, x) => a + x.r, 0);
+    return { n: xs.length, pf: l > 0 ? w / l : w > 0 ? null : 0 }; }; // null = aucune perte (PF infini)
+  const base = bil("base"), filtre = bil("poursuite2"), f = (x: number | null) => (x == null ? "∞" : x.toFixed(2).replace(".", ","));
+  if (!base.n || !filtre.n) return { verdict: "FAUX", why: `pas assez de trades (sans filtre ${base.n}, avec filtre ${filtre.n})`, base, filtre };
+  const gain = filtre.pf == null ? (base.pf == null ? 0 : Infinity) : base.pf == null ? -Infinity : filtre.pf - base.pf;
+  const g = Number.isFinite(gain) ? `${gain >= 0 ? "+" : ""}${gain.toFixed(2).replace(".", ",")}` : gain > 0 ? "+∞" : "−∞";
+  const pass = gain > POURSUITE.ecartPF + 1e-9;
+  return { verdict: pass ? "VRAI" : "FAUX", why: `PF sans filtre ${f(base.pf)} (${base.n} trades), avec filtre ${f(filtre.pf)} (${filtre.n} trades), écart ${g} ; seuil : plus de +0,1`, base, filtre };
+}
 
 export function signalOf(win: Candle[], plan: ReplayPlan, allowShort: boolean, extra?: Extra): SetupSignal | Signal {
   return plan.family !== "tendance" && isSetup(plan.family)
