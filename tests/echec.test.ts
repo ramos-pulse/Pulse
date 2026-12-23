@@ -136,3 +136,20 @@ test("garde D-K : un trade déjà compté le reste même s'il sort de la fenêtr
   assert.equal(g2.n, 20); assert.equal(g2.retirer, true);
   assert.equal(gardeEchec(g2, first, T0, T0 + 3).n, 20); // jamais comptés deux fois
 });
+
+import { ECHEC_FAMILIES, echecFamily } from "../supabase/functions/pulse/engine/echec.ts";
+
+test("S21 : D-K seulement sur les familles mesurées par le rejeu (tendance, squeeze, volume, funding)", async () => {
+  assert.deepEqual([...ECHEC_FAMILIES].sort(), ["funding", "squeeze", "tendance", "volume"]);
+  assert.equal(echecFamily(undefined), true); // pas de famille = tendance, comme sorties.famille
+  for (const f of ["squeeze", "volume", "funding", "tendance"]) assert.equal(echecFamily(f), true);
+  for (const f of ["range", "orb", "vwap", "rebond", "retournement", "arrondi", "tasse", "bump", "desendettement", "fundrel"]) assert.equal(echecFamily(f), false, f);
+  // le bot lit bien la famille de la position
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../supabase/functions/pulse/engine/perpsHl.ts", import.meta.url), "utf8");
+  assert.match(src, /const dk = cfg\.echec && echecApplies\(p\.source\) && echecFamily\(p\.strategy\)/);
+  // le garde-fou ne compte que ces familles
+  const rows = Array.from({ length: 20 }, (_, i) => ({ id: `f${i}`, ouvert: 10, source: "chercheur #1 · Perps SOL", famille: "range", base: 1, echec3: 0 }));
+  assert.equal(gardeEchec(null, rows, 0, 100).n, 0);
+  assert.equal(gardeEchec(null, rows.map((r) => ({ ...r, famille: "squeeze" })), 0, 100).n, 20);
+});
