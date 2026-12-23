@@ -236,6 +236,24 @@ export function retroTodo<T extends { id: number | string }>(all: T[], seen: Set
   const todo = all.filter((t) => !seen.has(String(t.id)));
   return todo.slice(0, todo.length > RETRO.perCycle && now < RETRO.rattrapageFin ? RETRO.rattrapage : RETRO.perCycle);
 }
+/**
+ * 22/12 (S22, technicien) : un trade n'est rejoué qu'une fois tout son horizon passé (maxBars + 2 bougies après l'ouverture, comme
+ * `end` dans runExitRetro). Avant, il l'était dès sa fermeture : la base (sans la règle) était coupée à « maintenant » et notée au
+ * dernier prix ; pour un trade coupé tôt (D-K), le gain manqué ensuite n'était jamais vu. Sans date d'ouverture : traité tout de
+ * suite (retroRow le rend null, écarté comme avant).
+ */
+export function retroMature(s: { ouvert?: number | null; iv?: string } | null | undefined, now: number): boolean {
+  const ouvert = Number(s?.ouvert);
+  if (!(ouvert > 0)) return true;
+  const iv = s?.iv === "15m" ? "15m" : "1h", bar = iv === "15m" ? 900_000 : 3_600_000;
+  return now >= ouvert + (EXIT_LAB.maxBars[iv]! + 2) * bar;
+}
+/** 22/12 (S22) : lignes et écartés de trades pas encore mûrs (rejoués trop tôt) retirés ; ils seront rejoués à maturité. Rend leurs ids. */
+export function retroPurge(st: RetroState, immature: Set<string>): string[] {
+  const gone = [...st.rows.filter((r) => immature.has(r.id)).map((r) => r.id), ...st.skip.filter((id) => immature.has(id))];
+  if (gone.length) { st.rows = st.rows.filter((r) => !immature.has(r.id)); st.skip = st.skip.filter((id) => !immature.has(id)); }
+  return gone;
+}
 /** 10/12 tour 2 : valeurs exigées sur chaque ligne. Une règle ajoutée → lignes rejouées ; une règle retirée → rien n'est rejoué (T2 « alléger »). */
 const RETRO_KEYS = [...RETRO_RULES.map((r) => r.id), ...ENTRY_RULES.map((r) => r.id)];
 export function loadRetro(raw: unknown): RetroState {
