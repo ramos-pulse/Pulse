@@ -21,13 +21,14 @@ for d in J:
     if not telecharger(sha, f"fills_perp/hyperliquid/fills_perp_hyperliquid_{d}.parquet", f): print("jour manquant", d); continue
     t = pq.read_table(f, columns=["coin", "dex", "timestamp", "direction", "address"], read_dictionary=["coin", "dex", "direction", "address"]); os.remove(f)
     x = t.to_pandas(); del t
+    if d == J[0]: print("   directions :", x.direction.astype(str).value_counts().head(8).to_dict())
     cats = x.address.cat.categories
     garde = [a for a in cats if empreinte(a) in top]
     x = x[x.address.isin(garde) & (x.dex.astype(str) == "hyperliquid") & ~x.coin.astype(str).str.contains(":")]
-    x = x[x.direction.astype(str).isin(SENS)]
+    x = x.assign(direction=x.direction.astype(str).str.strip().str.title()); x = x[x.direction.isin(SENS)]
     if len(x):
         op.append(pd.DataFrame(dict(h=x.address.astype(str).map(empreinte), coin=x.coin.astype(str),
-                                    ts=pd.to_datetime(x.timestamp, utc=True), s=x.direction.astype(str).map(SENS))))
+                                    ts=pd.to_datetime(x.timestamp, utc=True), s=x.direction.map(SENS))))
     print(f"   {d} : {len(x)} ouvertures du top 20")
 O = pd.concat(op).sort_values("ts") if op else pd.DataFrame(columns=["h", "coin", "ts", "s"])
 ev = []

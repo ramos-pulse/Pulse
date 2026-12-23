@@ -100,8 +100,8 @@ C["mois"] = pd.to_datetime(C.heure).dt.strftime("%Y-%m")
 lig = []
 for m, g in C.groupby("mois"):
     q = g.I.rank(pct=True)
-    lig.append(dict(mois=m, heures=len(g), spearman=round(float(g.I.corr(g.r1, method="spearman")), 3),
+    lig.append(dict(mois=m, heures=len(g), spearman=round(float(g.I.rank().corr(g.r1.rank())), 3),
                     ecart_deciles_pb=round(float((g.r1[q > 0.9].mean() - g.r1[q <= 0.1].mean()) * 1e4), 1)))
     print("C-I", json.dumps(lig[-1]))
-print(f"C-I global : spearman {C.I.corr(C.r1, method='spearman'):.3f} sur {len(C)} heures-marché")
+print(f"C-I global : spearman {C.I.rank().corr(C.r1.rank()):.3f} sur {len(C)} heures-marché")
 json.dump(lig, open(os.path.join(out, "ci.json"), "w"), indent=1)

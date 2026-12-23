@@ -46,7 +46,7 @@ for i, d in enumerate(J):
     x["heure"] = pd.to_datetime(x.timestamp, utc=True).dt.floor("h")
     tk = x[x.crossed.astype(bool)]
     s = tk.side.astype(str).str[0].str.upper()
-    tk = tk.assign(achat=np.where(s == "B", tk.usd, 0.0), vente=np.where(s == "A", tk.usd, 0.0))
+    tk = tk.assign(achat=np.where(s == "B", tk.usd, 0.0), vente=np.where(s.isin(["A", "S"]), tk.usd, 0.0))
     ci = tk.groupby(["coin", "heure"], observed=True).agg(achat=("achat", "sum"), vente=("vente", "sum"))
     px = x.sort_values("timestamp").groupby(["coin", "heure"], observed=True).price.last().rename("px")
     ci = ci.join(px, how="outer").reset_index(); ci["coin"] = ci.coin.astype(str)
