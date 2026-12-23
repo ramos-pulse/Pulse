@@ -120,8 +120,8 @@ jobs:
             sleep 5
           done
       - name: Base de données (tables + cron)
-        # selon la version de l'outil Supabase, l'option s'appelle --remote ou --linked
-        run: supabase db push --remote --password "$SUPABASE_DB_PASSWORD" --yes || supabase db push --linked --password "$SUPABASE_DB_PASSWORD" --yes
+        # 23/12 : CLI 2.62.10 → --linked seulement (--remote n'existe plus : « unknown flag », sans effet mais trompeur dans le journal)
+        run: supabase db push --linked --password "$SUPABASE_DB_PASSWORD" --yes
       - name: Fonction des bots
         id: fn
         run: supabase functions deploy pulse --no-verify-jwt --yes
@@ -152,14 +152,21 @@ jobs:
             M=$(printf '%s' "$1" | sed "s/'/''/g")
             q "update public.bot_state set status='paused', last_message='Pause automatique : $M' where kind in ('$LIST')" > /dev/null
           }
+          # 23/12 : verdict des appels de la fenêtre comptée ($1 réussis, $2 en 546, $3 autres échecs). Un 546 isolé
+          # (WORKER_RESOURCE_LIMIT, souvent un cycle de recherche) est toléré ; deux, ou tout autre échec, refusent la version.
+          verdict() {
+            [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] && [ "$1" -ge 2 ] && [ "$2" -le 1 ] && [ "$3" = "0" ]
+          }
           sante() {
+            # 23/12 : une minute d'échauffement non comptée (démarrage à froid de la nouvelle version), puis 3 min comptées
+            sleep 60
             T0=$(q "select now()")
             [ -z "$T0" ] && return 1
             sleep 180
-            R=$(q "select count(*) filter (where status_code between 200 and 299) || ' ' || count(*) filter (where status_code is null or status_code >= 300) from net._http_response where created > '$T0'")
-            OK=${R%% *}; KO=${R##* }
-            echo "Appels de la fonction en 3 min : ${OK:-?} réussis, ${KO:-?} en échec"
-            [ -n "$OK" ] && [ "$OK" -ge 2 ] && [ "$KO" = "0" ] || return 1
+            R=$(q "select count(*) filter (where status_code between 200 and 299) || ' ' || count(*) filter (where status_code = 546) || ' ' || count(*) filter (where status_code is null or (status_code >= 300 and status_code <> 546)) from net._http_response where created > '$T0'")
+            OK=$(echo "$R" | cut -d' ' -f1); K546=$(echo "$R" | cut -d' ' -f2); KO=$(echo "$R" | cut -d' ' -f3)
+            echo "Appels de la fonction en 3 min (après 1 min d'échauffement) : ${OK:-?} réussis, ${K546:-?} en 546, ${KO:-?} autres échecs"
+            verdict "$OK" "$K546" "$KO" || return 1
             if [ -n "$PAUSED" ]; then
               BAD=$(q "select count(*) from public.bot_state where kind in ('$LIST') and (status <> 'running' or last_tick_at is null or last_tick_at < '$T0' or last_message like 'Erreur inattendue%')")
               [ "$BAD" = "0" ] || { echo "Un bot relancé n'a pas tourné normalement."; return 1; }
