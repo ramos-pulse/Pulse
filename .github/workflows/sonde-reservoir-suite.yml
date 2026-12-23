@@ -1,0 +1,40 @@
+# Sonde du chasseur de données (23/12/2026) : contenu de la publication Reservoir « jusqu'au 20/12 ».
+# Lecture seule de données publiques (Hugging Face, CC BY 4.0). Aucun secret, aucune base, aucune adresse affichée.
+name: Sonde reservoir suite
+on:
+  push:
+    branches: ['donnees/**']
+permissions:
+  contents: read
+jobs:
+  sonde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - run: pip install -q pandas pyarrow
+      - name: Sonde
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request, subprocess, pandas as pd, pyarrow.parquet as pq
+          R = "https://huggingface.co/api/datasets/Hydromancer/hyperliquid-reservoir"
+          D = "https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir/resolve/main/"
+          j = lambda u: json.load(urllib.request.urlopen(u, timeout=120))
+          info = j(R); print("lastModified :", info.get("lastModified"), "| sha :", info.get("sha"))
+          for c in j(R + "/commits/main")[:4]: print("commit", c["date"], c["id"][:10], c["title"][:80])
+          def tree(p): return sorted((x["path"], x.get("size", 0)) for x in j(R + "/tree/main/" + p) if x["type"] == "file")
+          F = tree("fills_perp/hyperliquid"); print("fills_perp : %d jours, %s → %s" % (len(F), F[0][0][-18:-8], F[-1][0][-18:-8]))
+          for p, s in F[-9:]: print("  ", p[-18:-8], round(s / 1e6), "Mo")
+          print("photos :", [p[-18:-8] for p, s in tree("snapshots") if "positions_" in p][-5:])
+          L = tree("liquidations"); print("liquidations :", [(p.split("/")[-1], round(s / 1e6, 1)) for p, s in L[-3:]])
+          subprocess.run(["curl", "-sfL", "--retry", "4", "-o", "/tmp/l.parquet", D + "liquidations/liquidations_2026-12.parquet"], check=True)
+          t = pq.read_table("/tmp/l.parquet"); print("colonnes :", t.schema.names)
+          cols = [c for c in ["timestamp", "coin", "dex", "direction", "price", "size", "method"] if c in t.schema.names]
+          x = t.select(cols).to_pandas(); x["ts"] = pd.to_datetime(x.timestamp, utc=True)
+          print("lignes :", len(x), "|", x.ts.min(), "→", x.ts.max())
+          print("dex :", x.dex.value_counts().to_dict())
+          h = x[x.dex == "hyperliquid"]; h = h.assign(usd=h.price.astype(float) * h["size"].astype(float))
+          g = h[h.ts >= "2026-12-13"].groupby(h.ts.dt.date).agg(n=("usd", "size"), usd=("usd", "sum"), marches=("coin", "nunique"), heures=("ts", lambda s: s.dt.floor("h").nunique()))
+          print(g.round(0).to_string())
+          print("dernière heure : %s, %d lignes" % (h.ts.max().floor("h"), (h.ts >= h.ts.max().floor("h")).sum()))
+          print(x[cols][x.ts >= "2026-12-20"].head(3).to_string(index=False))
+          PY
