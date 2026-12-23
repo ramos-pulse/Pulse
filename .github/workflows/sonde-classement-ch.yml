@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0
+      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0 scipy==1.14.1
       - id: r
         env: {MSG: "${{ github.event.head_commit.message }}"}
         run: echo "id=$(echo "$MSG" | grep -oP 'reprise=\K[0-9]+' || true)" >> "$GITHUB_OUTPUT"
@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0
+      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0 scipy==1.14.1
       - run: python -I -u scripts/sondes/ch_mois.py ${{ matrix.mois }} ${{ needs.prep.outputs.sha }} /tmp/out
       - uses: actions/upload-artifact@v4
         with: {name: 'ch-mois-${{ matrix.mois }}', path: /tmp/out, retention-days: 14}
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0
+      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0 scipy==1.14.1
       - uses: actions/download-artifact@v4
         with: {pattern: 'ch-*', path: /tmp/a, run-id: '${{ needs.prep.outputs.reprise || github.run_id }}', github-token: '${{ github.token }}'}
       - uses: actions/download-artifact@v4
@@ -75,7 +75,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0
+      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0 scipy==1.14.1
       - uses: actions/download-artifact@v4
         with: {name: ch-classement, path: /tmp/c}
       - run: python -I -u scripts/sondes/ch_signal.py ${{ matrix.mois }} ${{ needs.prep.outputs.sha }} /tmp/c/top20.json /tmp/out
@@ -90,7 +90,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0
+      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0 scipy==1.14.1
       - uses: actions/download-artifact@v4
         with: {name: ch-classement, path: /tmp/v/classement}
       - uses: actions/download-artifact@v4
