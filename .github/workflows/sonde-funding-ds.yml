@@ -1,0 +1,36 @@
+# Sonde du chasseur (23/12, séance ponctuelle, décision A de Ramos) : funding.csv (coin,t,rate) pour D-S (S35, proposition/2026-12-23-4).
+# jours.csv par ds_prep.py de S35 (inchangé), univers par dsUniverse de S35, funding par fundingHistory public. SANS base ni secret.
+name: Sonde funding D-S
+on:
+  push:
+    branches: ['donnees/2026-12-23-funding-ds']
+permissions:
+  contents: read
+jobs:
+  sonde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - name: Code de S35
+        run: git checkout e26f4fd -- scripts supabase/functions/pulse/engine && git log --oneline -1 e26f4fd
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "pandas>=2.1" "pyarrow>=14"
+      - name: jours.csv (ds_prep.py de S35)
+        run: /tmp/v/bin/python -I scripts/sondes/ds_prep.py ~/ds
+      - name: Univers D-S (dsUniverse de S35)
+        run: |
+          node --experimental-strip-types --no-warnings sonde/univers.ts ~/ds 2026-12-15 | tee /tmp/u.txt
+          grep '^COINS=' /tmp/u.txt >> "$GITHUB_ENV"
+      - name: funding.csv (fundingHistory, 1 appel / 3 s)
+        run: /tmp/v/bin/python -I sonde/funding_ds.py ~/ds "$COINS" 2025-11-18 2026-12-15
+      - uses: actions/upload-artifact@v4
+        with:
+          name: funding-ds
+          path: |
+            ~/ds/funding.csv
+            ~/ds/jours.csv
+            ~/ds/univers.json
+          retention-days: 30
