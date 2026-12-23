@@ -30,6 +30,7 @@ import { dexPrices } from "./engine/dex.ts";
 import { mergePartials, type TradeRow } from "./engine/trades.ts";
 import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engine/bandit.ts";
 import { budgetFor, candlesFor, extendHistory, setsFor, type Extended } from "./engine/reservoir.ts";
+import { OBJECTIF, objectifDefi, type ObjRow } from "./engine/objectif.ts"; // 23/12 : objectif de Ramos
 import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams, needsFunding, needsOi, oiFromRows, type OiPoint, needsFundBasket } from "./engine/setups.ts";
 import { fundBasket, planFundingFetch, emptyAdvance, FUNDREL, type FundBasketPoint, type FundPoint } from "./engine/fundrel.ts";
 import { fundingHistory } from "./engine/funding.ts";
@@ -2145,6 +2146,19 @@ async function lot2Board() {
 }
 
 /** BILAN PAR STRATÉGIE : résultats réels de chaque stratégie (60 derniers jours). */
+/** 23/12 (technicien) : objectif de Ramos — trades réels du bot 2 depuis le 22/12 23:15, PF frais compris, baisse, pannes (lecture seule). */
+async function objectifBoard() {
+  const since = new Date(OBJECTIF.depuis).toISOString();
+  const [{ data }, { count }, bots] = await Promise.all([
+    db.from("trades").select("bot, action, source, symbol, asset, reason, pnl_usd, created_at").eq("bot", "perps").gte("created_at", since).order("created_at").limit(5000),
+    db.from("agent_log").select("id", { count: "exact", head: true }).eq("agent", "erreur").eq("wallet", "perps").gte("created_at", since),
+    readBots(),
+  ]);
+  // capital de départ : premier point de la courbe du bot 2 à partir du départ (courbe horaire gardée 30 jours)
+  const curve = loadMemory(bots.perps.price_history).curve ?? [];
+  const c0 = curve.find((x) => x.t >= OBJECTIF.depuis)?.v ?? null;
+  return objectifDefi((data ?? []) as ObjRow[], c0, { pannes: typeof count === "number" ? count : null });
+}
 async function strategyReport() {
   const since = new Date(Date.now() - 60 * 86_400_000).toISOString();
   const { data } = await db.from("trades").select("*").gt("created_at", since).limit(5000);
@@ -2352,6 +2366,7 @@ async function handle(req: Request): Promise<Response> {
       const bots = await readBots();
       return json(Object.fromEntries(KINDS.map((k) => [k, loadMemory(bots[k].price_history).curve ?? []])));
     }
+    if (req.method === "GET" && route === "/api/objectif") return json(await objectifBoard()); // 23/12 : compteur de l'objectif de Ramos (lecture seule)
     if (req.method === "GET" && route === "/api/chart") return json(await chartData(url.searchParams.get("symbol") ?? "SOL", url.searchParams.get("kind") === "perps" ? "perps" : "spot", url.searchParams.get("interval") === "15m" ? "15m" : "1h", Number(url.searchParams.get("count") ?? 120)));
     if (req.method === "GET" && route === "/api/research/sim") return json(await researchSim(Number(url.searchParams.get("id"))));
     if (req.method === "GET" && route === "/api/push/key") return json({ key: (await vapid()).publicKey });
