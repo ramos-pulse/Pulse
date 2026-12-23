@@ -1,0 +1,68 @@
+# Sonde du chasseur (23/12, séance ponctuelle voulue par Ramos) : gestion des comptes du top 20 C-H contre un témoin,
+# et faisabilité de l'historique Binance pour C-K. OBSERVATION : aucun verdict. SANS base, SANS secret Supabase.
+# Données publiques Hydromancer Reservoir (CC BY 4.0), archive publique data.binance.vision. Empreintes seulement.
+name: Sonde gestion top 20 + C-K
+on:
+  push:
+    branches: ['donnees/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: python -I -u scripts/sondes/ck_binance.py
+  groupes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      sha: ${{ steps.s.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'ch-*', path: /tmp/a, run-id: '51243479424', github-token: '${{ github.token }}'}
+      - id: s
+        run: echo "sha=$(cat /tmp/a/ch-prep/sha.txt)" >> "$GITHUB_OUTPUT"
+      - run: python -I -u scripts/sondes/gt_groupes.py /tmp/a /tmp/out
+      - uses: actions/upload-artifact@v4
+        with: {name: gt-groupes, path: /tmp/out, retention-days: 14}
+  mois:
+    needs: groupes
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        mois: ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0
+      - uses: actions/download-artifact@v4
+        with: {name: gt-groupes, path: /tmp/g}
+      - run: python -I -u scripts/sondes/gt_mois.py ${{ matrix.mois }} ${{ needs.groupes.outputs.sha }} /tmp/g/groupes.json /tmp/out
+      - uses: actions/upload-artifact@v4
+        with: {name: 'gt-mois-${{ matrix.mois }}', path: /tmp/out, retention-days: 14}
+  synthese:
+    needs: mois
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0 scipy==1.14.1
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'gt-mois-*', path: /tmp/m}
+      - run: python -I -u scripts/sondes/gt_synthese.py /tmp/m
