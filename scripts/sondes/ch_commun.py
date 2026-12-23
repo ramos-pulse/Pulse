@@ -4,6 +4,9 @@ import hashlib, json, os, subprocess, time, urllib.request
 
 REPO = "https://huggingface.co/api/datasets/Hydromancer/hyperliquid-reservoir"
 RES = "https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir/resolve/"
+# Tranche réservée (règle C-G) : les jours publiés après le 14/12/2026 ne sont jamais lus ici ; ils serviront à la
+# lecture unique finale. Reservoir a publié jusqu'au 20/12 entre le 21 et le 23/12.
+FIN = "2026-12-14"
 
 
 def empreinte(a):
@@ -22,7 +25,7 @@ def get_json(url, timeout=120):
 def jours(sha, dossier):
     """Jours publiés (AAAA-MM-JJ) d'un dossier de Reservoir, au commit sha."""
     tree = get_json(f"{REPO}/tree/{sha}/{dossier}")
-    return sorted(x["path"][-18:-8] for x in tree if x["type"] == "file" and x["path"].endswith(".parquet"))
+    return sorted(d for d in (x["path"][-18:-8] for x in tree if x["type"] == "file" and x["path"].endswith(".parquet")) if d <= FIN)
 
 
 def telecharger(sha, chemin, f):
