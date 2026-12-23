@@ -1,0 +1,22 @@
+# Sonde du chasseur (23/12, séance ponctuelle, décision A de Ramos) : bougies 15 min Reservoir AVANT la fenêtre de 52 jours déjà lue,
+# pour le rejeu « pas de poursuite » (rejeu-entrees --bougies). SANS base ni secret ; aucune lecture de résultat de stratégie.
+name: Sonde poursuite 15m
+on:
+  push:
+    branches: ['donnees/2026-12-23-poursuite']
+permissions:
+  contents: read
+jobs:
+  sonde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "pandas>=2.1" "pyarrow>=14"
+      - name: Bougies 15m avant le 31/10/2026 (40 marchés les plus échangés + marchés des plans connus)
+        run: /tmp/v/bin/python -I sonde/poursuite15m.py ~/bougies 2026-10-31 40 "AAVE,ZEC,HYPE,ENA,FARTCOIN,PUMP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bougies15m-reservoir-avant-2026-10-31
+          path: ~/bougies
+          retention-days: 30
