@@ -93,6 +93,19 @@ test("D-K : jamais sur une position d'essai (essai A inchangé)", () => {
 const T0 = Date.UTC(2026, 11, 21, 8);
 const row = (id: number, ouvert: number, base: number, echec3: number, source = "chercheur #1 · Perps X") => ({ id: String(id), ouvert, source, base, echec3 });
 
+test("S20 : jamais sur une position reprise (trouvée sur Hyperliquid : trade manuel ou position retournée)", async () => {
+  assert.equal(echecApplies("position trouvée sur Hyperliquid"), false);
+  // la source écrite par la réconciliation (perpsHl.ts) doit rester celle que la règle reconnaît
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../supabase/functions/pulse/engine/perpsHl.ts", import.meta.url), "utf8");
+  const m = /source: "(position trouvée[^"]*)"/.exec(src);
+  assert.ok(m, "source de reprise introuvable dans perpsHl.ts");
+  assert.equal(echecApplies(m![1]), false);
+  // le garde-fou ne compte pas non plus ces positions
+  const rows = Array.from({ length: 20 }, (_, i) => ({ id: `r${i}`, ouvert: 10, source: "position trouvée sur Hyperliquid", base: 1, echec3: 0 }));
+  assert.equal(gardeEchec(null, rows, 0, 100).n, 0);
+});
+
 test("garde D-K : 20 trades au moins, comptés seulement s'ils sont ouverts après l'allumage, essai exclu", () => {
   assert.equal(GARDE_ECHEC.minTrades, 20);
   const rows = [row(1, T0 - 1, 0, -5), row(2, T0 + 1, 0.5, 0.2, "essai #3 · Perps AAVE"),

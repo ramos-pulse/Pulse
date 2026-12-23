@@ -45,8 +45,10 @@ export function echecSignal(side: Side, entry: number, risk: number | undefined,
   return best < minR;
 }
 
-/** Séance du 21/12 07:48 : la règle ne touche jamais une position d'essai (« essai #id », essai A inchangé). */
-export const echecApplies = (source: string | null | undefined): boolean => !/^essai #\d+/.test(source ?? "");
+/** Séance du 21/12 07:48 : la règle ne touche jamais une position d'essai (« essai #id », essai A inchangé).
+ *  S20 (21/12) : ni une position reprise par la réconciliation (« position trouvée sur Hyperliquid » : trade manuel, position
+ *  retournée hors du bot). Sa date d'entrée est l'heure de la reprise et son risque le stop de sécurité : la règle n'a pas de sens. */
+export const echecApplies = (source: string | null | undefined): boolean => !/^essai #\d+/.test(source ?? "") && !/^position trouvée/.test(source ?? "");
 
 /**
  * GARDE-FOU exigé par le directeur. Chaque trade du bot 2 OUVERT après l'allumage (hors essai) est compté une fois, avec l'écart
