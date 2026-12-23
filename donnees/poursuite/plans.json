@@ -1,0 +1,705 @@
+[
+{
+"asset": "SOL",
+"family": "volume",
+"params": {
+"tr": 1.5,
+"body": 0.6,
+"half": 1,
+"tight": 1,
+"volMult": 2,
+"trailAtr": 3
+},
+"interval": "1h"
+},
+{
+"asset": "XRP",
+"family": "tendance",
+"params": {
+"hf": 0.33,
+"half": 1,
+"entry": "repli",
+"breakout": 36,
+"minTrend": 1.5,
+"trailAtr": 3.5
+},
+"interval": "15m"
+},
+{
+"asset": "NEAR",
+"family": "volume",
+"params": {
+"hf": 0.5,
+"hr": 1.5,
+"body": 0.8,
+"half": 1,
+"tight": 1,
+"volMult": 4,
+"trailAtr": 1.2
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "tendance",
+"params": {
+"half": 1,
+"breakout": 48,
+"minTrend": 1,
+"trailAtr": 4
+},
+"interval": "15m"
+},
+{
+"asset": "ADA",
+"family": "tendance",
+"params": {
+"hf": 0.33,
+"hr": 2,
+"tm": 0.5,
+"tr": 1.5,
+"half": 1,
+"entry": "repli",
+"tight": 1,
+"breakout": 12,
+"minTrend": 0.8,
+"trailAtr": 4
+},
+"interval": "1h"
+},
+{
+"asset": "UNI",
+"family": "tendance",
+"params": {
+"hf": 0.33,
+"hr": 1.5,
+"tm": 0.5,
+"tr": 1.5,
+"half": 1,
+"tight": 1,
+"breakout": 72,
+"minTrend": 0.8,
+"trailAtr": 3.5
+},
+"interval": "1h"
+},
+{
+"asset": "LIT",
+"family": "squeeze",
+"params": {
+"hf": 0.33,
+"hr": 3,
+"bbK": 2,
+"pct": 0.3,
+"half": 1,
+"bbPeriod": 20,
+"lookback": 50,
+"trailAtr": 2
+},
+"interval": "1h"
+},
+{
+"asset": "ZEC",
+"family": "tasse",
+"params": {
+"hb": 12,
+"r2": 0.5,
+"tgt": 0.5,
+"hold": 24,
+"look": 72,
+"depth": 2
+},
+"interval": "15m"
+},
+{
+"asset": "BTC",
+"family": "rebond",
+"params": {
+"drop": 2,
+"fund": 0,
+"hold": 8,
+"wick": 0,
+"knife": 0,
+"smode": "atr",
+"tmode": "bougie",
+"target": 0.3,
+"stopAtr": 3,
+"volMult": 3,
+"dropShort": 4
+},
+"interval": "15m"
+},
+{
+"asset": "BTC",
+"family": "rebond",
+"params": {
+"drop": 3,
+"fund": 0,
+"hold": 12,
+"wick": 1,
+"knife": 0,
+"smode": "atr",
+"tmode": "bougie",
+"target": 1,
+"stopAtr": 3,
+"volMult": 3,
+"dropShort": 0
+},
+"interval": "15m"
+},
+{
+"asset": "BTC",
+"family": "rebond",
+"params": {
+"drop": 4,
+"fund": 0,
+"hold": 4,
+"wick": 0,
+"knife": 2,
+"smode": "atr",
+"tmode": "bougie",
+"target": 0.3,
+"stopAtr": 3,
+"volMult": 3,
+"dropShort": 4
+},
+"interval": "15m"
+},
+{
+"asset": "BTC",
+"family": "arrondi",
+"params": {
+"r2": 0.6,
+"tgt": 1,
+"hold": 48,
+"look": 96,
+"depth": 6,
+"stopAtr": 2
+},
+"interval": "15m"
+},
+{
+"asset": "BTC",
+"family": "bump",
+"params": {
+"tgt": 1,
+"hold": 24,
+"look": 72,
+"depth": 6,
+"steep": 3,
+"stopAtr": 3
+},
+"interval": "15m"
+},
+{
+"asset": "BTC",
+"family": "arrondi",
+"params": {
+"r2": 0.6,
+"tgt": 1,
+"hold": 24,
+"look": 72,
+"depth": 3,
+"stopAtr": 2
+},
+"interval": "15m"
+},
+{
+"asset": "ETH",
+"family": "retournement",
+"params": {
+"tgt": 0.8,
+"drop": 8,
+"fund": 0,
+"hold": 6,
+"look": 12,
+"pause": 0,
+"reclaim": 0.5,
+"volMult": 0
+},
+"interval": "15m"
+},
+{
+"asset": "SOL",
+"family": "arrondi",
+"params": {
+"r2": 0.6,
+"tgt": 0.5,
+"hold": 96,
+"look": 96,
+"depth": 6,
+"stopAtr": 3
+},
+"interval": "15m"
+},
+{
+"asset": "SOL",
+"family": "rebond",
+"params": {
+"drop": 3,
+"fund": 0,
+"hold": 12,
+"wick": 1,
+"knife": 2,
+"smode": "meche",
+"tmode": "bougie",
+"target": 1,
+"stopAtr": 3,
+"volMult": 2,
+"dropShort": 4
+},
+"interval": "15m"
+},
+{
+"asset": "SOL",
+"family": "rebond",
+"params": {
+"drop": 2.5,
+"fund": 0,
+"hold": 4,
+"wick": 1,
+"knife": 3,
+"smode": "meche",
+"tmode": "vwap",
+"target": 0.3,
+"stopAtr": 3,
+"volMult": 2,
+"dropShort": 3
+},
+"interval": "15m"
+},
+{
+"asset": "SOL",
+"family": "arrondi",
+"params": {
+"r2": 0.6,
+"tgt": 0.5,
+"hold": 96,
+"look": 96,
+"depth": 6,
+"stopAtr": 2
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "rebond",
+"params": {
+"drop": 4,
+"fund": 0,
+"hold": 4,
+"wick": 0,
+"knife": 0,
+"smode": "meche",
+"tmode": "bougie",
+"target": 0.7,
+"stopAtr": 1,
+"volMult": 2,
+"dropShort": 0
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "rebond",
+"params": {
+"drop": 4,
+"fund": 0,
+"hold": 2,
+"wick": 0,
+"knife": 2,
+"smode": "meche",
+"tmode": "bougie",
+"target": 0.5,
+"stopAtr": 1,
+"volMult": 2,
+"dropShort": 4
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "rebond",
+"params": {
+"drop": 4,
+"fund": 0,
+"hold": 12,
+"wick": 0,
+"knife": 2,
+"smode": "atr",
+"tmode": "bougie",
+"target": 0.7,
+"stopAtr": 1,
+"volMult": 2,
+"dropShort": 6
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "arrondi",
+"params": {
+"r2": 0.7,
+"tgt": 1,
+"hold": 24,
+"look": 144,
+"depth": 6,
+"stopAtr": 3
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "retournement",
+"params": {
+"tgt": 0.8,
+"drop": 4,
+"fund": 0,
+"hold": 12,
+"look": 12,
+"pause": 0,
+"reclaim": 0.618,
+"volMult": 0
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "arrondi",
+"params": {
+"r2": 0.6,
+"tgt": 0.5,
+"hold": 48,
+"look": 144,
+"depth": 3,
+"stopAtr": 2
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "rebond",
+"params": {
+"drop": 2,
+"fund": 0,
+"hold": 12,
+"wick": 1,
+"knife": 0,
+"smode": "atr",
+"tmode": "bougie",
+"target": 0.5,
+"stopAtr": 1.5,
+"volMult": 2,
+"dropShort": 4
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "rebond",
+"params": {
+"drop": 5,
+"fund": 0,
+"hold": 2,
+"wick": 0,
+"knife": 0,
+"smode": "meche",
+"tmode": "vwap",
+"target": 0.3,
+"stopAtr": 3,
+"volMult": 2,
+"dropShort": 4
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "rebond",
+"params": {
+"drop": 2,
+"fund": 0,
+"hold": 2,
+"wick": 1,
+"knife": 0,
+"smode": "atr",
+"tmode": "bougie",
+"target": 0.5,
+"stopAtr": 3,
+"volMult": 2,
+"dropShort": 4
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "rebond",
+"params": {
+"drop": 4,
+"fund": 0,
+"hold": 12,
+"wick": 0,
+"knife": 3,
+"smode": "meche",
+"tmode": "vwap",
+"target": 0.5,
+"stopAtr": 1,
+"volMult": 3,
+"dropShort": 0
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "rebond",
+"params": {
+"drop": 2,
+"fund": 0,
+"hold": 2,
+"wick": 1,
+"knife": 3,
+"smode": "meche",
+"tmode": "bougie",
+"target": 0.3,
+"stopAtr": 3,
+"volMult": 3,
+"dropShort": 3
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "arrondi",
+"params": {
+"r2": 0.6,
+"tgt": 1,
+"hold": 48,
+"look": 144,
+"depth": 6,
+"stopAtr": 2
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "rebond",
+"params": {
+"drop": 5,
+"fund": 0,
+"hold": 4,
+"wick": 0,
+"knife": 2,
+"smode": "meche",
+"tmode": "vwap",
+"target": 0.3,
+"stopAtr": 2,
+"volMult": 0,
+"dropShort": 4
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "tasse",
+"params": {
+"hb": 8,
+"r2": 0.5,
+"tgt": 0.5,
+"hold": 48,
+"look": 48,
+"depth": 6
+},
+"interval": "15m"
+},
+{
+"asset": "HYPE",
+"family": "arrondi",
+"params": {
+"r2": 0.8,
+"tgt": 0.5,
+"hold": 24,
+"look": 48,
+"depth": 4,
+"stopAtr": 3
+},
+"interval": "15m"
+},
+{
+"asset": "ZEC",
+"family": "tendance",
+"params": {
+"hf": 0.5,
+"hr": 3,
+"tm": 0.67,
+"tr": 2,
+"half": 1,
+"entry": "repli",
+"tight": 1,
+"breakout": 96,
+"minTrend": 1.2,
+"trailAtr": 4
+},
+"interval": "15m"
+},
+{
+"asset": "ZEC",
+"family": "tendance",
+"params": {
+"hf": 0.33,
+"hr": 3,
+"tm": 0.5,
+"tr": 2,
+"half": 1,
+"tight": 1,
+"breakout": 72,
+"minTrend": 1,
+"trailAtr": 4
+},
+"interval": "15m"
+},
+{
+"asset": "ZEC",
+"family": "tendance",
+"params": {
+"tm": 0.67,
+"tr": 2,
+"tight": 1,
+"breakout": 48,
+"minTrend": 1,
+"trailAtr": 4
+},
+"interval": "15m"
+},
+{
+"asset": "ZEC",
+"family": "tendance",
+"params": {
+"tm": 0.67,
+"tr": 3,
+"tight": 1,
+"breakout": 12,
+"minTrend": 0.5,
+"trailAtr": 3.5
+},
+"interval": "15m"
+},
+{
+"asset": "ZEC",
+"family": "tendance",
+"params": {
+"tm": 0.67,
+"tr": 3,
+"tight": 1,
+"breakout": 36,
+"minTrend": 0.8,
+"trailAtr": 3.5
+},
+"interval": "15m"
+},
+{
+"asset": "ZEC",
+"family": "tasse",
+"params": {
+"hb": 12,
+"r2": 0.5,
+"tgt": 0.5,
+"hold": 96,
+"look": 72,
+"depth": 2
+},
+"interval": "15m"
+},
+{
+"asset": "ZEC",
+"family": "tendance",
+"params": {
+"hf": 0.33,
+"hr": 3,
+"half": 1,
+"breakout": 36,
+"minTrend": 0.5,
+"trailAtr": 2.5
+},
+"interval": "15m"
+},
+{
+"asset": "ZEC",
+"family": "tendance",
+"params": {
+"hf": 0.5,
+"hr": 2,
+"half": 1,
+"breakout": 48,
+"minTrend": 0.8,
+"trailAtr": 4
+},
+"interval": "15m"
+},
+{
+"asset": "ZEC",
+"family": "tendance",
+"params": {
+"hf": 0.5,
+"hr": 2,
+"half": 1,
+"breakout": 36,
+"minTrend": 2,
+"trailAtr": 3.5
+},
+"interval": "15m"
+},
+{
+"asset": "ZEC",
+"family": "tendance",
+"params": {
+"hf": 0.5,
+"hr": 3,
+"tm": 0.67,
+"tr": 1.5,
+"half": 1,
+"tight": 1,
+"breakout": 36,
+"minTrend": 0.5,
+"trailAtr": 3.5
+},
+"interval": "15m"
+},
+{
+"asset": "ZEC",
+"family": "tendance",
+"params": {
+"hf": 0.5,
+"hr": 3,
+"half": 1,
+"breakout": 36,
+"minTrend": 2,
+"trailAtr": 3
+},
+"interval": "15m"
+},
+{
+"asset": "ZEC",
+"family": "tendance",
+"params": {
+"tm": 0.67,
+"tr": 1.5,
+"tight": 1,
+"breakout": 12,
+"minTrend": 1.5,
+"trailAtr": 3.5
+},
+"interval": "15m"
+},
+{
+"asset": "ZEC",
+"family": "tasse",
+"params": {
+"hb": 3,
+"r2": 0.5,
+"tgt": 0.5,
+"hold": 48,
+"look": 96,
+"depth": 2
+},
+"interval": "15m"
+}
+]
