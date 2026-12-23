@@ -1,3 +1,6 @@
+# 23/12 (chasseur) : Reservoir publié jusqu'au 20/12 (photo du 20/12, liquidations complètes jusqu'à 23:58 UTC ; run 51283153598).
+# Lancer avec debut=2026-12-14, fin vide, liquidations=oui : verifier d'abord. Ajout : liquidations nouvelles comptées par marché
+# avant écriture, et lignes réellement écrites (après − avant) affichées. Rien d'autre ne change.
 # SUITE (chasseur de données, 16/12/2026), PROPOSITION non installée : Reservoir publie désormais des mises à jour
 # (exécutions jusqu'au 14/12/2026, photos du 01/12 et du 14/12, liquidations de décembre). Changements : période
 # réglable (debut, fin = dernier jour publié par défaut), photos et mois lus dans l'arborescence Hugging Face,
@@ -197,6 +200,17 @@ jobs:
                  count(o.t) filter (where a.t >= timestamptz '2026-11-18 00:00+00') deja_en_base,
                  count(*) filter (where a.t >= timestamptz '2026-11-18 00:00+00' and o.t is null) nouvelles
             from aj a join p0 using (coin) left join hl_oi o on o.coin = a.coin and o.t = a.t group by a.coin order by a.coin;
+          -- 23/12 (chasseur) : liquidations nouvelles comptées marché par marché AVANT l'écriture, aussi en mode verifier
+          \if :dol
+            create temp table q (coin text, t timestamptz, long_usd double precision, short_usd double precision, n_long int, n_short int);
+            \copy q from '/tmp/liq.csv' with (format csv, header true)
+            create temp table qn as select q.* from q
+              where q.t > coalesce((select max(h.t) from hl_liq h where h.coin = q.coin), '-infinity'::timestamptz);
+            \echo '=== liquidations : heures nouvelles (après la dernière heure déjà en base, par marché) ==='
+            select count(distinct coin) marches, count(*) heures_nouvelles, to_char(min(t) at time zone 'UTC', 'YYYY-MM-DD HH24') debut, to_char(max(t) at time zone 'UTC', 'YYYY-MM-DD HH24') fin from qn;
+            select coin, count(*) heures, round(sum(long_usd + short_usd)) usd from qn group by coin order by 3 desc limit 15;
+            select count(*) liq_avant from hl_liq \gset
+          \endif
           \if :imp
             begin;
             insert into hl_oi (coin, t, oi_usd, px, funding)
@@ -206,12 +220,10 @@ jobs:
             \echo '=== hl_oi après import (marchés retenus) ==='
             select count(distinct coin) marches, count(*) lignes, to_char(min(t) at time zone 'UTC', 'YYYY-MM-DD') debut from hl_oi where coin in (select coin from okc where retenu);
             \if :dol
-              create temp table q (coin text, t timestamptz, long_usd double precision, short_usd double precision, n_long int, n_short int);
-              \copy q from '/tmp/liq.csv' with (format csv, header true)
-              insert into hl_liq select * from q
-                where q.t > coalesce((select max(h.t) from hl_liq h where h.coin = q.coin), '-infinity'::timestamptz)
-                on conflict (coin, t) do nothing;
-              select count(distinct coin) marches_liq, count(*) heures_liq, to_char(min(t) at time zone 'UTC', 'YYYY-MM-DD') debut_liq from hl_liq;
+              insert into hl_liq select * from qn on conflict (coin, t) do nothing;
+              \echo '=== hl_liq : lignes RÉELLEMENT écrites (après − avant) ==='
+              select :liq_avant avant, count(*) apres, count(*) - :liq_avant ecrites, count(distinct coin) marches_liq,
+                     to_char(min(t) at time zone 'UTC', 'YYYY-MM-DD') debut_liq, to_char(max(t) at time zone 'UTC', 'YYYY-MM-DD HH24') fin_liq from hl_liq;
             \endif
           \else
             \echo 'mode verifier : rien n écrit.'
