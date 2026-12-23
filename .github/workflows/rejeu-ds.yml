@@ -1,0 +1,33 @@
+# 23/12 (décision A de Ramos 10:46) : RUN UNIQUE D-S (S35, protocole figé dans engine/rejeuDs.ts, inchangé). SANS base, SANS secret du bot.
+# Données : artefact « funding-ds » du run 51306163687 (chasseur). jours-perps.csv = jours.csv limité aux perps : le protocole écrit
+# « 20 perps au plus fort volume », et jours.csv contenait par erreur 3 paires spot (constat du chasseur, fait avant tout résultat).
+# Ce run EST la lecture unique : ne pas le relancer ni changer de réglage après un verdict.
+name: Rejeu D-S
+on:
+  push:
+    branches: ['rejeu/2026-12-23-ds']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  rejeu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: npm install --no-save --no-package-lock @solana/kit@^2.1.0
+      - name: Données du chasseur
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          gh run download 51306163687 -R "$GITHUB_REPOSITORY" -n funding-ds -D /tmp/ds
+          wc -l /tmp/ds/*.csv; head -2 /tmp/ds/jours-perps.csv /tmp/ds/funding.csv
+          if grep -q '^@' /tmp/ds/jours-perps.csv; then echo "paires spot présentes, rien n'est lancé"; exit 1; fi
+      - name: Rejeu unique
+        run: |
+          set -o pipefail
+          node --experimental-strip-types --no-warnings scripts/rejeu-ds.ts --jours /tmp/ds/jours-perps.csv --funding /tmp/ds/funding.csv | tee /tmp/rejeu-ds.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: rejeu-ds, path: /tmp/rejeu-ds.txt, retention-days: 30}
