@@ -839,21 +839,28 @@ export async function liquidateHl(admin: Admin, bot: PerpsRow, outcome: "success
   try {
     const { account, key } = hlCredentials();
     const [acct, mids] = await Promise.all([hlAccount(account), hlMids()]);
+    const cfg = loadPerpsConfig(bot.config);
     for (const o of acct.positions) {
       try {
         const asset = await hlAsset(o.coin);
         const f = await hlMarketOrder(key, asset, o.side === "short", o.size, mids[o.coin] ?? o.entryPx, true);
         const rest = closeRest(o.size, f.size, asset.szDecimals);
         if (rest > 0) throw new Error(`fermeture partielle, reste ${rest}`); // 20/12 : pas inscrite, pas effacée, stop gardé
-        const pnl0 = await realizedPnl(account, o.coin, mine[o.coin]?.openedAt ?? Date.now() - 86_400_000);
-        const pnl = pnl0 != null ? pnl0 - (mine[o.coin]?.halfPnl ?? 0) : null; // 29/11 : moitié déjà inscrite à part
-        admin.addTrade("perps", { action: "close", asset: o.coin, side: o.side, collateral_usd: o.valueUsd, pnl_usd: pnl ?? o.pnlUsd, reason: outcome, source: mine[o.coin]?.source, detail: { pourquoi: message, plateforme: "Hyperliquid" } });
-        delete mine[o.coin];
+        const p = mine[o.coin];
+        if (p) { // 23/12 (S33) : position suivie → recordClose, comme toute fermeture : plan_id (déclassement), entrée, stop, coffre, somme de l'essai
+          const rc = await realizedClose(account, o.coin, p.openedAt ?? Date.now() - 86_400_000);
+          if (rc == null) { p.lastValueUsd = o.valueUsd; p.collateralUsd = o.marginUsd > 0 ? o.marginUsd : p.collateralUsd; } // illisible : estimation sur la valeur vue à l'instant
+          recordClose(admin, mem, cfg, o.coin, acct.valueUsd, rc?.pnl ?? null, outcome, exitPxAfterHalf(rc?.exitPx ?? f.avgPx, rc?.closedSz, p.halfPx, p.halfSz));
+          delete mine[o.coin];
+          continue;
+        }
+        const pnl0 = await realizedPnl(account, o.coin, Date.now() - 86_400_000); // position non suivie : inscrite comme avant
+        admin.addTrade("perps", { action: "close", asset: o.coin, side: o.side, collateral_usd: o.valueUsd, pnl_usd: pnl0 ?? o.pnlUsd, reason: outcome, source: undefined, detail: { pourquoi: message, plateforme: "Hyperliquid" } });
       } catch (e) { failures.push(`${o.coin} : ${(e as Error).message}`); left.add(o.coin); }
     }
     // 20/12 : position suivie déjà absente chez Hyperliquid (fermée par son stop juste avant, souvent la cause même de la ligne
     // rouge) : inscrite avec son résultat réel. Avant, elle restait « ouverte » dans la mémoire et l'app, sa perte jamais inscrite.
-    const real = new Set(acct.positions.map((o) => o.coin)), cfg = loadPerpsConfig(bot.config);
+    const real = new Set(acct.positions.map((o) => o.coin));
     for (const p of Object.values(mine)) {
       if (real.has(p.key)) continue;
       const rc = await realizedClose(account, p.key, p.openedAt ?? Date.now() - 86_400_000);
@@ -881,7 +888,8 @@ function label(reason?: string) {
   return reason === "stop_hl" ? "stop posé chez Hyperliquid" : reason === "fermee_ailleurs" ? "fermée hors du bot (ou liquidée)" : reason === "objectif" ? "objectif atteint"
     : reason === "trailing_stop" ? "stop suiveur, gain protégé" : reason === "stop_loss" ? "stop loss" : reason === "time_stop" ? "position sans élan"
     : reason === "orb_temps" ? "ORB : objectif non atteint à temps" : reason === "vwap_atteint" ? "retour au prix moyen du jour (VWAP) atteint" : reason === "vwap_temps" ? "VWAP : fin de journée sans retour"
-    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "objectif_faiseur" ? "objectif atteint (ordre faiseur chez Hyperliquid)" : reason === "rebond_temps" ? "rebond : délai écoulé" : reason === "retournement_temps" ? "retournement en V : délai écoulé" : reason === "arrondi_temps" ? "fond arrondi : délai écoulé" : reason === "tasse_temps" ? "tasse avec anse : délai écoulé" : reason === "bump_temps" ? "bump-and-run : délai écoulé" : reason === "desendettement_temps" ? "désendettement : délai écoulé (12 h)" : reason === "fundrel_temps" ? "funding relatif : délai écoulé (24 h)" : reason === "funding_suiveur_temps" ? "funding laissé courir : durée maximale" : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason === "recul" ? "recul depuis le meilleur gain (règle P7)" : reason === "echec" ? "pas de +0,3 R en 3 bougies : sortie « échec 3 » (règle D-K)" : reason === "stop_refuse" ? "stop refusé par Hyperliquid à l'entrée : position refermée aussitôt" : reason === "temps_fixe" ? "sortie fixe : barrière de temps atteinte (T-N)" : reason ?? "sortie";
+    : reason === "funding_temps" ? "funding : délai écoulé" : reason === "objectif_faiseur" ? "objectif atteint (ordre faiseur chez Hyperliquid)" : reason === "rebond_temps" ? "rebond : délai écoulé" : reason === "retournement_temps" ? "retournement en V : délai écoulé" : reason === "arrondi_temps" ? "fond arrondi : délai écoulé" : reason === "tasse_temps" ? "tasse avec anse : délai écoulé" : reason === "bump_temps" ? "bump-and-run : délai écoulé" : reason === "desendettement_temps" ? "désendettement : délai écoulé (12 h)" : reason === "fundrel_temps" ? "funding relatif : délai écoulé (24 h)" : reason === "funding_suiveur_temps" ? "funding laissé courir : durée maximale" : reason === "fermeture_manuelle" ? "fermée à ta demande" : reason === "range_temps" ? "range : pas de retour à la moyenne à temps" : reason === "recul" ? "recul depuis le meilleur gain (règle P7)" : reason === "echec" ? "pas de +0,3 R en 3 bougies : sortie « échec 3 » (règle D-K)" : reason === "stop_refuse" ? "stop refusé par Hyperliquid à l'entrée : position refermée aussitôt" : reason === "temps_fixe" ? "sortie fixe : barrière de temps atteinte (T-N)"
+    : reason === "stopped" ? "bot arrêté (ligne rouge ou plancher) : tout fermé" : reason === "success" ? "mission réussie : tout fermé" : reason === "destroyed" ? "date limite atteinte : tout fermé" : reason ?? "sortie"; // 23/12 (S33)
 }
 function errStreak(admin: Admin, mem: Memory, who: string, msg: string) {
   mem.errStreak = (mem.errStreak ?? 0) + 1;
