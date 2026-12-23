@@ -214,11 +214,13 @@ export function parTranche(trades: ReplayTrade[]): FamilySummary[] {
 /** Trade réel du bot 2 (diag : trades « close », detail.sorties). r = R au prix de sortie (r_atteint), sans frais. */
 export interface RealTrade { t: number; asset: string; family: string; side: Side; r: number | null; entry?: number; risk?: number; qui?: "bot" | "main"; reason?: string; iv?: Interval }
 export interface CalageRow { real: RealTrade; rep: ReplayTrade | null; dt?: number; entryGapR?: number }
-export interface CalagePart { id: "rejeu_seul" | "reels_absents" | "entree" | "sorties_bot" | "main"; label: string; r: number; n: number }
-export interface Calage { n: number; found: number; doublons: number; rows: CalageRow[]; realFound: number; repFound: number; gap: number; parts: CalagePart[]; cause: CalagePart }
+export interface CalagePart { id: "rejeu_seul" | "rejeu_avant" | "reels_absents" | "plan_retire" | "entree" | "sorties_bot" | "main"; label: string; r: number; n: number }
+export interface Calage { n: number; found: number; nPlan: number; foundPlan: number; doublons: number; rows: CalageRow[]; realFound: number; repFound: number; gap: number; parts: CalagePart[]; cause: CalagePart }
 export const CALAGE_LABELS: Record<CalagePart["id"], string> = {
   rejeu_seul: "trades pris par le rejeu mais pas par le bot (filtres et places du bot réel, plans validés après coup sur ces bougies)",
-  reels_absents: "trades réels absents du rejeu (plans différents ou retirés)",
+  rejeu_avant: "trades du rejeu d'avant la validation du plan (le bot ne pouvait pas les prendre)",
+  reels_absents: "trades réels absents du rejeu alors que leur plan est rejoué (filtres ou signal différents)",
+  plan_retire: "trades réels d'un plan qui n'est plus rejoué (retiré ou changé depuis)",
   entree: "prix d'entrée (exécution et glissement)",
   sorties_bot: "sorties du bot sur les mêmes trades (stops, règles, frais)",
   main: "fermetures à la main",
@@ -230,7 +232,9 @@ export const CALAGE_LABELS: Record<CalagePart["id"], string> = {
  * rejeu seul + réels absents + prix d'entrée + sorties du bot + fermetures à la main. La plus grande part = cause principale.
  * Plusieurs plans d'un même marché et d'une même famille donnent parfois le même trade : un seul est gardé (doublons).
  */
-export function calage(reels: RealTrade[], reps: ReplayTrade[], opts: { from?: number; to?: number } = {}): Calage {
+// 22/12 (S30) : `plans` = plans rejoués ; un trade réel sans plan rejoué (même actif, famille, intervalle) va dans plan_retire, et le
+// taux utile est foundPlan / nPlan. Un trade du rejeu d'avant la validation de son plan (oos === false) va dans rejeu_avant.
+export function calage(reels: RealTrade[], reps: ReplayTrade[], opts: { from?: number; to?: number; plans?: readonly Pick<ReplayPlan, "asset" | "family" | "interval">[] } = {}): Calage {
   const real = [...reels].sort((a, b) => a.t - b.t), bar = (x: RealTrade) => INTERVAL_MS[x.iv ?? "1h"];
   const from = opts.from ?? (real.length ? real[0]!.t - bar(real[0]!) : -Infinity), to = opts.to ?? Infinity;
   const seen = new Set<string>(), pool: ReplayTrade[] = [];
@@ -250,14 +254,15 @@ export function calage(reels: RealTrade[], reps: ReplayTrade[], opts: { from?: n
     rows.push(best ? { real: r, rep: best, dt: best.t - r.t, entryGapR: r.entry != null && r.risk != null && r.risk > 0 ? (s * (r.entry - best.entry)) / r.risk : 0 } : { real: r, rep: null });
   }
   const P = (id: CalagePart["id"]): CalagePart => ({ id, label: CALAGE_LABELS[id], r: 0, n: 0 });
-  const parts = { rejeu_seul: P("rejeu_seul"), reels_absents: P("reels_absents"), entree: P("entree"), sorties_bot: P("sorties_bot"), main: P("main") };
+  const parts = { rejeu_seul: P("rejeu_seul"), rejeu_avant: P("rejeu_avant"), reels_absents: P("reels_absents"), plan_retire: P("plan_retire"), entree: P("entree"), sorties_bot: P("sorties_bot"), main: P("main") };
+  const hasPlan = (x: RealTrade) => !opts.plans || opts.plans.some((p) => p.asset === x.asset && p.family === x.family && p.interval === (x.iv ?? "1h"));
   const blind = new Set(rows.filter((x) => x.rep && x.real.r == null).map((x) => x.rep!)); // R réel inconnu : hors comparaison
-  for (const x of pool) if (!used.has(x)) { parts.rejeu_seul.r += x.rExit; parts.rejeu_seul.n++; }
+  for (const x of pool) if (!used.has(x)) { const q = x.oos === false ? parts.rejeu_avant : parts.rejeu_seul; q.r += x.rExit; q.n++; }
   let realFound = 0, repFound = 0, realAll = 0;
   for (const w of rows) {
     if (w.real.r == null) continue;
     realAll += w.real.r;
-    if (!w.rep) { parts.reels_absents.r -= w.real.r; parts.reels_absents.n++; continue; }
+    if (!w.rep) { const q = hasPlan(w.real) ? parts.reels_absents : parts.plan_retire; q.r -= w.real.r; q.n++; continue; }
     realFound += w.real.r; repFound += w.rep.rExit;
     parts.entree.r += w.entryGapR!; parts.entree.n++;
     const q = w.real.qui === "main" ? parts.main : parts.sorties_bot;
@@ -265,5 +270,6 @@ export function calage(reels: RealTrade[], reps: ReplayTrade[], opts: { from?: n
   }
   const gap = pool.filter((x) => !blind.has(x)).reduce((a, x) => a + x.rExit, 0) - realAll;
   const list = Object.values(parts), cause = list.reduce((a, b) => (Math.abs(b.r) > Math.abs(a.r) ? b : a));
-  return { n: real.length, found: rows.filter((x) => x.rep).length, doublons, rows, realFound, repFound, gap, parts: list, cause };
+  const withPlan = rows.filter((x) => x.rep || hasPlan(x.real));
+  return { n: real.length, found: rows.filter((x) => x.rep).length, nPlan: withPlan.length, foundPlan: withPlan.filter((x) => x.rep).length, doublons, rows, realFound, repFound, gap, parts: list, cause };
 }
