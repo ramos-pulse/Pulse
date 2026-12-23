@@ -30,6 +30,7 @@ import { dexPrices } from "./engine/dex.ts";
 import { mergePartials, type TradeRow } from "./engine/trades.ts";
 import { newBandit, observe, sessionOf, toAvoid, type BanditState } from "./engine/bandit.ts";
 import { budgetFor, candlesFor, extendHistory, setsFor, type Extended } from "./engine/reservoir.ts";
+import { examenFilter, examenModeOf, type ExamStore } from "./engine/examen.ts"; // 23/12 : examen sur 11 mois (interrupteur éteint par défaut)
 import { FAMILY_NAMES, isSetup, PERPS_ONLY, sanitizeSetup, type Extra, type SetupParams, needsFunding, needsOi, oiFromRows, type OiPoint, needsFundBasket } from "./engine/setups.ts";
 import { fundBasket, planFundingFetch, emptyAdvance, FUNDREL, type FundBasketPoint, type FundPoint } from "./engine/fundrel.ts";
 import { fundingHistory } from "./engine/funding.ts";
@@ -1009,6 +1010,17 @@ async function loadPorte(): Promise<PorteMode> {
   PORTE = porteModeOf(await db.from("app_kv").select("value").eq("key", "porte_mode").limit(1).then((x) => (x.error ? null : x.data?.[0]?.value ?? null), () => null));
   return PORTE;
 }
+/**
+ * 23/12 (décision B de Ramos, 12:21) : EXAMEN SUR 11 MOIS (engine/examen.ts), durcissement en plus de la porte. app_kv « examen_mode »
+ * ("on" = allumé, défaut éteint) et « examen_11m » (verdicts écrits par examen.yml sur Actions). Allumé et verdicts illisibles :
+ * aucun plan perps (on n'entre plus, les positions ouvertes gardent leur stop).
+ */
+let EXAMEN_ON = false, EXAMEN_STORE: ExamStore | null = null;
+async function loadExamen(): Promise<void> {
+  const kv = async (key: string) => await db.from("app_kv").select("value").eq("key", key).limit(1).then((x) => (x.error ? null : x.data?.[0]?.value ?? null), () => null);
+  EXAMEN_ON = examenModeOf(await kv("examen_mode"));
+  EXAMEN_STORE = EXAMEN_ON ? ((await kv("examen_11m")) as ExamStore | null) : null;
+}
 /** 21/12 : vrai si la ligne n'est prise que grâce à la porte v1 (source « v1 #id »). */
 const v1Only = (r: ResearchRow) => PORTE === "v1" && !gatePassed(r);
 const sourceOfRow = (r: ResearchRow) => planSourceOf(r, v1Only(r));
@@ -1088,7 +1100,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   const A0 = agentSettings(bots.spot.config);
   // 13/12 (sélection sans hasard) : extra souple coupé, plus de repli sur une stratégie non validée.
   // 21/12 (porte v1, décision A de Ramos) : en v1, extra souple et repli reviennent comme avant le 13/12, bot par bot.
-  if (spotCfg.autopilot || perpsCfg.autopilot) await loadPorte();
+  if (spotCfg.autopilot || perpsCfg.autopilot) { await loadPorte(); await loadExamen(); } // 23/12 : + examen sur 11 mois
   const v1 = PORTE === "v1";
   const AK = { spot: { ...A0, soft: v1 && spotCfg.extraSoft }, perps: { ...A0, soft: v1 && perpsCfg.extraSoft } };
   const A = { ...A0, soft: AK.spot.soft || AK.perps.soft };
@@ -1122,6 +1134,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
       good = [...good, ...fallback];
     }
   }
+  good = examenFilter(good, EXAMEN_ON, EXAMEN_STORE); // 23/12 : examen sur 11 mois, après la porte ET le repli v1 (éteint : sans effet)
   const changes: string[] = [];
   if (spotCfg.autopilot) {
     const spotRows = good.filter((r) => r.kind === "spot" && (!SPOT_SCALPING || r.interval === "15m")); // 30/11 soir : bot 1 dédié au scalping (15 min seulement)
@@ -1952,6 +1965,8 @@ const carouselBasket = () => allTokens().filter((t) => t.active !== false && !t.
 async function carouselPlans(store: DbStore): Promise<PerpsPlan[]> {
   const cfg = loadPerpsConfig(store.bot("perps").config);
   if (!cfg.autopilot || !cfg.carousel) return [];
+  // 23/12 : examen sur 11 mois allumé → le carrousel (plans sans ligne du chercheur, donc sans examen) n'ouvre plus rien
+  if (examenModeOf(await db.from("app_kv").select("value").eq("key", "examen_mode").limit(1).then((x) => (x.error ? null : x.data?.[0]?.value ?? null), () => null))) return [];
   const st = await readCarousel();
   const P = st.funding.status === "actif" ? st.funding.params : null;
   if (!P) return [];

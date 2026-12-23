@@ -1,0 +1,87 @@
+# 23/12 (décision B de Ramos, 12:21) : EXAMEN SUR 11 MOIS — PROPOSITION. Chaque plan perps candidat du chercheur est rejoué sur
+# les bougies Reservoir (18/11/2025 → 31/10/2026, frais ×2, une semaine sur 4 jamais lue) ; le verdict va dans app_kv « examen_11m ».
+# Le pilote ne le lit que si app_kv « examen_mode » vaut "on" (éteint par défaut) : installer ce workflow ne change aucun trade.
+# Écrit seulement app_kv « examen_11m ». Journal : nombres de plans, aucun résultat chiffré (dépôt public).
+name: Examen 11 mois (proposition)
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 */6 * * *"
+concurrency:
+  group: examen
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  examen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+    steps:
+      - name: Début
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.62.10
+      - name: Python (venv)
+        run: python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "pandas>=2.1" "pyarrow>=14"
+      - name: Connexion et export
+        run: |
+          set -euo pipefail
+          supabase link --project-ref "$PROJECT_REF" --password "$PGPASSWORD" >/dev/null 2>&1 || true
+          URL=$(cat supabase/.temp/pooler-url 2>/dev/null || true)
+          [ -z "$URL" ] && URL="postgresql://postgres.$PROJECT_REF@aws-0-eu-central-1.pooler.supabase.com:5432/postgres"
+          URL=$(echo "$URL" | sed 's/:\[YOUR-PASSWORD\]//')
+          echo "::add-mask::$URL"; echo "URL=$URL" >> "$GITHUB_ENV"
+          mkdir -p in out
+          # candidats : plans perps Hyperliquid prometteurs ou à surveiller, jugés ou revalidés depuis moins de 10 jours (même âge que le pilote)
+          psql "$URL" -X -q -At -v ON_ERROR_STOP=1 > in/db.json <<'SQL'
+          set statement_timeout = '120s'; set lock_timeout = '10s';
+          select json_build_object(
+            'markets', (select value->'markets' from app_kv where key = 'hl_markets'),
+            'tca', (select value from app_kv where key = 'tca'),
+            'store', (select value from app_kv where key = 'examen_11m'),
+            'plans', coalesce((select json_agg(json_build_object('id', id, 'key', key, 'product', product, 'symbol', symbol, 'interval', interval,
+                'family', family, 'params', params, 'test', json_build_object('multi', test->'multi')) order by score desc) from (
+              select * from research where kind = 'perps' and product ~ '^hl:[A-Za-z0-9]+$' and key is not null and family <> 'grille'
+                and verdict in ('prometteuse', 'à surveiller') and coalesce(validated_at, created_at) > now() - interval '10 days'
+              order by score desc limit 300) r), '[]'));
+          SQL
+          COINS=$(node -e 'const d=require("./in/db.json");const s=new Set();for(const p of d.plans||[]){const m=(p.test&&p.test.multi&&p.test.multi.markets)||[p.symbol||p.product.replace(/^hl:/,"")];m.forEach(x=>s.add(x))}console.log([...s].filter(x=>/^[A-Za-z0-9]+$/.test(x)&&x!=="XMR").join(","))')
+          echo "marchés : $COINS"; echo "COINS=$COINS" >> "$GITHUB_ENV"
+      - name: Cache Reservoir 15m
+        if: env.COINS != ''
+        uses: actions/cache@v4
+        with:
+          path: ~/reservoir15m-v2
+          key: reservoir-15m-v2-${{ github.run_id }}
+          restore-keys: reservoir-15m-v2-
+      - name: Bougies Reservoir 15m
+        if: env.COINS != ''
+        run: /tmp/v/bin/python -I scripts/reservoir15m.py ~/reservoir15m-v2 in "$COINS"
+      - name: Examen
+        if: env.COINS != ''
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock @solana/kit@^2.1.0 >/dev/null 2>&1 || true
+          export BUDGET_MS=$(( (110 * 60 - ($(date +%s) - JOB_START)) * 1000 ))
+          node --experimental-strip-types --no-warnings scripts/examen.ts in out
+      - name: Écriture
+        if: env.COINS != ''
+        run: |
+          set -euo pipefail
+          # même version : verdicts ajoutés aux anciens ; autre version : remplacés (les essais cumulés restent ceux du script)
+          psql "$URL" -X -q -v ON_ERROR_STOP=1 -v doc="$(cat out/examen.json)" <<'SQL'
+          set statement_timeout = '120s'; set lock_timeout = '10s';
+          insert into app_kv (key, value, updated_at) values ('examen_11m', :'doc'::jsonb, now())
+          on conflict (key) do update set updated_at = now(), value = case
+            when app_kv.value->>'v' = excluded.value->>'v' then excluded.value || jsonb_build_object('plans', coalesce(app_kv.value->'plans', '{}'::jsonb) || coalesce(excluded.value->'plans', '{}'::jsonb))
+            else excluded.value end;
+          SQL
