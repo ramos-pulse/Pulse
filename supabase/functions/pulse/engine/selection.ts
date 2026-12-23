@@ -1,4 +1,5 @@
 import { SOURCES } from "./sources.ts"; // 23/12 (T-N)
+import { mergePartials } from "./trades.ts"; // 23/12 (D-M)
 // SÉLECTION SANS HASARD (13/12, go de Ramos 13:20) — logique pure, testable.
 //
 // Constat (directeur, RECH 4) : 20 plans en réel annonçaient un PF de test médian de 3,9 ; en réel, PF ~0,1 à 0,3.
@@ -199,6 +200,48 @@ export function planRefOf(source: string | null | undefined): number | null {
 }
 /** Source d'un plan du pilote : « v1 #id · marché » s'il n'est pris que grâce à la porte v1, sinon « chercheur #id · marché ». */
 export const planSourceOf = (r: { id: number; market: string }, v1Only: boolean) => `${v1Only ? "v1" : "chercheur"} #${r.id} · ${r.market}`;
+// ---------------------------------------------------------------------------------------------------
+// D-M (23/12, solution du directeur du 21/12, accord des quatre) : COUPE-CIRCUIT GLOBAL DE LA PORTE V1.
+// Quand la somme des R réels, frais compris, des trades « v1 #id » clôturés depuis l'allumage atteint V1_COUPE.r, le pilote remet
+// app_kv « porte_mode » en v2 (index.ts), une seule fois, avec une notification ; la coupe est notée dans app_kv « porte_v1_coupe ».
+// Rallumée ensuite, la v1 compte depuis la coupe (jamais de coupe en boucle). Les positions ouvertes gardent leur stop.
+// Plancher large et fixe (triple pénitence, carnet du 21/12), pas un PF à 20 trades. C'est un durcissement : rien ne s'assouplit.
+export const V1_COUPE = { r: -5, debut: "2026-12-21T06:58:00Z" };
+/** Risque initial en $ d'une position : écart du stop initial × taille entière (la moitié vendue est rajoutée). */
+export function riskUsdOf(p: { initialRisk?: number; coinSize?: number; halfSz?: number; riskUsd?: number } | null | undefined): number | null {
+  if (typeof p?.riskUsd === "number" && p.riskUsd > 0) return p.riskUsd; // figé à l'ouverture (taille exécutée × écart du stop)
+  const r = p?.initialRisk, sz = (p?.coinSize ?? 0) + (p?.halfSz ?? 0);
+  return typeof r === "number" && r > 0 && sz > 0 ? Math.round(r * sz * 1e6) / 1e6 : null;
+}
+/** R réel d'un trade clôturé : résultat (frais compris) ÷ risque en $ (detail.risque_usd) ; à défaut r_atteint (sans frais). */
+export function rNetOf(t: { pnl_usd?: number | null; detail?: unknown }): number | null {
+  if (typeof t.pnl_usd !== "number" || !Number.isFinite(t.pnl_usd)) return null;
+  const ru = (t.detail as { risque_usd?: unknown } | null)?.risque_usd;
+  if (ru != null) return typeof ru === "number" && ru > 0 ? Math.round((t.pnl_usd / ru) * 1000) / 1000 : null;
+  return rOfTrade(t.detail);
+}
+const isoOk = (x: unknown): x is string => typeof x === "string" && Number.isFinite(Date.parse(x));
+/** Début du compte : « depuis » du réglage objet { mode: "v1", depuis }, sinon l'allumage du 21/12 ; jamais avant la dernière coupe. */
+export function v1Depuis(kv: unknown, coupe: unknown): string {
+  const d = (kv as { depuis?: unknown } | null)?.depuis, at = (coupe as { at?: unknown } | null)?.at;
+  const base = isoOk(d) ? d : V1_COUPE.debut;
+  return isoOk(at) && Date.parse(at) > Date.parse(base) ? at : base;
+}
+type CoupeRow = { bot?: string; source?: string | null; symbol?: string | null; asset?: string | null; reason?: string | null; pnl_usd?: number | null; created_at: string; detail?: unknown };
+/** État du coupe-circuit : trades v1 clôturés depuis `depuis` (partielles fusionnées), somme des R réels, coupe ou non. */
+export function v1CoupeEtat(rows: CoupeRow[], depuis: string): { n: number; sumR: number; inconnus: number; coupe: boolean; depuis: string } {
+  const t0 = Date.parse(depuis);
+  const mine = rows.filter((t) => /^v1 #\d+/.test(t.source ?? "") && Date.parse(t.created_at) >= t0);
+  let n = 0, sum = 0, inconnus = 0;
+  for (const t of mergePartials(mine)) {
+    if (typeof t.pnl_usd !== "number") continue; // ouverture ou trade non clôturé
+    n++; const r = rNetOf(t);
+    if (r == null) inconnus++; else sum += r;
+  }
+  const sumR = Math.round(sum * 1000) / 1000;
+  return { n, sumR, inconnus, coupe: n > 0 && sumR <= V1_COUPE.r + 1e-9, depuis };
+}
+
 /** Marque d'un trade : plan_id (porte v2, stats de la porte) ou v1_id (porte v1, stats à part). */
 export function planTag(source: string | null | undefined): { plan_id?: number; v1_id?: number } {
   const id = planIdOf(source);

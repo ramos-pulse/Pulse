@@ -593,7 +593,8 @@ export interface Position {
   worstStopR?: number;      // 1/12 : stop le plus éloigné atteint, en R de risque de départ (mesure du bug de la prolongation)
   halfPnl?: number;
   halfPx?: number;           // 6/12 (P4) : prix d'exécution de la vente de la moitié
-  halfSz?: number;           // 6/12 (P4) : taille vendue à la moitié
+  halfSz?: number;
+  riskUsd?: number;          // 23/12 (D-M) : risque initial en $ (taille exécutée × écart du stop), figé à l'ouverture           // 6/12 (P4) : taille vendue à la moitié
   closeFailAt?: number;      // 6/12 (T1) : dernière alerte « fermeture refusée »
   closeFails?: number;       // 6/12 (T1) : nombre de fermetures refusées
   snaps?: [number, number][]; // 6/12 (accord 9) : instantanés [heure, prix], toutes les 15 min, 48 au plus (observation)

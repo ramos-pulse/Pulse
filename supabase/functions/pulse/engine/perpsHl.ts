@@ -20,7 +20,7 @@ import {
   type HlAccount, type HlAsset, type HlPosition,
 } from "./hyperliquid.ts";
 import { isSetup, setupExit, setupSignal, trailParams, TRAILING, type Extra, type SetupParams, extendOnTime, EDGE, EDGE_FAMILIES, FAMILY_NAMES, expectedMove, needsFunding, needsOi, needsFundBasket, runnerStop, keepStop, RUNNER, type FundingParams } from "./setups.ts";
-import { planTag, sourcesActives } from "./selection.ts";
+import { planTag, riskUsdOf, sourcesActives } from "./selection.ts";
 import { fixedExit } from "./sources.ts"; // 23/12 (T-N)
 import { INTERVAL_MS } from "./strategy.ts";
 import { dpSource } from "./sourceDp.ts";
@@ -734,7 +734,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
         key: plan.asset, symbol: plan.asset, side: sig.side, entry: fill.avgPx, stop: fillStop, best: fill.avgPx, initialRisk: dist, openedAt: now, stopCandle: closed,
         posParams: plan.params, posInterval: iv, source, ...(setup ? { strategy: setup } : {}),
         ...((): Partial<Position> => { const regime = liveRegimeOf(c); return regime ? { regime, regimeFit: regimeFitLabel(setup ?? plan.family ?? "tendance", regime) } : {}; })(), ...("target" in sig && sig.target != null ? { target: (sig.target as number) + (fill.avgPx - sig.price) } : {}),
-        collateralUsd: (fill.size * fill.avgPx) / lev, sizeUsd: fill.size * fill.avgPx, coinSize: fill.size,
+        collateralUsd: (fill.size * fill.avgPx) / lev, sizeUsd: fill.size * fill.avgPx, coinSize: fill.size, riskUsd: Math.round(dist * fill.size * 1e6) / 1e6, /* 23/12 (D-M) */
         why: `${sig.reason}${el ? " · long confirmé par la clôture suivante (E-L)" : ""} · stratégie : ${source}${ss.mult < 1 ? ` · 3e position ${sig.side === "long" ? "longue" : "courte"} non protégée : mise ÷2` : ""} · ${L.name.toLowerCase()}, risque ${(size.risk * 100).toFixed(1)} %, levier x${lev} (marge isolée)${conv !== 1 ? `, confiance ×${conv}` : ""}${vol < 1 ? `, taille réduite (marché agité ×${vol})` : ""}${mem.vault ? ` (coffre de ${mem.vault.toFixed(2)} $ exclu)` : ""}`,
       };
       try {
@@ -820,7 +820,7 @@ function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, 
   const essStop = isEssai(p?.source) && mem.essai ? essaiRecord(mem.essai, whole, admin.essai?.cfg ?? null, Date.now()) : false;
   if (essStop) admin.alert?.(`⚠ Bot perps : essai réel arrêté, somme des trades d'essai ${mem.essai!.pnlUsd.toFixed(2)} $ (plafond −${admin.essai?.cfg?.plafondUsd ?? ESSAI.plafondUsd} $). Plus aucune entrée d'essai.`);
   admin.addTrade("perps", { action: "close", asset: coin, side: p?.side, collateral_usd: (p?.collateralUsd ?? 0) + pnl, price: px, pnl_usd: pnl, reason, source: p?.source,
-    detail: { pourquoi: label(reason), ...(gSortie != null ? { glissement_sortie_R: gSortie } : {}) /* 22/12 (S27) */, entree: p?.entry, stop: p?.stop, strategie: p?.source, ...planTag(p?.source) /* 13/12 */, duree_h: p?.openedAt ? Math.round((Date.now() - p.openedAt) / 360_000) / 10 : null, entree_pourquoi: p?.why, coffre: mem.vault, plateforme: "Hyperliquid", note: "résultat hors financement horaire (funding), qui s'ajoute ou se retire du compte à part",
+    detail: { pourquoi: label(reason), ...(gSortie != null ? { glissement_sortie_R: gSortie } : {}) /* 22/12 (S27) */, entree: p?.entry, stop: p?.stop, strategie: p?.source, ...planTag(p?.source) /* 13/12 */, ...((ru) => (ru != null ? { risque_usd: ru } : {}))(riskUsdOf(p)) /* 23/12 (D-M) : R réel frais compris */, duree_h: p?.openedAt ? Math.round((Date.now() - p.openedAt) / 360_000) / 10 : null, entree_pourquoi: p?.why, coffre: mem.vault, plateforme: "Hyperliquid", note: "résultat hors financement horaire (funding), qui s'ajoute ou se retire du compte à part",
       ...(pnlUsd == null ? { estimation: "résultat estimé (exécutions Hyperliquid illisibles)" } : {}),
       ...(isEssai(p?.source) && mem.essai ? { essai: { somme_usd: mem.essai.pnlUsd, trades: mem.essai.trades, plafond_usd: admin.essai?.cfg?.plafondUsd ?? ESSAI.plafondUsd, ...(mem.essai.stoppedAt ? { arret: mem.essai.stoppedAt } : {}) } } : {}),
       ...(p?.regimeFit ? { regime: p.regime, regime_accord: p.regimeFit } : {}), ...(p?.alerteR ? { alerte_r: new Date(p.alerteR).toISOString() } : {}) /* 22/12 (S26) : mesure du semi-automatique */, ...exitRecord(p, px), ...(p?.iaP != null ? { ia_p: p.iaP } : {}) } });

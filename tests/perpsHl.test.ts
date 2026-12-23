@@ -1207,3 +1207,23 @@ test("ligne rouge (S33) : fermeture d'une position suivie inscrite avec plan_id,
     else assert.equal(e.trades, 0, "un plan du chercheur ne compte pas dans l'essai");
   }
 });
+
+// 23/12 (technicien, D-M) : la fermeture inscrit le risque en $ de la position (detail.risque_usd), pour que le coupe-circuit v1
+// compte le R réel frais compris (résultat ÷ risque). Montants inventés.
+test("D-M : fermeture d'une position v1 inscrite avec risque_usd (figé à l'ouverture, sinon écart du stop × taille)", async () => {
+  for (const [extra, want] of [[{}, 4], [{ riskUsd: 3 }, 3]] as const) {
+    reset(); hl.mids.SOL = 68;
+    process.env.HL_ACCOUNT_ADDRESS = ACCOUNT; process.env.HL_AGENT_PRIVATE_KEY = AGENT_KEY;
+    hl.pos.SOL = { szi: 1, entryPx: 70, lev: 5 }; hl.cash = 11;
+    hl.orders.push({ oid: 7, coin: "SOL", trig: 66, isBuy: false, sz: 1 });
+    const { s, b, trades } = store({ autopilot: true, plans: [] });
+    b.price_history = { v: 3, venue: "hyperliquid", hlLedgerAt: Date.now(),
+      positions: { SOL: { key: "SOL", symbol: "SOL", side: "long", entry: 70, stop: 66, best: 70, initialRisk: 4, openedAt: Date.now() - 3_600_000, coinSize: 1, stopOid: 7, source: "v1 #42 · Perps SOL", ...extra } } };
+    b.position_asset = "SOL"; b.position_side = "long";
+    assert.equal(await runHlTick(s as never), "red_line", String(b.last_message));
+    const c = trades.find((x) => x.action === "close" && x.asset === "SOL")!;
+    const d = c.detail as Record<string, unknown>;
+    assert.equal(d.v1_id, 42);
+    assert.equal(d.risque_usd, want, `risque_usd ${JSON.stringify(extra)}`);
+  }
+});

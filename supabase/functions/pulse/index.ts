@@ -22,7 +22,7 @@ import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
 import { MULTI, SIM_TOUCH, cacheStale, mapLimit, pinStart, queuePending, resumeNext, resumePin, type Pending, type ResumeState, adoptBasket, applyPlans, cacheBars, fitCount, mergeTail, packCandles, planBasketLoad, simExport, simImport, snapSets, unpackCandles, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
 import { essaiOf, essaiSource, type EssaiCfg } from "./engine/essai.ts";
 import { gardeEchec, GARDE_ECHEC, type GardeEchec } from "./engine/echec.ts"; // 21/12 (D-K)
-import { GATE, demoteStrict, demoted, gatePassed, porteModeOf, type PorteMode, v1Pick, planRefOf, planSourceOf, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, paperSince, planIdOf, rOfTrade } from "./engine/selection.ts";
+import { GATE, demoteStrict, demoted, gatePassed, porteModeOf, type PorteMode, v1CoupeEtat, v1Depuis, v1Pick, planRefOf, planSourceOf, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, paperSince, planIdOf, rOfTrade } from "./engine/selection.ts";
 import { CHEAP, costChanged, costFromRoundTrip, COSTS, isCheap, tooExpensive, dueForMeasure, setSpotCosts, spotCosts, spotFee, type SpotCosts } from "./engine/costs.ts";
 import { getPrices, getQuote } from "./engine/jupiter.ts";
 import { BOT1, bot1Agent, tickKinds } from "./engine/bot1.ts";
@@ -1009,6 +1009,27 @@ async function loadPorte(): Promise<PorteMode> {
   PORTE = porteModeOf(await db.from("app_kv").select("value").eq("key", "porte_mode").limit(1).then((x) => (x.error ? null : x.data?.[0]?.value ?? null), () => null));
   return PORTE;
 }
+/**
+ * 23/12 (D-M, accord des quatre) : coupe-circuit global de la porte v1. Appelé par le pilote quand la porte est en v1 : somme des R
+ * réels (frais compris) des trades « v1 #id » depuis l'allumage (ou la dernière coupe) ; à −5 R, porte_mode repasse en "v2", la
+ * coupe est notée (app_kv « porte_v1_coupe ») et une notification part. État lisible dans app_kv « porte_v1_etat ». Lecture ratée :
+ * rien ne change (la porte reste telle quelle).
+ */
+async function coupeV1(): Promise<void> {
+  if (PORTE !== "v1") return;
+  const kv = async (key: string) => db.from("app_kv").select("value").eq("key", key).limit(1).then((x) => (x.error ? null : x.data?.[0]?.value ?? null), () => null);
+  const depuis = v1Depuis(await kv("porte_mode"), await kv("porte_v1_coupe"));
+  const { data, error } = await db.from("trades").select("bot,source,symbol,asset,reason,pnl_usd,created_at,detail").like("source", "v1 #%").gte("created_at", depuis).limit(5000);
+  if (error || !data) return;
+  const e = v1CoupeEtat(data as Parameters<typeof v1CoupeEtat>[0], depuis), at = new Date().toISOString();
+  await db.from("app_kv").upsert({ key: "porte_v1_etat", value: { at, ...e }, updated_at: at }, { onConflict: "key" }).then(() => null, () => null);
+  if (!e.coupe) return;
+  const w = await db.from("app_kv").upsert({ key: "porte_mode", value: "v2", updated_at: at }, { onConflict: "key" }).then((x) => !x.error, () => false);
+  if (!w) return; // écriture refusée : on réessaiera au prochain pilote
+  await db.from("app_kv").upsert({ key: "porte_v1_coupe", value: { at, n: e.n, sumR: e.sumR, depuis }, updated_at: at }, { onConflict: "key" }).then(() => null, () => null);
+  PORTE = "v2";
+  await notify(`⚠ Porte v1 coupée : ${e.n} trades v1 à ${e.sumR.toFixed(2)} R depuis ${depuis.slice(0, 16).replace("T", " ")} (seuil −5 R). Retour en porte v2 ; les positions ouvertes gardent leur stop.`);
+}
 /** 21/12 : vrai si la ligne n'est prise que grâce à la porte v1 (source « v1 #id »). */
 const v1Only = (r: ResearchRow) => PORTE === "v1" && !gatePassed(r);
 const sourceOfRow = (r: ResearchRow) => planSourceOf(r, v1Only(r));
@@ -1088,7 +1109,7 @@ async function autopilot(fresh = false): Promise<string> { // fresh : refaire le
   const A0 = agentSettings(bots.spot.config);
   // 13/12 (sélection sans hasard) : extra souple coupé, plus de repli sur une stratégie non validée.
   // 21/12 (porte v1, décision A de Ramos) : en v1, extra souple et repli reviennent comme avant le 13/12, bot par bot.
-  if (spotCfg.autopilot || perpsCfg.autopilot) await loadPorte();
+  if (spotCfg.autopilot || perpsCfg.autopilot) { await loadPorte(); await coupeV1().catch(() => null); } // 23/12 (D-M) : coupe-circuit v1 à −5 R
   const v1 = PORTE === "v1";
   const AK = { spot: { ...A0, soft: v1 && spotCfg.extraSoft }, perps: { ...A0, soft: v1 && perpsCfg.extraSoft } };
   const A = { ...A0, soft: AK.spot.soft || AK.perps.soft };
