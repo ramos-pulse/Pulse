@@ -23,6 +23,8 @@ jobs:
       - name: Plans du run des 52 jours (fichier posé par Claude, sans montant ni adresse)
         run: |
           test -s donnees/poursuite/plans.json || { echo "donnees/poursuite/plans.json manquant, rien n'est lancé"; exit 1; }
+      - name: Dépendance du moteur (avant la conversion, qui l'importe aussi)
+        run: npm install --no-save --no-package-lock @solana/kit@^2.1.0
       - name: Bougies 15 min Reservoir avant le 31/10 (script du chasseur, donnees/2026-12-23-poursuite)
         run: |
           git fetch --depth 1 origin donnees/2026-12-23-poursuite
@@ -33,7 +35,6 @@ jobs:
         run: node --experimental-strip-types --no-warnings scripts/bougies-reservoir.ts /tmp/res /tmp/bg
       - name: Rejeu unique (base contre poursuite2, frais ×2, hors ligne)
         run: |
-          npm install --no-save --no-package-lock @solana/kit@^2.1.0 >/dev/null 2>&1 || true
           timeout 18000 node --experimental-strip-types --no-warnings scripts/rejeu-entrees.ts --plans donnees/poursuite/plans.json \
             --bougies /tmp/bg --hors-ligne --fin 2026-10-31 --days 400 --frais2 --variants base,poursuite2 --no-lignes | tee /tmp/rejeu-poursuite.txt
           grep -q "VERDICT POURSUITE" /tmp/rejeu-poursuite.txt
