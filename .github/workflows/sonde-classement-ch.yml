@@ -1,7 +1,8 @@
 # Sonde du chasseur (23/12, séance ponctuelle voulue par Ramos) : classement C-H et persistance, contrôle C-I.
+# ESSAI 2 (23/12) : signal ch_signal2.py (faiseur à la clôture de l heure, tenue 12 h), verdict ch_verdict2.py. Réglages figés avant calcul.
 # Données publiques Hydromancer Reservoir (CC BY 4.0). SANS base, SANS secret Supabase. Adresses remplacées par des empreintes.
 # Reprise : un commit dont le message contient « reprise=<id de run> » saute l'étape mois et réutilise ses artefacts.
-name: Sonde C-H classement
+name: Sonde C-H essai 2
 on:
   push:
     branches: ['donnees/**']
@@ -80,7 +81,7 @@ jobs:
       - run: pip install -q pandas==2.2.3 pyarrow==17.0.0 scipy==1.14.1
       - uses: actions/download-artifact@v4
         with: {name: ch-classement, path: /tmp/c}
-      - run: python -I -u scripts/sondes/ch_signal.py ${{ matrix.mois }} ${{ needs.prep.outputs.sha }} /tmp/c/top20.json /tmp/out
+      - run: python -I -u scripts/sondes/ch_signal2.py ${{ matrix.mois }} ${{ needs.prep.outputs.sha }} /tmp/c/top20.json /tmp/out
       - uses: actions/upload-artifact@v4
         with: {name: 'ch-signal-${{ matrix.mois }}', path: /tmp/out, retention-days: 14}
   verdict:
@@ -97,4 +98,4 @@ jobs:
         with: {name: ch-classement, path: /tmp/v/classement}
       - uses: actions/download-artifact@v4
         with: {pattern: 'ch-signal-*', path: /tmp/v}
-      - run: python -I -u scripts/sondes/ch_verdict.py /tmp/v
+      - run: python -I -u scripts/sondes/ch_verdict2.py /tmp/v
