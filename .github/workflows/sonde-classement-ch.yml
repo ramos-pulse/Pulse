@@ -64,6 +64,8 @@ jobs:
         with: {name: ch-classement, path: /tmp/out, retention-days: 14}
   signal:
     needs: [prep, classement]
+    # 23/12 (correction) : sans always(), le job était SAUTÉ en mode reprise (mois sauté → classement « skipped » en amont)
+    if: always() && needs.classement.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     strategy:

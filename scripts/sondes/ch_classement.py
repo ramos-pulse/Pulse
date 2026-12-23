@@ -103,5 +103,12 @@ for m, g in C.groupby("mois"):
     lig.append(dict(mois=m, heures=len(g), spearman=round(float(g.I.rank().corr(g.r1.rank())), 3),
                     ecart_deciles_pb=round(float((g.r1[q > 0.9].mean() - g.r1[q <= 0.1].mean()) * 1e4), 1)))
     print("C-I", json.dumps(lig[-1]))
-print(f"C-I global : spearman {C.I.rank().corr(C.r1.rank()):.3f} sur {len(C)} heures-marché")
+rho = C.I.rank().corr(C.r1.rank())
+print(f"C-I global : spearman {rho:.3f} sur {len(C)} heures-marché")
 json.dump(lig, open(os.path.join(out, "ci.json"), "w"), indent=1)
+# 23/12 (correction) : contrôle bloquant. Les artefacts du run 51240580905 (code d'avant f502371) n'ont que side « A »
+# compté en vente → vente = 0 partout → I = 1 constant → rang constant → NaN. Un tel run doit échouer, pas conclure.
+nv = int(C.I.nunique()) if len(C) else 0
+if len(C) == 0 or not np.isfinite(rho) or nv < 3 or float(C.vente.sum()) <= 0:
+    print(f"::error::C-I invalide : {len(C)} heures, {nv} valeurs distinctes de I, vente totale {float(C.vente.sum()) if len(C) else 0:.0f} $ (artefacts repris d'un code ancien ?)")
+    sys.exit(1)
