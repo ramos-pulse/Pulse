@@ -1,0 +1,28 @@
+# Sonde du chasseur (23/12, « oui » de Ramos) : RUN UNIQUE de C-J (code du technicien, commit 9963701, réglages figés,
+# aucun changement) sur les données publiques Hydromancer Reservoir (CC BY 4.0). SANS base, SANS secret. Heures ≥ 15/12 exclues.
+name: Sonde C-J Reservoir
+on:
+  push:
+    branches: ['donnees/2026-12-23-cj-reservoir']
+permissions:
+  contents: read
+jobs:
+  cj:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: sonde}
+      - uses: actions/checkout@v4
+        with: {ref: 99637014b25b416f499c1cf99ec7a8f7ea95af78, path: src}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0
+      - run: python -I -u sonde/scripts/sondes/cj_prep.py /tmp/d
+      - name: Rejeu C-J (run unique)
+        working-directory: src
+        run: |
+          npm install --no-save --no-package-lock @solana/kit@^2.1.0 >/dev/null 2>&1 || true
+          node --experimental-strip-types --no-warnings scripts/rejeu-cj.ts --liq /tmp/d/liq.csv --bougies /tmp/d/c1h.csv --jusqua 2026-12-15
