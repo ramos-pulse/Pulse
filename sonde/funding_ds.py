@@ -17,10 +17,15 @@ def call(coin, start):
             req = urllib.request.Request("https://api.hyperliquid.xyz/info", data=json.dumps({"type": "fundingHistory", "coin": coin, "startTime": start, "endTime": b - 1}).encode(), headers={"content-type": "application/json"})
             return json.load(urllib.request.urlopen(req, timeout=30))
         except urllib.error.HTTPError as e:
+            if e.code == 500 and k >= 1: print(f"  {coin} : HTTP 500 deux fois, ignoré (pas un perp ?)"); return None
             print(f"  {coin} : HTTP {e.code}, attente {15 * (k + 1)} s"); time.sleep(15 * (k + 1))
         except Exception as e:
             print(f"  {coin} : {type(e).__name__}, nouvel essai"); time.sleep(10)
     raise SystemExit(f"ERREUR : {coin} injoignable")
+meta = json.load(urllib.request.urlopen(urllib.request.Request("https://api.hyperliquid.xyz/info", data=b'{"type":"meta"}', headers={"content-type": "application/json"}), timeout=30))
+PERPS = {u["name"] for u in meta["universe"]}
+print("hors perps Hyperliquid (aucun funding possible) :", [c for c in coins if c not in PERPS])
+coins = [c for c in coins if c in PERPS]
 F, calls = {}, 0
 for c in coins:
     got, s = {}, a
@@ -40,16 +45,19 @@ with open(f"{d}/funding.csv", "w", newline="") as f:
     for c in coins:
         for t in sorted(F[c]): w.writerow([c, datetime.fromtimestamp(t / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), repr(F[c][t])])
 # couverture : heures où le marché est dans l'univers D-S (lundi → lundi + 7 j), et sur toute sa présence dans jours.csv
-U = json.load(open(f"{d}/univers.json"))
-exp = gotn = 0; per = {}
-for mon, uni in U.items():
+import os
+for nom in ("univers.json", "univers-perps.json"):
+  if not os.path.exists(f"{d}/{nom}"): continue
+  U = json.load(open(f"{d}/{nom}"))
+  exp = gotn = 0; per = {}
+  for mon, uni in U.items():
     m = int(mon)
     for c in uni:
         for h in range(m, min(m + 168 * H, b), H):
             exp += 1; ok = h in F.get(c, {}); gotn += ok
             e, g = per.get(c, (0, 0)); per[c] = (e + 1, g + ok)
+  print(f"COUVERTURE {nom} (heures dans l'univers D-S) : {gotn}/{exp} = {100 * gotn / max(exp, 1):.2f} %")
+  low = sorted((g / e, c) for c, (e, g) in per.items() if g / e < 0.95)
+  print("  marchés sous 95 % :", [(c, f"{100*x:.1f} %") for x, c in low] or "aucun")
 print(f"appels fundingHistory : {calls}")
-print(f"COUVERTURE (heures dans l'univers D-S) : {gotn}/{exp} = {100 * gotn / max(exp, 1):.2f} %")
-low = sorted((g / e, c) for c, (e, g) in per.items() if g / e < 0.95)
-print("marchés sous 95 % :", [(c, f"{100*x:.1f} %") for x, c in low] or "aucun")
 print("exemple :"); print(open(f"{d}/funding.csv").read().splitlines()[:4])

@@ -20,10 +20,12 @@ jobs:
       - run: python3 -m venv /tmp/v && /tmp/v/bin/pip install -q "pandas>=2.1" "pyarrow>=14"
       - name: jours.csv (ds_prep.py de S35)
         run: /tmp/v/bin/python -I scripts/sondes/ds_prep.py ~/ds
-      - name: Univers D-S (dsUniverse de S35)
+      - name: Univers D-S (dsUniverse de S35), tel quel et limité aux perps Hyperliquid
         run: |
-          node --experimental-strip-types --no-warnings sonde/univers.ts ~/ds 2026-12-15 | tee /tmp/u.txt
-          grep '^COINS=' /tmp/u.txt >> "$GITHUB_ENV"
+          /tmp/v/bin/python -I -c "import json,urllib.request,pandas as pd;m=json.load(urllib.request.urlopen(urllib.request.Request('https://api.hyperliquid.xyz/info',data=b'{\"type\":\"meta\"}',headers={'content-type':'application/json'}),timeout=30));P={u['name'] for u in m['universe']};j=pd.read_csv('$HOME/ds/jours.csv');print('marchés de jours.csv hors perps :',sorted(set(j.coin)-P)[:40],'…',len(set(j.coin)-P));j[j.coin.isin(P)].to_csv('$HOME/ds/jours-perps.csv',index=False)"
+          node --experimental-strip-types --no-warnings sonde/univers.ts ~/ds 2026-12-15 jours.csv univers.json | tee /tmp/u.txt
+          node --experimental-strip-types --no-warnings sonde/univers.ts ~/ds 2026-12-15 jours-perps.csv univers-perps.json | tee -a /tmp/u.txt
+          echo "COINS=$(grep '^COINS=' /tmp/u.txt | cut -d= -f2 | tr ',' '\n' | sort -u | paste -sd,)" >> "$GITHUB_ENV"
       - name: funding.csv (fundingHistory, 1 appel / 3 s)
         run: /tmp/v/bin/python -I sonde/funding_ds.py ~/ds "$COINS" 2025-11-18 2026-12-15
       - uses: actions/upload-artifact@v4
@@ -33,4 +35,6 @@ jobs:
             ~/ds/funding.csv
             ~/ds/jours.csv
             ~/ds/univers.json
+            ~/ds/univers-perps.json
+            ~/ds/jours-perps.csv
           retention-days: 30
