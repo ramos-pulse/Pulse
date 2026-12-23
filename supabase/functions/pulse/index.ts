@@ -19,7 +19,7 @@ import { copycatCheck, freshRecord, freshShouldStop, type FreshRecord, freshAffo
 import { newVapid, sendPush, type Subscription, type Vapid } from "./engine/webpush.ts";
 import { cleanWallet, CLEANER } from "./engine/cleaner.ts";
 import { analyze, LUCK, luckProbability, propose } from "./engine/math.ts";
-import { MULTI, SIM_TOUCH, cacheStale, mapLimit, queuePending, resumeNext, resumePin, type Pending, type ResumeState, adoptBasket, applyPlans, cacheBars, fitCount, mergeTail, packCandles, planBasketLoad, simExport, simImport, snapSets, unpackCandles, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
+import { MULTI, SIM_TOUCH, cacheStale, mapLimit, pinStart, queuePending, resumeNext, resumePin, type Pending, type ResumeState, adoptBasket, applyPlans, cacheBars, fitCount, mergeTail, packCandles, planBasketLoad, simExport, simImport, snapSets, unpackCandles, basketCount, basketOf, cyclePlan, evaluateMulti, multiAssets, multiKey, paperMulti, paperSetsOf, worthMulti, type MultiSet } from "./engine/multimarche.ts";
 import { essaiOf, essaiSource, type EssaiCfg } from "./engine/essai.ts";
 import { gardeEchec, GARDE_ECHEC, type GardeEchec } from "./engine/echec.ts"; // 21/12 (D-K)
 import { GATE, demoteStrict, demoted, gatePassed, porteModeOf, type PorteMode, v1Pick, planRefOf, planSourceOf, historyMin, historyOf, liveFailed, luckOf, paperOf, paperOk, paperSince, planIdOf, rOfTrade } from "./engine/selection.ts";
@@ -735,6 +735,11 @@ async function runResearch() {
   const pin = side === "perps" && !cyclePlan(cycle, historyOf("perps", "1h")).funding ? resumePin(RESUME.state, Math.floor(Date.now() / MULTI.cacheMs)) : null;
   const pinned = pin ? base.find((x) => marketKey(x) === pin) : undefined;
   RESUME.pinned = !!pinned;
+  // 23/12 : essai compté en base avant le travail lourd ; si ce cycle plante (546), le suivant le voit (resumePin, crashMax)
+  if (pinned && RESUME.state) {
+    RESUME.state = pinStart(RESUME.state);
+    await db.from("app_kv").upsert({ key: "multi_resume", value: RESUME.state, updated_at: new Date().toISOString() }, { onConflict: "key" }).then(() => null, () => null);
+  }
   const free = (xs: Market[]) => { const f = xs.filter((x) => !ghaBusy.has(marketKey(x))); return f.length ? f : xs; }; // 20/12 (P-A)
   const m = pinned ?? pickMarket(free(pool.length ? pool : pool0), stats, Date.now(), seeded(cycle * 31 + 7), (x) => (x.kind === "spot" && x.interval === "15m" && isCheap(x.symbol) ? CHEAP.priority15m : 1));
   const skip = async (note: string) => { recordCycle(stats, m, [], Date.now()); await saveResearchStats(stats); return { market: m.name, tested: 0, note }; }; // compté comme visité : pas de boucle sur un marché indisponible
