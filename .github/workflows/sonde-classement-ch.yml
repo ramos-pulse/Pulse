@@ -1,0 +1,98 @@
+# Sonde du chasseur (23/12, séance ponctuelle voulue par Ramos) : classement C-H et persistance, contrôle C-I.
+# Données publiques Hydromancer Reservoir (CC BY 4.0). SANS base, SANS secret Supabase. Adresses remplacées par des empreintes.
+# Reprise : un commit dont le message contient « reprise=<id de run> » saute l'étape mois et réutilise ses artefacts.
+name: Sonde C-H classement
+on:
+  push:
+    branches: ['donnees/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.p.outputs.sha }}
+      reprise: ${{ steps.r.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0
+      - id: r
+        env: {MSG: "${{ github.event.head_commit.message }}"}
+        run: echo "id=$(echo "$MSG" | grep -oP 'reprise=\K[0-9]+' || true)" >> "$GITHUB_OUTPUT"
+      - id: p
+        run: python -I scripts/sondes/ch_prep.py /tmp/out >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with: {name: ch-prep, path: /tmp/out, retention-days: 14}
+  mois:
+    needs: prep
+    if: needs.prep.outputs.reprise == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        mois: ['2025-11', '2025-12', '2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0
+      - run: python -I scripts/sondes/ch_mois.py ${{ matrix.mois }} ${{ needs.prep.outputs.sha }} /tmp/out
+      - uses: actions/upload-artifact@v4
+        with: {name: 'ch-mois-${{ matrix.mois }}', path: /tmp/out, retention-days: 14}
+  classement:
+    needs: [prep, mois]
+    if: always() && needs.prep.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'ch-*', path: /tmp/a, run-id: '${{ needs.prep.outputs.reprise || github.run_id }}', github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@v4
+        with: {name: ch-prep, path: /tmp/a/prep-ici}
+      - run: python -I scripts/sondes/ch_classement.py /tmp/a /tmp/out
+      - uses: actions/upload-artifact@v4
+        with: {name: ch-classement, path: /tmp/out, retention-days: 14}
+  signal:
+    needs: [prep, classement]
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        mois: ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0
+      - uses: actions/download-artifact@v4
+        with: {name: ch-classement, path: /tmp/c}
+      - run: python -I scripts/sondes/ch_signal.py ${{ matrix.mois }} ${{ needs.prep.outputs.sha }} /tmp/c/top20.json /tmp/out
+      - uses: actions/upload-artifact@v4
+        with: {name: 'ch-signal-${{ matrix.mois }}', path: /tmp/out, retention-days: 14}
+  verdict:
+    needs: [classement, signal]
+    if: always() && needs.classement.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -q pandas==2.2.3 pyarrow==17.0.0
+      - uses: actions/download-artifact@v4
+        with: {name: ch-classement, path: /tmp/v/classement}
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'ch-signal-*', path: /tmp/v}
+      - run: python -I scripts/sondes/ch_verdict.py /tmp/v
