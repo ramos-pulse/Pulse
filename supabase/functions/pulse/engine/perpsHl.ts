@@ -28,6 +28,7 @@ import { paperStep, type Feed } from "./sourcesPapier.ts";
 import { ESSAI, essaiActive, essaiRecord, essaiSizing, essaiSync, isEssai } from "./essai.ts";
 import { multiBlocked, multiMark } from "./multimarche.ts";
 import { ECHEC, echecApplies, echecDue, echecFamily, echecLate, echecSignal } from "./echec.ts"; // 21/12 (D-K) ; S21 : familles mesurées
+import { alerteRDue, alerteRText } from "./alerteR.ts"; // 22/12 (S26)
 import { addToVault, applyTransfer, beStop, btcWind, windBlocks, WIND, exitRecord, snapPush, trackPeak, trackTrough, coolAggr, COOL_DOWN, dayLock, SAME_SIDE, sameSideRisk, AGGR_AGGRESSIVE, AGGR_LEVELS, atr, conviction, cooldownMs, DEFAULT_PARAMS, effectiveAggr, exitCheck, EXTRA_SOFT, floorOf, LIQ, loadMemory, loadPerpsConfig, migratePositions, reculR, reculSignal, missionEnd, PARTIAL, HALF, pruneSignal, perpsChange, perpsMarkets, PRESETS, riskFactor, riskGate, RULES, sampleCurve, sideMult, TOTAL_RISK, tradable, trailStop, trendSignal, volScale, type Interval, type Memory, type Params, type PerpsConfig, type PerpsPlan, type Position, lossPause, stopProtects, extraSoftMult, brainMult } from "./strategy.ts";
 
 type Admin = Store;
@@ -433,6 +434,7 @@ export async function runHlTick(admin: Admin): Promise<string> {
         }
       }
       const r = p.initialRisk ? (p.side === "long" ? price - entry : entry - price) / p.initialRisk : 0;
+      if (alerteRDue(cfg.alerteR ?? null, p.alerteR, r)) { p.alerteR = now; admin.alert?.(alerteRText(p.key, p.side, r)); } // 22/12 (S26) : une notification, aucune décision
       if (cfg.partialTp && !isRangePos && !fixe && !p.partialDone && r >= PARTIAL.atR) {
         p.stop = beStop(p.side, p.stop ?? entry, entry, marketOf(p.key)?.feePct ?? HL_RESEARCH_FEE); // 29/11 : entrée + frais
         p.partialDone = true;
@@ -816,7 +818,7 @@ function recordClose(admin: Admin, mem: Memory, cfg: PerpsConfig, coin: string, 
     detail: { pourquoi: label(reason), entree: p?.entry, stop: p?.stop, strategie: p?.source, ...planTag(p?.source) /* 13/12 */, duree_h: p?.openedAt ? Math.round((Date.now() - p.openedAt) / 360_000) / 10 : null, entree_pourquoi: p?.why, coffre: mem.vault, plateforme: "Hyperliquid", note: "résultat hors financement horaire (funding), qui s'ajoute ou se retire du compte à part",
       ...(pnlUsd == null ? { estimation: "résultat estimé (exécutions Hyperliquid illisibles)" } : {}),
       ...(isEssai(p?.source) && mem.essai ? { essai: { somme_usd: mem.essai.pnlUsd, trades: mem.essai.trades, plafond_usd: admin.essai?.cfg?.plafondUsd ?? ESSAI.plafondUsd, ...(mem.essai.stoppedAt ? { arret: mem.essai.stoppedAt } : {}) } } : {}),
-      ...(p?.regimeFit ? { regime: p.regime, regime_accord: p.regimeFit } : {}), ...exitRecord(p, px), ...(p?.iaP != null ? { ia_p: p.iaP } : {}) } });
+      ...(p?.regimeFit ? { regime: p.regime, regime_accord: p.regimeFit } : {}), ...(p?.alerteR ? { alerte_r: new Date(p.alerteR).toISOString() } : {}) /* 22/12 (S26) : mesure du semi-automatique */, ...exitRecord(p, px), ...(p?.iaP != null ? { ia_p: p.iaP } : {}) } });
   learn(mem.brain ?? newBrain(value), coin, value > 0 ? (whole / value) * 100 : pnlPct, value, Date.now(), stopProtects(p) && /stop/.test(String(reason ?? "")));
   if (lossPause(whole, stopProtects(p) && /stop/.test(String(reason ?? "")))) mem.cooldownUntil = Date.now() + cooldownMs(p?.posInterval); // sortie à l'équilibre par le stop : pas de pause
   if (mem.positions) delete mem.positions[coin];

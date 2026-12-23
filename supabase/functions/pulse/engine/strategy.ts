@@ -17,6 +17,7 @@
 import { isSetup, PERPS_ONLY, sanitizeSetup, type SetupFamily, type SetupParams } from "./setups.ts";
 import { redLineUsdOf } from "./ligneRouge.ts";
 import { echecOf } from "./echec.ts"; // 21/12 (D-K)
+import { alerteROf } from "./alerteR.ts"; // 22/12 (S26)
 
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
@@ -487,7 +488,7 @@ export type PerpsMode = "normal" | "agressif";
 export interface PerpsConfig { mode: PerpsMode; aggr: number; maxLev: number; pilotAggressive: boolean; bias: number; trend: Params | null; source?: string; autopilot: boolean;
   plans: PerpsPlan[]; plan: PerpsPlan | null; // plans : une stratégie par marché (SOL, ETH, BTC) ; plan = la première (compatibilité)
   maxPositions: number; vaultPct: number; partialTp: boolean; extraSoft: boolean; dailyStop: boolean; carousel: boolean; half: boolean; lossPause: boolean;
-  recul: ReculParams; echec: boolean /* 21/12 (D-K) : sortie « échec 3 » (echec.ts), false = coupée */; redLineUsd: number; gridLive: boolean /* 14/12 : grille en réel (grilleReel.ts), coupée par défaut */ } // 13/12 : ligne rouge (ligneRouge.ts) ; 8/12 (P7) : recul depuis le meilleur, en réel // bias : -100 = shorts seulement, 0 = équilibré, +100 = longs seulement
+  recul: ReculParams; echec: boolean /* 21/12 (D-K) : sortie « échec 3 » (echec.ts), false = coupée */; alerteR?: number /* 22/12 (S26) : alerte à +x R (alerteR.ts), absente = coupée */; redLineUsd: number; gridLive: boolean /* 14/12 : grille en réel (grilleReel.ts), coupée par défaut */ } // 13/12 : ligne rouge (ligneRouge.ts) ; 8/12 (P7) : recul depuis le meilleur, en réel // bias : -100 = shorts seulement, 0 = équilibré, +100 = longs seulement
 
 /** Mode agressif : risque doublé (plafond 3 %), levier jusqu'à x5, perte max 8 %/jour, trade même sans réglage validé. */
 export const AGGRESSIVE = { riskMult: 2, maxRisk: 0.03, maxLeverage: 5, dailyLoss: 0.08 };
@@ -526,7 +527,7 @@ export function loadPerpsConfig(raw: unknown): PerpsConfig {
   return { mode: aggr >= AGGR_AGGRESSIVE ? "agressif" : "normal", aggr, maxLev, pilotAggressive: o.pilotAggressive === true,
     bias: Number.isFinite(bias) ? Math.round(Math.min(100, Math.max(-100, bias))) : 0,
     trend: sanitizeTrend(o.trend), ...(typeof o.source === "string" ? { source: o.source.slice(0, 120) } : {}),
-    autopilot: o.autopilot === true, extraSoft: o.extraSoft === true, dailyStop: o.dailyStop === true, lossPause: o.lossPause !== false, carousel: o.carousel !== false, half: o.half !== false, recul: reculOf(o.recul), echec: echecOf(o.echec), redLineUsd: redLineUsdOf(o.redLineUsd), gridLive: o.gridLive === true, ...plansOf(o), ...protections(o) };
+    autopilot: o.autopilot === true, extraSoft: o.extraSoft === true, dailyStop: o.dailyStop === true, lossPause: o.lossPause !== false, carousel: o.carousel !== false, half: o.half !== false, recul: reculOf(o.recul), echec: echecOf(o.echec), ...((a) => (a != null ? { alerteR: a } : {}))(alerteROf(o.alerteR)), redLineUsd: redLineUsdOf(o.redLineUsd), gridLive: o.gridLive === true, ...plansOf(o), ...protections(o) };
 }
 
 /** Une stratégie par marché, PERPS_PLANS_MAX au maximum. Reprend l'ancien champ `plan` s'il n'y a pas encore de liste. */
@@ -567,6 +568,7 @@ export interface Position {
   key: string; symbol: string; side: Side;
   entry?: number; stop?: number; best?: number; initialRisk?: number; stopCandle?: number; openedAt?: number; quoteErr?: string;
   exitMode?: "fixe"; maxBars?: number; sourceId?: string; // 23/12 (T-N) : sortie fixe (stop, objectif faiseur, barrière de temps), source du signal
+  alerteR?: number; // 22/12 (S26) : heure de l'alerte « +x R » (une seule par position)
   echec?: "garder" | "sortir"; // 21/12 (D-K) : décision unique de la sortie « échec 3 » (echec.ts)
   strategy?: SpotStrategy | SetupFamily | "nouveau"; posParams?: Params | RsiParams | SetupParams; posInterval?: Interval; source?: string;
   target?: number;           // objectif de prix (familles « à objectif » : ORB, VWAP, funding)
