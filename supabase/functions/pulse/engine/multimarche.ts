@@ -24,6 +24,8 @@ export const MULTI = {
   // 17/12 : une revalidation coupée est reprise sur LE MÊME marché aux cycles perps suivants (même tranche de 6 h), au plus pinMax
   // fois de suite ; avant, le cycle suivant étudiait un autre marché et écrasait la reprise (diag 17/12 : 6 cycles coupés, 0 jugé)
   pinMax: 12,
+  // 23/12 : reprise épinglée commencée sans jamais finir (la fonction a planté, 546) : abandonnée après crashMax essais
+  crashMax: 2,
   // 17/12 (débit du chercheur) : part du budget de calcul donnée aux réglages en attente et à la revalidation reprise ; le reste
   // va aux réglages nouveaux (avant : tout le budget ou la recherche arrêtée au premier panier qui ne tenait pas)
   pinShare: 0.7,
@@ -228,7 +230,7 @@ export function simImport(entries: unknown): number {
   return n;
 }
 /** 17/12 : état de la reprise gardé dans app_kv « multi_resume » (marché = marketKey du marché étudié, pins = cycles déjà repris). */
-export interface ResumeState { slice?: number; entries?: unknown; market?: string; cut?: boolean; pins?: number; pending?: Pending[] }
+export interface ResumeState { slice?: number; entries?: unknown; market?: string; cut?: boolean; pins?: number; pending?: Pending[]; starts?: number }
 /** 17/12 : réglage nouveau qui mérite le panier mais n'a pas tenu dans le cycle ; jugé aux cycles suivants (o = origine). */
 export interface Pending { c: Candidate; o: string }
 /** Met un réglage en attente (sans doublon, au plus MULTI.pendingMax). Rend true s'il a été ajouté. */
@@ -241,7 +243,12 @@ export function queuePending(q: Pending[], c: Candidate, o: string, max: number 
 /** Marché à reprendre ce cycle : revalidation coupée, même tranche (même photo snapSets), moins de `max` reprises ; sinon null. */
 export function resumePin(v: ResumeState | null | undefined, slice: number, max: number = MULTI.pinMax): string | null {
   const open = (v?.cut && v.slice === slice) || !!v?.pending?.length; // 17/12 : des réglages en attente suffisent, toute tranche
-  return open && typeof v!.market === "string" && (v!.pins ?? 0) < max ? v!.market : null;
+  return open && typeof v!.market === "string" && (v!.pins ?? 0) < max && (v!.starts ?? 0) < MULTI.crashMax ? v!.market : null;
+}
+/** 23/12 : essai de reprise commencé, à écrire en base AVANT le travail lourd. resumeNext (fin normale) le remet à zéro ;
+ *  un cycle qui plante le laisse compté → après MULTI.crashMax essais sans fin, resumePin rend la main à la rotation. */
+export function pinStart(v: ResumeState): ResumeState {
+  return { ...v, starts: (v.starts ?? 0) + 1 };
 }
 /** État à écrire après une revalidation : simulations gardées seulement si coupée ; reprises comptées pour le même marché. */
 export function resumeNext(prev: ResumeState | null | undefined, slice: number, market: string, cut: boolean, entries: [string, Log][], pending: Pending[] = []): ResumeState {
